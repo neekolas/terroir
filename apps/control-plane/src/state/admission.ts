@@ -173,6 +173,9 @@ export class Admission extends Records {
       head: this.current,
       locked: !!(lock || running || this.blocked || this.recovery()),
       holder: lock?.holder ?? runner,
+      // Only manual locks may be released from the console. Read the ID
+      // together with the holder and reason so they describe the same lock.
+      manualLockId: lock && !lock.receiptId && !lock.expires ? lock.generation : null,
       reason:
         lock?.reason ??
         (this.recovery() ? "Apply outcome uncertain" : running ? "Run in progress" : null),

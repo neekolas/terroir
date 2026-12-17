@@ -380,10 +380,30 @@ export function Workspaces({ project }: { project?: string }) {
     </>
   );
 }
+function LockDetails({ item }: { item: Resource }) {
+  const holder = item.attributes["lock-holder-name"];
+  const reason = item.attributes["lock-reason"];
+  const name = typeof holder === "string" && holder ? holder : rel(item, "locked-by");
+  const why = typeof reason === "string" && reason;
+  if (!name && !why) return null;
+  return (
+    <p className="warning">
+      {name && (
+        <>
+          Locked by <strong>{name}</strong>
+        </>
+      )}
+      {name && why && " · "}
+      {why}
+    </p>
+  );
+}
 export function LockButton({ item, force = false }: { item: Resource; force?: boolean }) {
   const a = item.attributes;
   const action = force ? "force-unlock" : a.locked ? "unlock" : "lock";
   if (!a.permissions?.["can-" + action]) return null;
+  const expectedLockId = a["lock-id"];
+  if (action !== "lock" && typeof expectedLockId !== "string") return null;
   const label = force ? "Force unlock" : a.locked ? "Unlock" : "Lock";
   return (
     <Action
@@ -396,8 +416,14 @@ export function LockButton({ item, force = false }: { item: Resource; force?: bo
           {label}
         </>
       }
-      submit={(f) => api(ws(item.id) + "/actions/" + action, "POST", { reason: text(f, "reason") })}
+      submit={(f) =>
+        api(ws(item.id) + "/actions/" + action, "POST", {
+          reason: text(f, "reason"),
+          expectedLockId,
+        })
+      }
     >
+      {a.locked && <LockDetails item={item} />}
       {force && (
         <p className="warning">
           Verify the writer has stopped before unlocking. An interrupted apply can leave untracked
@@ -437,9 +463,7 @@ export function Workspace({ id, tab = "", run }: { id: string; tab?: string; run
                 <Queue item={data} />
               )}
             </Head>
-            {a.locked && typeof a["lock-reason"] === "string" && (
-              <p className="warning">{a["lock-reason"]}</p>
-            )}
+            {a.locked && <LockDetails item={data} />}
             <Tabs base={"/workspaces/" + id} items={tabs} current={tab} />
             {tab === "runs" ? (
               run ? (
@@ -547,7 +571,7 @@ function Settings({ item }: { item: Resource }) {
       )}
       {session.principal.owner && <GitHub workspace={item} />}
       {edit && <Gateway workspace={item} />}
-      {(a.locked || a.permissions?.["can-destroy"]) && (
+      {(a.permissions?.["can-force-unlock"] || a.permissions?.["can-destroy"]) && (
         <Panel title="Maintenance">
           <div className="pad row">
             {a.locked && <LockButton force item={item} />}

@@ -41,6 +41,7 @@ import {
 } from "./state/resources";
 
 export { stageState } from "./state/backend";
+export { sameActor };
 export { WorkspaceDO } from "./state/actor";
 export type { StateHead } from "./state/snapshot";
 export { stateInfo, stateVersionResource, workspaceOutputs } from "./state/resources";
@@ -297,32 +298,42 @@ export function registerState(app: App) {
       const ws = c.req.param("id")!;
       const actor = c.var.principal;
       const stub = workspace(c.env, ws);
-      const generation = action === "lock" ? null : await stub.lockGeneration();
+      // Stock Terraform sends no lock ID. Pin the lock at request start for
+      // that protocol. Browser approvals must pin the lock the user saw.
+      const browser = new URL(c.req.url).pathname.startsWith("/api/internal/v2/");
+      let generation = action === "lock" || browser ? null : await stub.lockGeneration();
       if (!(await getWorkspace(c.env, ws))) fail(404, "Workspace not found");
       const force = action === "force-unlock";
-      if (force) {
-        await access(c.env, ws, actor, "admin");
-        if (new URL(c.req.url).pathname.startsWith("/api/internal/v2/")) {
-          const why = reason(parse(await readBounded(c.req.raw, 8192)));
-          if (!why) fail(422, "A reason is required");
-          await audit(c.env, actor, "state.force-unlock-requested", ws, {
-            workspaceId: ws,
-            reason: why,
-          });
-        }
-      } else await requirePermission(c, "lock", ws);
+      if (force) await access(c.env, ws, actor, "admin");
+      else await requirePermission(c, "lock", ws);
       if (action === "lock") {
         const bytes = await readBounded(c.req.raw, 8192);
         if (!(await stub.lock(actor, bytes.length ? reason(parse(bytes)) : "")))
           fail(409, "Workspace locked");
       } else {
+        if (browser) {
+          const body = parse(await readBounded(c.req.raw, 8192));
+          if (typeof body.expectedLockId !== "string" || !body.expectedLockId)
+            fail(422, "Review the current workspace lock before unlocking.");
+          generation = body.expectedLockId;
+          if (force) {
+            const why = reason(body);
+            if (!why) fail(422, "A reason is required");
+            await audit(c.env, actor, "state.force-unlock-requested", ws, {
+              workspaceId: ws,
+              reason: why,
+            });
+          }
+        }
         const result = await stub.unlock(actor, force, generation);
+        if (browser && result === "conflict")
+          fail(409, "The workspace lock changed. Refresh and review the current lock.");
         if (result === "pending") fail(422, "latest state version is still pending");
         if (result === "User" || result === "Team" || result === "Run")
           fail(409, "Workspace is locked by " + result);
         if (result !== "ok") fail(409, "Workspace lock cannot be released");
       }
-      return json(await workspaceResource(c.env, ws, actor));
+      return json(await workspaceResource(c.env, ws, actor, browser));
     });
   }
   app.post(workspacePath + "/actions/reconcile", (c) => reconcile(c, c.req.param("id")!));
