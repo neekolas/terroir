@@ -46,6 +46,8 @@ Expect `managed`. Terraform 1.17.3 gives the empty destination a new lineage at 
 
 Use the cloud identity from now on. The initial lineage change is specific to this first copy. Test [offline recovery](/operations/backup/) against the verified version before retiring any local backup.
 
+If the infrastructure token stopped working after the organization apply, keep other writers stopped. After verification, follow the [managed token replacement procedure](https://github.com/neekolas/terroir/blob/main/infra/bootstrap/README.md#replace-an-infrastructure-token) before starting a remote run. Preserve the original migration receipt and backup.
+
 :::caution[If cutover was interrupted]
 Keep writers stopped. Compare the local backup, backend configuration and remote history. Never restart installation. If the cloud block is in place and the same migration can safely resume, run the commands below. Stop on any unexpected prompt or conflicting evidence. If `status` already reports `verifying`, run only `verify`.
 
