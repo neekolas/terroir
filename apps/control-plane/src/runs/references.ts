@@ -29,13 +29,15 @@ async function archived(env: Env, ws: string, collection: Collection, position: 
   return page;
 }
 
-export async function indexReference(
-  env: Env,
-  ws: string,
-  collection: Collection,
-  ref: string,
-  cursor: Cursor,
-) {
+type Entry =
+  | { collection: "runs"; id: string; cursor: Cursor }
+  | { collection: "configurations"; id: string; ordinaryOrdinal: number | null };
+
+export async function indexReference(env: Env, ws: string, entry: Entry) {
+  const { collection, id: ref } = entry;
+  // A fresh configuration POST always gets a new ID. Only runs resume an
+  // interrupted append after an eviction.
+  const cursor: Cursor = entry.collection === "runs" ? entry.cursor : { position: 0 };
   const store = workspace(env, ws);
   const key = "index:" + collection;
   for (let attempt = 0; attempt < 12; attempt++) {
@@ -64,7 +66,11 @@ export async function indexReference(
     const total = page.total + 1;
     cursor.position = total;
     const ids = page.ids.length === capacity ? [ref] : [ref, ...page.ids];
-    if (await store.compareAndSet(key, old.version, { ids, total })) return;
+    const committed =
+      entry.collection === "configurations"
+        ? await store.indexConfiguration(old.version, { ids, total }, entry.ordinaryOrdinal)
+        : await store.compareAndSet(key, old.version, { ids, total });
+    if (committed) return;
   }
   fail(503, "Concurrent workspace changes. Retry the request.");
 }

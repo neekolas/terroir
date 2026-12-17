@@ -119,6 +119,7 @@ export function registerConfiguration(app: App) {
     const speculative = bool(attrs, "speculative");
     const provisional = bool(attrs, "provisional");
     await requirePermission(c, speculative ? "plan" : "queue", ws);
+    const autoQueue = bool(attrs, "auto-queue-runs", true);
     const info = await remoteWorkspace(c.env, ws);
     if (speculative && (info.bootstrap || !info.speculativeEnabled || provisional))
       fail(422, "Speculative configuration not permitted");
@@ -132,14 +133,15 @@ export function registerConfiguration(app: App) {
       createdAt: new Date().toISOString(),
       speculative,
       provisional,
-      autoQueue: bool(attrs, "auto-queue-runs", true),
+      autoQueue,
       configKey: "config/" + ws + "/" + cvId + ".tar.gz",
     };
     await writeConfiguration(c.env, cv);
-    // This POST just reserved a fresh ID. A subsequent POST gets a new ID.
-    await indexReference(c.env, ws, "configurations", cvId, { position: 0 });
-    if (!speculative && !provisional)
-      await store.recordConfiguration({ type: "created", id: cv.id, ordinal: cv.ordinal });
+    await indexReference(c.env, ws, {
+      collection: "configurations",
+      id: cv.id,
+      ordinaryOrdinal: speculative || provisional ? null : cv.ordinal,
+    });
     // The signed upload URL belongs to this creation response alone.
     const remaining = deadline(cv) - Math.floor(Date.now() / 1000);
     if (remaining <= 0) fail(410, "Configuration upload expired");
