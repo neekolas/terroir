@@ -21,7 +21,15 @@ module "release" {
   ]
 }
 
+locals {
+  token_source = module.release
+}
+
 output "deploy_token" {
-  value     = module.release.token
+  value     = local.token_source.token
   sensitive = true
+  precondition {
+    condition     = local.token_source.active_with_value
+    error_message = "The release token is inactive or missing its one-time value. Replace it from a trusted operator session."
+  }
 }
