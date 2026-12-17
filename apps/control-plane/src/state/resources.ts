@@ -1,0 +1,196 @@
+import { type Env, type Principal, type Row, type Ctx, fail, workspace, json } from "../platform";
+import { can } from "../identity";
+import { runResource } from "../runs";
+import { getWorkspace } from "../directory";
+import { audit } from "../events";
+import { signedUrl } from "../signed";
+import {
+  outputs,
+  parse,
+  type StateHead,
+  type Ticket,
+  stateWorkspace,
+  auxiliaryKey,
+} from "./snapshot";
+import { readRaw } from "./uploads";
+
+export function stateInfo(env: Env, ws: string) {
+  return workspace(env, ws).stateInfo();
+}
+export async function access(
+  env: Env,
+  ws: string,
+  actor: Principal,
+  action: "read" | "outputs" | "state:read" | "state:write" | "admin",
+) {
+  const info = await getWorkspace(env, ws);
+  if (!info) fail(404, "Workspace not found");
+  if (actor.kind === "executor" && action !== "outputs")
+    fail(403, "Only shared outputs are available");
+  if (!(await can(env, actor, action, ws))) fail(403, "Permission denied");
+  if (action === "admin" && info.bootstrap && !actor.owner)
+    fail(403, "Organization owner required");
+}
+
+export async function findVersion(
+  env: Env,
+  id: string,
+  principal: Principal,
+  action: "read" | "outputs" | "state:read" | "admin",
+  staged = false,
+) {
+  const ws = stateWorkspace(id);
+  await access(env, ws, principal, staged ? "admin" : action);
+  const stub = workspace(env, ws);
+  const version = await stub.version(ws, id);
+  if (!version || !!version.failure !== staged) fail(404, "State version not found");
+  // Sharing applies only to the current outputs. A consumer must not get an
+  // archive of secrets that predate their grant.
+  if (
+    action === "outputs" &&
+    version.id !== (await stub.head())?.id &&
+    !(await can(env, principal, "state:read", ws))
+  )
+    fail(403, "Historical state permission required");
+  return version;
+}
+
+export async function outputRows(env: Env, version: StateHead, actor: Principal, detail?: number) {
+  const ws = version.workspaceId;
+  const raw = outputs(parse(await readRaw(env, version)));
+  if (detail !== undefined && !raw[detail]) fail(404, "Output not found");
+  if (detail !== undefined && raw[detail].sensitive) {
+    if (actor.kind === "ci") fail(403, "Sensitive output unavailable");
+    await audit(env, actor, "state.sensitive-output", version.id, { workspaceId: ws });
+  }
+  await access(env, ws, actor, "outputs");
+  return raw.map(({ name, type, value, sensitive }, index) => ({
+    type: "state-version-outputs",
+    id: `wsout-${version.id}-${index}`,
+    attributes: {
+      name,
+      type: Array.isArray(type) ? type[0] : type,
+      "detailed-type": type,
+      sensitive,
+      value: sensitive && detail !== index ? null : value,
+    },
+  }));
+}
+export async function workspaceOutputs(env: Env, id: string, principal: Principal): Promise<Row[]> {
+  await access(env, id, principal, "outputs");
+  const head = await workspace(env, id).head();
+  return head ? outputRows(env, head, principal) : [];
+}
+
+export async function pendingResource(env: Env, ticket: Ticket, principal: Principal) {
+  const { id, serial, lineage } = ticket;
+  const path = "/state-versions/" + id;
+  return {
+    type: "state-versions",
+    id,
+    attributes: {
+      serial,
+      lineage,
+      status: "pending",
+      "resources-processed": false,
+      "hosted-state-upload-url": await signedUrl(env, "PUT", path + "/upload", principal, 900),
+      "hosted-json-state-upload-url": await signedUrl(
+        env,
+        "PUT",
+        path + "/json-upload",
+        principal,
+        900,
+      ),
+    },
+  };
+}
+function downloadUrl(env: Env, version: StateHead) {
+  return (
+    env.APP_ORIGIN +
+    "/api/v2/" +
+    (version.failure ? "staged-states" : "state-versions") +
+    "/" +
+    version.id +
+    "/download"
+  );
+}
+export function resource(env: Env, v: StateHead, markerPending = false) {
+  return {
+    type: v.failure ? "staged-states" : "state-versions",
+    id: v.id,
+    attributes: {
+      serial: v.serial,
+      lineage: v.lineage,
+      md5: v.md5,
+      sha256: v.sha256,
+      size: v.size,
+      status: v.failure ? "discarded" : "finalized",
+      "state-version": 4,
+      "resources-processed": !v.failure,
+      "resource-count": v.resourceCount,
+      "outputs-count": v.outputsCount,
+      "created-at": v.createdAt,
+      "terraform-version": v.terraformVersion,
+      "kek-id": "v1",
+      "marker-pending": markerPending,
+      "failure-reason": v.failure,
+      "receipt-id": v.receiptId,
+      "hosted-state-download-url": downloadUrl(env, v),
+    },
+    relationships: {
+      workspace: { data: { type: "workspaces", id: v.workspaceId } },
+      run: { data: v.runId ? { type: "runs", id: v.runId } : null },
+      "created-by": { data: v.actor.kind === "user" ? { type: "users", id: v.actor.id } : null },
+    },
+  };
+}
+export async function stateVersionResource(
+  env: Env,
+  id: string,
+  principal: Principal,
+): Promise<Row> {
+  return resource(env, await findVersion(env, id, principal, "read"));
+}
+export async function versionResponse(c: Ctx, v: StateHead, status = 200) {
+  const data = resource(c.env, v, (await stateInfo(c.env, v.workspaceId)).markerPending);
+  const aux = auxiliaryKey(v.workspaceId, v.id);
+  const present = await c.env.STATE_BUCKET.head(aux);
+  const auxStatus = present
+    ? "available"
+    : (await c.env.STATE_BUCKET.head(aux + ".failed"))
+      ? "failed"
+      : "missing";
+  Object.assign(data.attributes, {
+    "json-state-status": auxStatus,
+    "hosted-json-state-download-url": present ? downloadUrl(c.env, v) + "-json" : undefined,
+  });
+  const included: Row[] = [];
+  const includes = (c.req.queries("include") ?? []).flatMap((i) => i.split(","));
+  if (includes.includes("outputs")) {
+    await findVersion(c.env, v.id, c.var.principal, "outputs");
+    const rows = await outputRows(c.env, v, c.var.principal);
+    Object.assign(data.relationships, {
+      outputs: { data: rows.map(({ id, type }) => ({ id, type })) },
+    });
+    included.push(...rows);
+  }
+  if (includes.includes("run") && v.runId)
+    included.push(await runResource(c.env, v.runId, c.var.principal));
+  if (includes.includes("created_by") && v.actor.kind === "user")
+    included.push({ type: "users", id: v.actor.id, attributes: { username: v.actor.name } });
+  return json(data, status, { included });
+}
+export function pagination(page: number, size: number, total: number) {
+  const pages = Math.ceil(total / size);
+  return {
+    meta: {
+      pagination: {
+        "current-page": page,
+        "prev-page": page > 1 ? page - 1 : null,
+        "next-page": page < pages ? page + 1 : null,
+        "total-pages": pages,
+        "total-count": total,
+      },
+    },
+  };
+}
