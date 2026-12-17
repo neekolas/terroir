@@ -1,0 +1,33 @@
+module "org" {
+  source          = "./modules/terroir-org"
+  organization    = var.installation.organization
+  bootstrap_token = module.platform.bootstrap_token
+
+  projects = {
+    network = { description = "Shared networking" }
+    apps    = { description = "Application environments" }
+  }
+
+  workspaces = {
+    core-network = { project = "network", directory = "network" }
+    api-dev      = { project = "apps", directory = "api/dev" }
+    api-prod = {
+      project   = "apps"
+      directory = "api/prod"
+      cron      = "0 6 * * *"
+    }
+  }
+
+  teams = {
+    developers = {
+      workspaces = { api-dev = "write", api-prod = "read" }
+    }
+  }
+
+  variable_sets = {
+    region = {
+      projects = ["apps"]
+      env      = { AWS_REGION = "us-west-2" }
+    }
+  }
+}

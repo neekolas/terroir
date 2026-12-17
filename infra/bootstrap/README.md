@@ -57,13 +57,25 @@ node "$bootstrap" domain "$platform"
 ```
 
 5. From outside the zone run `node "$bootstrap" probe "$platform"`. It checks discovery, ping, invalid bearer rejection and anonymous redirects to the configured Access team for the UI, OAuth authorization, browser API and WebSocket path. Also test a real WebSocket upgrade. Verify owner sign-in. Discovery and ping must work without SSO. Confirm that machine API routes deny invalid credentials in the application. Check alternate public hosts and previews are disabled. Stop on any unexpected response. Follow [Access path precedence](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/app-paths/).
-6. Review `$platform.private/org.tf` before enabling it. Leave automated trust disabled through migration. Then run the following command.
+6. Review `$platform.private/org.tf` before enabling it. For a small organization, replace only the `module "org"` block with the [three-workspace example](../examples/small-org.tf.example). Keep the providers and outputs. Leave automated trust disabled through migration. Then run the following command.
 
 ```sh
 node "$bootstrap" org "$platform"
 ```
 
 This adds `org.tf` and configures the live service using the official TFE provider and scoped admin APIs. It creates the reserved project, workspace and sensitive Cloudflare environment variable. The TFE variable is write-only. The original Cloudflare account token resource still contains its value in state. The helper revokes the bootstrap bearer after a successful apply. To abandon setup before expiry, use `node "$bootstrap" revoke "$platform"`.
+
+### A small organization
+
+The example assumes one application infrastructure repository with three Terraform roots. Each workspace starts with remote execution on Terraform 1.17.3 and manual approval. Omit `directory` for a root at the top of its own repository.
+
+| Project | Workspace | Directory | Developers | Drift check |
+| --- | --- | --- | --- | --- |
+| `network` | `core-network` | `network` | No team grant | Off |
+| `apps` | `api-dev` | `api/dev` | Write | Off |
+| `apps` | `api-prod` | `api/prod` | Read | Daily at 06:00 UTC |
+
+The `developers` team starts empty. Add members in Permissions or bind a signed group from Access. Both app workspaces inherit `AWS_REGION=us-west-2`. This sets a default region and grants no cloud credentials. GitHub jobs require their own [per-workspace rules](../../actions/README.md). Keep platform code and permissions separate. The module adds the reserved `platform-bootstrap` workspace automatically.
 
 ### Recover an interrupted setup
 
