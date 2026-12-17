@@ -92,6 +92,8 @@ Keep all other writers stopped. Continue to [migrate bootstrap state](/start/mig
 
 Run `node "$bootstrap" status "$platform"`. It reports local evidence only.
 
+If Terraform asks for an owner login during setup recovery, note the **Terraform CLI** label on the consent page. Keep it through cutover so you can [revoke that login](/operations/recovery/#revoke-the-isolated-login) when finished.
+
 - For `seed.pending` or `worker.pending.json`, keep the route closed. [Reconcile the original operation](https://github.com/neekolas/terroir/blob/main/infra/bootstrap/README.md#recover-an-interrupted-setup) before retrying. Never replace the seed or issue another setup credential to clear an error.
 - To end setup access after attaching the domain, run `node "$bootstrap" revoke "$platform"` as the owner.
 - If the setup credential has less than five minutes left or an organization apply stopped midway, reconcile live resources with local state. Before migration, use `node "$bootstrap" org-owner "$platform"` with the operator token and owner login. If `applied` is recorded and only the revocation reply was lost, cutover confirms revocation again.

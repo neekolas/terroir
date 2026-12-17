@@ -42,6 +42,13 @@ async function nonce(c: Ctx, user: Principal, expires: number) {
 function escapeHtml(value: string) {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
+
+// The public PKCE challenge is available both at consent and on the stored grant.
+async function loginLabel(challenge: string) {
+  const hex = (await digest("terroir:cli-login-label:v1:" + challenge)).toUpperCase();
+  return `Terraform CLI · ${hex.slice(0, 4)}-${hex.slice(4, 8)}-${hex.slice(8, 12)}`;
+}
+
 async function consent(c: Ctx) {
   const fields = c.req.method === "GET" ? null : await form(c);
   const user = await authenticate(c.req.raw, c.env);
@@ -70,7 +77,8 @@ async function consent(c: Ctx) {
 <title>Connect Terraform CLI</title>
 <style>body{margin:12vh auto;max-width:30rem;padding:2rem;font:1rem/1.6 system-ui;color:#192d27;background:#fafaf6}h1{font-size:1.7rem;line-height:1.25}button{padding:.75rem 1.25rem;margin:.25rem;border:1px solid #376555;border-radius:.4rem;color:#20372e;background:transparent;font:inherit;cursor:pointer}button:last-child{background:#205541;color:white}button:focus-visible{outline:3px solid #228569;outline-offset:3px}</style>
 <main><b>Terroir · ${escapeHtml(c.env.ORG_NAME)}</b><h1>Connect Terraform CLI?</h1>
-<p>Terraform CLI will act as <strong>${escapeHtml(user.name)}</strong> (${user.orgRole}). ${user.owner ? "This includes permission to manage team and organization tokens. " : ""}The token lasts up to 90 days. You can revoke it at any time.</p>
+<p>Terraform CLI will act as <strong>${escapeHtml(user.name)}</strong> (${user.orgRole}). ${user.owner ? "This includes permission to manage team and organization tokens. " : ""}The token lasts up to 90 days.</p>
+<p>Note the label <strong>${escapeHtml(await loginLabel(challenge))}</strong>. Use it to revoke this login later in <b>API tokens${user.owner ? " → Personal" : ""}</b>.</p>
 <p>Permissions from Cloudflare Access groups can expire sooner. Sign in to Terroir again in your browser to refresh them.</p>
 <p>Only continue if you started <code>terraform login</code> on this computer. The browser will return to <code>${redirect}</code>.</p>
 <form method="post"><input type="hidden" name="csrf" value="${csrf}">
@@ -157,7 +165,7 @@ async function exchange(c: Ctx) {
         "user",
         user.id,
         now() + 90 * 86400,
-        "Terraform CLI",
+        await loginLabel(grant.challenge),
         { tokens: user.owner },
         codeHash,
       )

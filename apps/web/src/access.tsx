@@ -622,21 +622,32 @@ export function Tokens() {
         >
           {(rows) => (
             <Table headers={["Description", "Created", "Last used", "Expires", "Actions"]}>
-              {rows.map((row) => (
-                <tr key={row.id}>
-                  <td>{row.attributes.description ?? row.id}</td>
-                  <td>{when(row.attributes["created-at"])}</td>
-                  <td>{when(row.attributes["last-used-at"] as string)}</td>
-                  <td>{when(row.attributes["expired-at"])}</td>
-                  <td>
-                    <Remove
-                      path={single ? path : "/v2/authentication-tokens/" + row.id}
-                      name={row.attributes.description ?? row.id}
-                      label="Revoke"
-                    />
-                  </td>
-                </tr>
-              ))}
+              {rows.map((row) => {
+                const description = row.attributes.description ?? row.id;
+                const showId = subject === "user" && description !== row.id;
+                return (
+                  <tr key={row.id}>
+                    <td>
+                      {description}
+                      {showId && (
+                        <p>
+                          <code>{row.id}</code>
+                        </p>
+                      )}
+                    </td>
+                    <td>{when(row.attributes["created-at"])}</td>
+                    <td>{when(row.attributes["last-used-at"] as string)}</td>
+                    <td>{when(row.attributes["expired-at"])}</td>
+                    <td>
+                      <Remove
+                        path={single ? path : "/v2/authentication-tokens/" + row.id}
+                        name={showId ? `${description} (${row.id})` : description}
+                        label="Revoke"
+                      />
+                    </td>
+                  </tr>
+                );
+              })}
             </Table>
           )}
         </Data>
