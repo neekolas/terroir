@@ -181,9 +181,115 @@ export function RunList({ workspace, recent }: { workspace?: Resource; recent?: 
     </>
   );
 }
-export function RunDetail({ workspace, id }: { workspace: Resource; id: string }) {
+
+function Recovery({
+  workspace,
+  run,
+  recovery,
+}: {
+  workspace: Resource;
+  run: Resource;
+  recovery: NonNullable<Resource["attributes"]["recovery"]>;
+}) {
   const navigate = useNavigate();
-  const { session } = useOrg();
+  const { headId, receiptId, retryId, reconciled, expiresAt } = recovery;
+  const path = "/workspaces/" + workspace.id;
+  const consent = (
+    <>
+      {!recovery.stopped && (
+        <p>
+          This action attempts to stop the previous executor. Recovery can proceed only after the
+          executor has stopped.
+        </p>
+      )}
+      <Reason />
+      <CheckBox
+        name="ack"
+        label="I accept the risk of untracked or duplicate resources and outstanding credentials."
+        required
+      />
+    </>
+  );
+  const request = (form: FormData) => ({
+    reason: text(form, "reason"),
+    acknowledge: form.has("ack"),
+    headId,
+  });
+  return (
+    <Panel title={reconciled ? "Apply reconciled" : "Uncertain apply"}>
+      <div className="stack pad">
+        {reconciled ? (
+          <p>
+            This incident no longer blocks the run queue. Review the latest state and a fresh plan
+            before applying further changes.
+          </p>
+        ) : (
+          <p className="warning">
+            Resources may have changed since the last saved checkpoint. Credentials may still be
+            valid. Check your cloud inventory and inspect staged state before proceeding.
+          </p>
+        )}
+        <code>
+          Attempt {receiptId}
+          <br />
+          Checkpoint {headId ?? "None"}
+        </code>
+        {expiresAt && <p>Last credential expiry · {when(new Date(expiresAt).toISOString())}</p>}
+        <div className="row">
+          <Link to={path + "/state"}>Inspect state</Link>
+          {reconciled ? null : retryId ? (
+            <Link to={path + "/runs/" + retryId}>Open retry</Link>
+          ) : run.attributes.permissions?.["can-recover"] ? (
+            <>
+              <Action
+                label="Retry with fresh plan"
+                title="Retry uncertain apply"
+                danger
+                confirm={workspace.attributes.name}
+                submit={async (form) => {
+                  const { data } = await api(
+                    "/v2/runs/" + run.id + "/actions/retry",
+                    "POST",
+                    request(form),
+                  );
+                  await navigate({ to: path + "/runs/" + data.id });
+                }}
+              >
+                <p>
+                  This queues a fresh plan using the interrupted run’s configuration. Review it
+                  before applying.
+                </p>
+                {consent}
+              </Action>
+              <Action
+                label="Reconcile without retry"
+                title="Reopen the workspace without retrying?"
+                danger
+                confirm={workspace.attributes.name}
+                submit={(form) =>
+                  api(ws(workspace.id) + "/actions/reconcile", "POST", {
+                    ...request(form),
+                    receiptId,
+                  })
+                }
+              >
+                <p className="warning">
+                  This unblocks the run queue immediately. It leaves saved state unchanged and skips
+                  rerunning this configuration. Repair any missing state and review a fresh plan
+                  before applying.
+                </p>
+                {consent}
+              </Action>
+            </>
+          ) : (
+            <p>Only an authorized administrator can resolve this incident.</p>
+          )}
+        </div>
+      </div>
+    </Panel>
+  );
+}
+export function RunDetail({ workspace, id }: { workspace: Resource; id: string }) {
   const result = useRead("/v2/runs/" + id + "?include=plan,apply", false, 4000);
   const [phase, setPhase] = useState<string>();
   return (
@@ -205,8 +311,6 @@ export function RunDetail({ workspace, id }: { workspace: Resource; id: string }
         const incomplete = source?.attributes["logs-incomplete"] ?? a["logs-incomplete"] ?? false;
         const canApply = a.permissions?.["can-apply"];
         const recovery = a.recovery;
-        const canRetry =
-          session.principal.owner || workspace.attributes.permissions?.["can-destroy"];
         return (
           <>
             <Panel
@@ -276,74 +380,7 @@ export function RunDetail({ workspace, id }: { workspace: Resource; id: string }
                 {plan && <Summary plan={plan} />}
               </div>
             </Panel>
-            {recovery && (
-              <Panel title={recovery.reconciled ? "Apply reconciled" : "Uncertain apply"}>
-                <div className="stack pad">
-                  {recovery.reconciled ? (
-                    <p>
-                      A staged checkpoint was adopted. Review the latest state and a fresh plan
-                      before applying further changes.
-                    </p>
-                  ) : (
-                    <p className="warning">
-                      Resources may have changed since the last saved checkpoint. Credentials may
-                      still be valid. Check your cloud inventory and inspect staged state before
-                      proceeding.
-                    </p>
-                  )}
-                  <code>
-                    Attempt {recovery.receiptId}
-                    <br />
-                    Checkpoint {recovery.headId ?? "None"}
-                  </code>
-                  <div className="row">
-                    <Link to={"/workspaces/" + workspace.id + "/state"}>Inspect state</Link>
-                    {recovery.expiresAt && (
-                      <p>
-                        Last credential expiry · {when(new Date(recovery.expiresAt).toISOString())}
-                      </p>
-                    )}
-                    {recovery.reconciled ? null : recovery.retryId ? (
-                      <Link to={"/workspaces/" + workspace.id + "/runs/" + recovery.retryId}>
-                        Open retry
-                      </Link>
-                    ) : canRetry ? (
-                      <Action
-                        label="Retry with fresh plan"
-                        title="Retry uncertain apply"
-                        danger
-                        confirm={workspace.attributes.name}
-                        submit={async (f) => {
-                          const { data } = await api(base + "retry", "POST", {
-                            reason: text(f, "reason"),
-                            acknowledge: true,
-                            headId: recovery.headId,
-                          });
-                          await navigate({
-                            to: "/workspaces/" + workspace.id + "/runs/" + data.id,
-                          });
-                        }}
-                      >
-                        {!recovery.stopped && (
-                          <p>
-                            The executor must be stopped and verified before a new plan starts. This
-                            action will attempt to stop it.
-                          </p>
-                        )}
-                        <Reason />
-                        <CheckBox
-                          name="ack"
-                          label="I accept the risk of untracked or duplicate resources and outstanding credentials."
-                          required
-                        />
-                      </Action>
-                    ) : (
-                      <p>Only an authorized administrator can retry.</p>
-                    )}
-                  </div>
-                </div>
-              </Panel>
-            )}
+            {recovery && <Recovery workspace={workspace} run={run} recovery={recovery} />}
             <Panel
               title={
                 <>

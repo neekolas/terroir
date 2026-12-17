@@ -45,7 +45,8 @@ export function Outputs({ path }: { path: string }) {
 
 export function State({ item }: { item: Resource }) {
   const read = item.attributes.permissions?.["can-read-state-versions"];
-  const edit = useOrg().session.principal.owner || !!item.attributes.permissions?.["can-destroy"];
+  const edit =
+    useOrg().session.principal.owner || !!item.attributes.permissions?.["can-manage-sharing"];
   const [pages, load] = useState(1);
   const [stagedPages, loadStaged] = useState(1);
   const versions = useList(read ? ws(item.id) + "/state-versions" : "", pages);
@@ -249,7 +250,10 @@ function Tools({
       )}
       {staged && version.attributes.adoptable === false ? (
         <p>
-          Adoption is unavailable. Check the interrupted run and verify its executor has stopped.
+          Adoption is unavailable.{" "}
+          {version.attributes.lineage
+            ? "Check the interrupted run and verify the executor has stopped."
+            : "This checkpoint has no lineage. Download it and reconcile the recorded resources with your cloud inventory."}
         </p>
       ) : (
         edit &&
