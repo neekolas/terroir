@@ -55,4 +55,4 @@ For a move, open **Settings → Edit settings**, change **Project** and select *
 
 The workspace keeps its ID. Recheck inherited execution, team grants, [variables and output sharing](/workspaces/variables/), project restrictions on GitHub callers and [cloud credentials](/runs/credentials/). Moving drops direct attachments to sets owned by the old project. A producer sharing with its project now shares with the new project.
 
-For resources marked **IaC-Managed**, update the Terraform configuration so the next apply preserves your change.
+**Managed via API** means a Terraform provider or SDK client has written settings for this project or workspace. Other scripts can use the same client. Check the Terraform configuration before editing so the next apply preserves your change. The label is advisory and grants no permissions.

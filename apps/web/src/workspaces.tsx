@@ -103,7 +103,7 @@ export function ProjectForm({ project }: { project?: Resource }) {
         )
       }
     >
-      <Managed item={project} />
+      <Managed item={project} editing />
       <Field name="name" label="Name" defaultValue={a?.name} />
       <Field name="description" optional label="Description" defaultValue={a?.description} />
       <Select
@@ -203,7 +203,7 @@ function WorkspaceForm({
         if (!item) await navigate({ to: "/workspaces/" + data.id });
       }}
     >
-      <Managed item={item} />
+      <Managed item={item} editing />
       <Field name="name" label="Name" defaultValue={a?.name} />
       <Field name="description" label="Description" optional defaultValue={a?.description} />
       {canChoose && <Select name="project" label="Project" value={target} options={options} />}
@@ -760,6 +760,7 @@ function Sharing({ item }: { item: Resource }) {
                     )
                   }
                 >
+                  <Managed item={item} editing />
                   <p>
                     Choosing a project or organization clears individual grants. Switching back to
                     specific workspaces revokes shared access until you select consumers. Sensitive
@@ -789,6 +790,7 @@ function Sharing({ item }: { item: Resource }) {
                       })
                     }
                   >
+                    <Managed item={item} editing />
                     <p>
                       This replaces the consumer list. Selected workspaces receive sensitive outputs
                       that can enter downstream state.
