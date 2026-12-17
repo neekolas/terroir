@@ -11,6 +11,8 @@ const version = /^sv-[a-zA-Z0-9_-]+$/;
 const digest = /^[0-9a-f]{64}$/;
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const maxMetadata = 8192;
+// A rollback can replace a one-digit serial with a safe integer of up to 16 digits.
+const maxState = 95 * 1024 * 1024 + 16;
 
 class RecoveryError extends Error {}
 
@@ -85,7 +87,6 @@ async function inventory(client: S3Client, bucket: string, workspace: string) {
     }
     token = page.NextContinuationToken;
   } while (token);
-  const ids = new Set<string>();
   const candidates = new Set<string>();
   const receipts = new Set<string>();
   let history = 0;
@@ -97,24 +98,50 @@ async function inventory(client: S3Client, bucket: string, workspace: string) {
       if (!n) throw new RecoveryError("Unexpected history path.");
       history = Math.max(history, Number(n[1]));
     }
-    if (version.test(id) && /^(terraform\.tfstate|metadata\.json)(\.pqkey\.json)?$/.test(file))
-      candidates.add(id);
-    if (file !== "commit.json" && file !== "commit.json.pqkey.json") continue;
-    if (!version.test(id) || extra.length) throw new RecoveryError("Unexpected marker path.");
-    for (const object of ["commit.json", "terraform.tfstate"]) {
-      const base = prefix + id + "/" + object;
-      if (!keys.has(base) || !keys.has(base + ".pqkey.json"))
+    if (!/^(terraform\.tfstate|(?:metadata|commit|abort)\.json)(\.pqkey\.json)?$/.test(file))
+      continue;
+    if (!version.test(id) || extra.length) throw new RecoveryError("Unexpected state path.");
+    candidates.add(id);
+  }
+
+  const ids = new Set<string>();
+  const aborted = new Map<string, boolean>();
+  const staged = new Set<string>();
+  for (const id of candidates) {
+    const base = prefix + id + "/";
+    const body = (name: string) => keys.has(base + name);
+    const envelope = (name: string) => keys.has(base + name + ".pqkey.json");
+    const present = (name: string) => body(name) || envelope(name);
+    const complete = (name: string) => body(name) && envelope(name);
+    if (present("abort.json")) {
+      if (
+        !complete("abort.json") ||
+        present("commit.json") ||
+        present("metadata.json") ||
+        (body("terraform.tfstate") && !envelope("terraform.tfstate"))
+      ) {
+        throw new RecoveryError(
+          "Incomplete or conflicting abort record. Reconcile the outbox before recovery.",
+        );
+      }
+      aborted.set(id, envelope("terraform.tfstate"));
+    } else if (present("commit.json")) {
+      if (!complete("commit.json") || !complete("terraform.tfstate"))
         throw new RecoveryError(
           "Incomplete committed version. Reconcile the outbox before recovery.",
         );
+      ids.add(id);
+    } else {
+      if (!complete("metadata.json"))
+        throw new RecoveryError("Missing upload outcome. Reconcile the outbox before recovery.");
+      staged.add(id);
     }
-    ids.add(id);
   }
   if (history > ids.size)
     throw new RecoveryError(
       "A history entry has no commit marker. Reconcile the outbox before recovery.",
     );
-  return { ids, candidates, receipts };
+  return { ids, aborted, staged, receipts };
 }
 
 export async function recover(
@@ -144,13 +171,13 @@ export async function recover(
     return response.Body.transformToByteArray();
   }
 
-  async function read(key: string, max: number) {
+  async function unwrap(key: string) {
     const sidecar = decoder.decode(await get(key + ".pqkey.json", maxMetadata));
-    const { ssecKey, sha256, size } = await openObjectKey(
-      seed,
-      { bucket, key, mode: "sse-c" },
-      sidecar,
-    );
+    return openObjectKey(seed, { bucket, key, mode: "sse-c" }, sidecar);
+  }
+
+  async function read(key: string, max: number) {
+    const { ssecKey, sha256, size } = await unwrap(key);
     try {
       if (size > max) throw new RecoveryError("Object exceeds the recovery limit.");
       const bytes = await get(key, size, ssecKey);
@@ -162,9 +189,31 @@ export async function recover(
     }
   }
 
-  const { ids, candidates, receipts } = await inventory(client, bucket, proof.workspace);
-  for (const candidate of candidates) {
-    if (ids.has(candidate)) continue;
+  const { ids, aborted, staged, receipts } = await inventory(client, bucket, proof.workspace);
+  // A crashed writer can leave only a key envelope. Require the workspace's
+  // authenticated, terminal decision even if the body never arrived.
+  for (const [candidate, hasEnvelope] of aborted) {
+    const prefix = `state/${proof.workspace}/${candidate}/`;
+    const marker = JSON.parse(decoder.decode(await read(prefix + "abort.json", maxMetadata)));
+    const key = prefix + "terraform.tfstate";
+    if (
+      marker.schema !== 1 ||
+      marker.workspaceId !== proof.workspace ||
+      marker.id !== candidate ||
+      marker.key !== key ||
+      typeof marker.sha256 !== "string" ||
+      !digest.test(marker.sha256)
+    ) {
+      throw new RecoveryError("Invalid abort record.");
+    }
+    if (hasEnvelope) {
+      const { ssecKey, sha256 } = await unwrap(key);
+      ssecKey.fill(0);
+      if (sha256 !== marker.sha256)
+        throw new RecoveryError("Abort record does not match the reserved object.");
+    }
+  }
+  for (const candidate of staged) {
     // The outbox may have committed locally before it could write a marker.
     // Only an authenticated refusal proves the staged write was rejected.
     const prefix = `state/${proof.workspace}/${candidate}/`;
@@ -223,7 +272,7 @@ export async function recover(
   }
   if (ids.size || receipts.size || !head || head.sha256 !== proof.sha256)
     throw new RecoveryError("The proven head does not match the complete marker history.");
-  const bytes = await read(head.key, 95 * 1024 * 1024);
+  const bytes = await read(head.key, maxState);
   try {
     const state = JSON.parse(decoder.decode(bytes));
     if (

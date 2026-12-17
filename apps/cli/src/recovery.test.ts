@@ -7,14 +7,18 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { expect, test } from "vitest";
 import { recover } from "./recovery.ts";
+import stateEnvelope from "./xwing-draft09.json" with { type: "json" };
 
 // Recovery owns this boundary. Local R2 ignores SSE-C, so exercise the S3
 // serializer and check the actual key headers against the original key bytes.
-test("pull-state requires a proven head even when a newer upload lacks a marker", async () => {
+test("pull-state distinguishes an authenticated abort from an unpublished commit", async () => {
   const dir = await mkdtemp(join(tmpdir(), "recovery-"));
   const seedPath = join(dir, "seed");
   const out = join(dir, "state");
-  const seed = randomBytes(32).toString("base64");
+  // First seed, encapsulation and shared secret from draft-connolly-cfrg-xwing-kem-09,
+  // Appendix C. The fixture wraps 00..1f with that shared secret using Node OpenSSL
+  // (AES-256-GCM, IV 00..0b, v1 AAD and HKDF/HMAC) independently of @terroir/crypto.
+  const seed = "f5wrpOiPgn1hYEVQdgWFPtc7gJP277yI6xpurPpm7yY=";
   const bucket = "terroir-state";
   const workspace = "ws-demo";
   const prefix = "state/ws-demo/sv-example/";
@@ -79,7 +83,9 @@ test("pull-state requires a proven head even when a newer upload lacks a marker"
   });
   try {
     await writeFile(seedPath, seed, { mode: 0o600 });
-    await add(key, bytes);
+    objects.set(key, bytes);
+    objects.set(key + ".pqkey.json", Buffer.from(JSON.stringify(stateEnvelope)));
+    keys.set(key, Buffer.from(Array.from({ length: 32 }, (_, i) => i)));
     await add(
       prefix + "commit.json",
       Buffer.from(
@@ -98,11 +104,31 @@ test("pull-state requires a proven head even when a newer upload lacks a marker"
         }),
       ),
     );
-    const pending = "state/ws-demo/sv-pending/terraform.tfstate";
-    objects.set(pending, bytes);
     const pull = () => recover(client, bucket, proof, seedPath, out);
-    await expect(pull()).rejects.toThrow();
-    objects.delete(pending);
+    const pending = "state/ws-demo/sv-pending/";
+    const attempt = {
+      schema: 1,
+      workspaceId: workspace,
+      id: "sv-pending",
+      key: pending + "terraform.tfstate",
+      sha256,
+    };
+    await add(attempt.key, bytes);
+    await add(
+      pending + "metadata.json",
+      Buffer.from(JSON.stringify({ ...attempt, failure: null })),
+    );
+    await expect(pull()).rejects.toThrow("Unresolved state candidate");
+
+    // Crash after reserving the key, before publishing either the body or metadata.
+    objects.delete(attempt.key);
+    objects.delete(pending + "metadata.json");
+    objects.delete(pending + "metadata.json.pqkey.json");
+    await expect(pull()).rejects.toThrow("Missing upload outcome");
+    const abort = pending + "abort.json";
+    await add(abort, Buffer.from(JSON.stringify({ ...attempt, sha256: "0".repeat(64) })));
+    await expect(pull()).rejects.toThrow("Abort record does not match");
+    await add(abort, Buffer.from(JSON.stringify(attempt)));
     await pull();
     expect(await readFile(out)).toEqual(bytes);
     expect((await stat(out)).mode & 0o077).toBe(0);
