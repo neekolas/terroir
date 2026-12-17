@@ -6,7 +6,7 @@ import {
   type Scope,
   type Target,
 } from "@terroir/oidc";
-import { audit } from "../events";
+import { audit, beginCredential, finishMutation } from "../events";
 import { fail, id, type App, type Ctx, type Row, type Principal } from "../platform";
 import { requirePermission } from "./authorization";
 import { createPolicy, updatePolicy } from "./lifecycle";
@@ -170,7 +170,7 @@ async function exchange(c: Ctx) {
   const started = Date.now();
   const env = c.env;
   const anonymous: Principal = { id: "github", name: "GitHub Actions", kind: "ci", owner: false };
-  async function deny(status: 400 | 401 | 403 | 409, reason: string, details?: Row) {
+  async function deny(status: 400 | 401 | 403, reason: string, details?: Row) {
     await audit(env, anonymous, "ci.oidc_exchange_denied", "github", {
       ...details,
       reason,
@@ -251,6 +251,19 @@ async function exchange(c: Ctx) {
   const subject = "ci-" + (await digest(JSON.stringify(admission)));
   const issued = await newToken(session, "ci", subject, expiry, null, { ...admission });
   const jti = await digest(claims.jti!);
+  const intent = await beginCredential(
+    env,
+    { ...anonymous, id: subject, name: String(claims.repository) },
+    "ci.oidc_exchange_requested",
+    target.id,
+    {
+      ...admission.claims,
+      workspaceId: target.id,
+      rule: rule.id,
+      ruleRevision: rule.revision,
+      permission,
+    },
+  );
   try {
     await session.batch([
       session.prepare("DELETE FROM ci_oidc_jti_replay WHERE expires<=unixepoch()"),
@@ -263,23 +276,20 @@ async function exchange(c: Ctx) {
       issued.insert,
     ]);
   } catch (error) {
-    if (await db(env).prepare("SELECT 1 FROM ci_oidc_jti_replay WHERE jti=?").bind(jti).first())
-      return deny(409, "jti_replayed", source);
+    if (await db(env).prepare("SELECT 1 FROM ci_oidc_jti_replay WHERE jti=?").bind(jti).first()) {
+      await finishMutation(env, intent, {
+        action: "ci.oidc_exchange_denied",
+        status: 409,
+        reason: "jti_replayed",
+        latencyMs: Date.now() - started,
+      });
+      return c.json({ error: "jti_replayed" }, 409);
+    }
     throw error;
   }
-  const actor: Principal = {
-    ...anonymous,
-    id: subject,
-    name: String(claims.repository),
-    tokenId: issued.tokenId,
-    scope: permission,
-    workspaceId: target.id,
-  };
-  await audit(env, actor, "ci.oidc_exchange_succeeded", target.id, {
-    ...admission.claims,
-    rule: rule.id,
-    ruleRevision: rule.revision,
-    permission,
+  await finishMutation(env, intent, {
+    action: "ci.oidc_exchange_succeeded",
+    status: 200,
     latencyMs: Date.now() - started,
   });
   const bookmark = session.getBookmark();
