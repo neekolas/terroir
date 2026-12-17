@@ -1,12 +1,12 @@
 import { streamingHash } from "@terroir/crypto";
 import { getObject, putObject, putStreamedObject, openStreamedObject } from "../artifacts";
-import { fail, workspace, type Env } from "../platform";
-import { StateScan } from "./scan";
+import { ApiError, fail, workspace, type Env } from "../platform";
+import { StateScan, type ScanPurpose } from "./scan";
 import { type Evidence, type StateHead, encoder, outputKey, saveJson } from "./snapshot";
 
 const MAX_RAW = 95 * 1024 * 1024;
 const BLOCK = 2 * 1024 * 1024;
-type Purpose = "show" | "recovery" | "state";
+type Purpose = Exclude<ScanPurpose, "diff">;
 export type Source = Request | Uint8Array | AsyncIterable<Uint8Array>;
 
 export async function discardScratch(env: Env, prefix: string) {
@@ -61,7 +61,7 @@ export class Upload {
   private size = 0;
   private sha256 = "";
   private md5 = "";
-  private readonly scan: StateScan;
+  private scan: StateScan | null;
   constructor(
     private readonly env: Env,
     private readonly ws: string,
@@ -89,6 +89,25 @@ export class Upload {
       data = data.subarray(take);
     }
   }
+  // A projection error must not truncate an authenticated runner backup.
+  // Transport and size errors still abort reception. Forget all partially
+  // parsed fields, then keep hashing and encrypting the original bytes.
+  private projectionFailed(error: unknown) {
+    if (
+      !this.scan?.canRetainEvidence ||
+      !(error instanceof ApiError) ||
+      (error.status !== 413 && error.status !== 422)
+    )
+      throw error;
+    this.scan = null;
+  }
+  private inspect(data?: Uint8Array) {
+    try {
+      this.scan?.write(data);
+    } catch (error) {
+      this.projectionFailed(error);
+    }
+  }
   async receive(source: Source) {
     // A rollback can add decimal digits to the serial of a file already at
     // the HTTP ceiling. Only the internal serial rewriter uses an iterable.
@@ -98,21 +117,35 @@ export class Upload {
     for await (const data of chunks(source)) {
       this.size += data.length;
       if (this.size > max) fail(413, "State request too large");
-      this.scan.write(data);
+      this.inspect(data);
       sha.update(data);
       md5.update(data);
       await this.append(data);
     }
-    this.scan.write();
+    this.inspect();
     this.sha256 = sha.hex();
     this.md5 = md5.hex();
   }
   async evidence(): Promise<Evidence> {
+    const identity = { size: this.size, md5: this.md5, sha256: this.sha256 };
+    if (this.scan) {
+      try {
+        return { ...identity, ...(await this.scan.metadataFields()) };
+      } catch (error) {
+        this.projectionFailed(error);
+      }
+    }
+    if (!this.size) fail(422, "Empty recovery file");
+    // Only the digests and size are verified. Preserve the internal record
+    // shape and report unverified fields as null to clients.
     return {
-      size: this.size,
-      md5: this.md5,
-      sha256: this.sha256,
-      ...(await this.scan.metadataFields()),
+      ...identity,
+      diagnosticOnly: true,
+      serial: 0,
+      lineage: "",
+      terraformVersion: "",
+      outputsCount: 0,
+      resourceCount: 0,
     };
   }
   private async *parts() {
@@ -124,6 +157,7 @@ export class Upload {
     yield this.buffer.subarray(0, this.used);
   }
   async saveProjection(stateId: string) {
+    if (!this.scan) fail(422, "State projection unavailable");
     await saveJson(this.env, outputKey(this.ws, stateId), this.scan.outputState());
   }
   async save(key: string) {

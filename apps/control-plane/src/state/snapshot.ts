@@ -23,6 +23,7 @@ export interface StateHead {
   outputsMatch: boolean;
   outputsHash?: string;
   projectionTooLarge?: boolean;
+  diagnosticOnly?: boolean;
   maxSerial: number;
 }
 export type Evidence = Pick<
@@ -37,6 +38,7 @@ export type Evidence = Pick<
   | "terraformVersion"
   | "outputsHash"
   | "projectionTooLarge"
+  | "diagnosticOnly"
 >;
 interface ReservationFields {
   id: string;
@@ -128,6 +130,8 @@ export function outputDigest(raw: Row) {
 }
 
 export function rejection(ticket: Ticket, bytes: Evidence, current: StateHead | null) {
+  if (bytes.diagnosticOnly || bytes.projectionTooLarge)
+    return "Diagnostic state cannot be committed";
   if (ticket.md5 !== null && ticket.md5 !== bytes.md5) return "State checksum mismatch";
   if (ticket.serial !== null && ticket.serial !== bytes.serial)
     return "State serial differs from declared serial";

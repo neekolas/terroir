@@ -7,6 +7,8 @@ import { streamingHash } from "@terroir/crypto";
 import { ApiError, fail, type Row } from "../platform";
 import { encoder, outputs, outputDigest, asRow } from "./snapshot";
 
+export type ScanPurpose = "state" | "show" | "diff" | "recovery" | "checkpoint";
+
 const stateFields = new Set([
   "version",
   "serial",
@@ -100,14 +102,17 @@ export class StateScan {
   private readonly stringify = serialize();
   private projection = "";
   private projectionTokens = 0;
-  private recoveryBytes = 0;
-  private recoveryCount = 0;
+  private projectionTooLarge = false;
+  private outputCount = 0;
   private readonly outputNames = new Set<string>();
   private readonly outputFields = new Set<string>();
   private addressBytes = 0;
   private resourceCount = 0;
   readonly index = new Map<string, string>();
-  constructor(private readonly purpose: "state" | "show" | "diff" | "recovery" = "state") {}
+  constructor(private readonly purpose: ScanPurpose = "state") {}
+  get canRetainEvidence() {
+    return this.purpose === "recovery" || this.purpose === "checkpoint";
+  }
   private token(t: Token) {
     const depth = this.depth;
     if (t.name === "startArray" || t.name === "startObject") this.depth++;
@@ -130,17 +135,8 @@ export class StateScan {
           if (t.name !== "startObject" && t.name !== "nullValue") invalid();
           this.metadata.outputs = true;
         }
-        // Preserve the emergency file even when it cannot serve an output
-        // listing. Adoption reparses it through the normal validator.
-        if (this.purpose === "recovery") {
-          if (depth === 2 && t.name === "keyValue") this.recoveryCount++;
-          this.projectionTokens++;
-          if (this.recoveryBytes <= MAX_OUTPUTS) {
-            const piece = this.stringify(t);
-            if (piece !== none) this.recoveryBytes += encoder.encode(piece).length;
-          }
-          return;
-        }
+        if (depth === 2 && t.name === "keyValue") this.outputCount++;
+        if (this.projectionTooLarge) return;
         if (t.name === "keyValue" && (depth === 2 || depth === 3)) {
           if (depth === 2) this.outputFields.clear();
           const seen = depth === 2 ? this.outputNames : this.outputFields;
@@ -149,8 +145,13 @@ export class StateScan {
         }
         const piece = this.stringify(t);
         if (piece !== none) this.projection += piece;
-        if (this.projection.length > MAX_OUTPUTS || ++this.projectionTokens > MAX_OUTPUT_TOKENS)
-          fail(413, "Output projection too large");
+        if (this.projection.length > MAX_OUTPUTS || ++this.projectionTokens > MAX_OUTPUT_TOKENS) {
+          if (!this.canRetainEvidence) fail(413, "Output projection too large");
+          this.projectionTooLarge = true;
+          this.projection = "";
+          this.outputNames.clear();
+          this.outputFields.clear();
+        }
         break;
       }
       case "resources":
@@ -220,15 +221,10 @@ export class StateScan {
     )
       return invalid();
     const common = { serial, lineage, terraformVersion, resourceCount: this.resourceCount };
-    if (this.purpose === "recovery")
-      return {
-        ...common,
-        outputsCount: this.recoveryCount,
-        projectionTooLarge:
-          this.recoveryBytes > MAX_OUTPUTS || this.projectionTokens > MAX_OUTPUT_TOKENS,
-      };
-    if (encoder.encode(this.projection).length > MAX_OUTPUTS)
-      fail(413, "Output projection too large");
+    if (this.projectionTooLarge || encoder.encode(this.projection).length > MAX_OUTPUTS) {
+      if (!this.canRetainEvidence) fail(413, "Output projection too large");
+      return { ...common, outputsCount: this.outputCount, projectionTooLarge: true };
+    }
     const raw = this.outputState();
     return {
       ...common,
