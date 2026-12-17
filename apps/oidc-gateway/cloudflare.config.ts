@@ -1,3 +1,4 @@
+import { version } from "../../tools/release/runtime-version.ts";
 import { bindings, defineConfig } from "cf/config";
 import { deployment } from "./build.ts";
 import { audiences } from "./src/manifest.ts";
@@ -34,6 +35,7 @@ export default defineConfig(({ mode, isPreview }) => {
           ? { AUTHORITY: bindings.worker({ worker, exportName: "GatewayAuthority" }) }
           : {}),
         ISSUER: bindings.text(account ? "https://oidc.cloudflare.com/accounts/" + account : ""),
+        TERROIR_VERSION: bindings.text(version),
         DIGEST: bindings.text(digest),
       },
     },

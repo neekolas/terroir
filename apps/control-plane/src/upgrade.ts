@@ -1,7 +1,7 @@
 import { terminal } from "@terroir/domain";
 import { parseManifest } from "../../oidc-gateway/src/manifest";
 import { audit } from "./events";
-import { requirePermission } from "./identity";
+import { bootstrapStatus, requirePermission } from "./identity";
 import { fail, id, run, workspace, type App, type Ctx, type Env, type Row } from "./platform";
 import { activeUpgrade, gate, replaceUpgrade, type Gate, type Upgrade } from "./state/gate";
 import { currentOutputs } from "./state/resources";
@@ -14,6 +14,8 @@ const validDigest = (value: unknown): value is string =>
 
 async function begin(c: Ctx, row: Gate, body: Row) {
   const { release, releaseDigest, workspaceId } = body;
+  if ((await bootstrapStatus(c.env)) !== "cutover")
+    fail(409, "Revoke setup access and finish state migration before upgrading");
   if (row.enabled) fail(409, "Maintenance is already in progress");
   if (
     typeof release !== "string" ||

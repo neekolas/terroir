@@ -107,6 +107,9 @@ test("a stale owner request or interrupted apply cannot reopen admission or clai
     const post = (body: unknown) => call(path, "POST", body);
     const start = { action: "begin", workspaceId, release, releaseDigest: "a".repeat(64) };
     expect((await call(path, "POST", start, member)).status).toBe(403);
+    env.BOOTSTRAP_TOKEN_HASH = "setup";
+    expect((await post(start)).status).toBe(409);
+    delete env.BOOTSTRAP_TOKEN_HASH;
     expect((await post(start)).status).toBe(200);
     expect((await call("/")).status).toBe(503);
     expect((await call("/api/v1/admin/maintenance", "PUT", { enabled: false })).status).toBe(503);

@@ -10,6 +10,7 @@ interface Env {
   AUTHORITY?: Authority;
   ISSUER: string;
   DIGEST: string;
+  TERROIR_VERSION: string;
   [name: `TOKEN_${number}`]: OidcTokenBinding;
 }
 function resolve(grant: Grant, provider: Provider, runId: string, env: Env) {
@@ -25,7 +26,12 @@ export default class Gateway extends WorkerEntrypoint<Env> implements GatewaySer
   }
   async describe() {
     if (this.env.DIGEST !== digest) throw new Error("Gateway configuration mismatch");
-    return { issuer: this.env.ISSUER || null, digest, grants: manifest.grants };
+    return {
+      version: this.env.TERROIR_VERSION,
+      issuer: this.env.ISSUER || null,
+      digest,
+      grants: manifest.grants,
+    };
   }
 
   // Activation only tests trust. No session leaves the gateway.

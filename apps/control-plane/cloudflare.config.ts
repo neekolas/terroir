@@ -1,3 +1,4 @@
+import { version } from "../../tools/release/runtime-version.ts";
 import { bindings, defineConfig, defineContainer, exports, triggers } from "cf/config";
 import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
 
@@ -27,11 +28,19 @@ export default defineConfig(({ mode, isPreview }) => {
     throw Error("Invalid application origin for this mode");
   const state = value("STATE_BUCKET_NAME", "terroir-local-state");
   const workflow = name + "-run";
+  const image = process.env.TERROIR_RUNNER_IMAGE;
+  if (image && !/^ghcr\.io\/neekolas\/terroir-runner@sha256:[0-9a-f]{64}$/.test(image))
+    throw Error("Invalid release runner digest");
   const runner = defineContainer({
     name: name + "-runner",
     schedulingPolicy: "durable-object",
     images: {
-      runner: { dockerfile: "../../containers/tf-runner/Dockerfile", buildContext: "../.." },
+      runner: image
+        ? {
+            dockerfile: "../../containers/tf-runner/Release.Dockerfile",
+            buildVars: { RUNNER_IMAGE: image },
+          }
+        : { dockerfile: "../../containers/tf-runner/Dockerfile", buildContext: "../.." },
     },
   });
   const actor = (exportName: string) => bindings.durableObject({ worker: name, exportName });
@@ -48,14 +57,7 @@ export default defineConfig(({ mode, isPreview }) => {
       triggers: [triggers.scheduled({ schedule: "* * * * *" })],
       assets: {
         notFoundHandling: "single-page-application",
-        runWorkerFirst: [
-          "/api/*",
-          "/.well-known/*",
-          "/oauth/*",
-          "/signed/*",
-          "/internal/*",
-          "/ws/*",
-        ],
+        runWorkerFirst: true,
       },
       exports: {
         ProjectDO: exports.durableObject({ storage: "sqlite" }),
@@ -72,6 +74,8 @@ export default defineConfig(({ mode, isPreview }) => {
         GatewayAuthority: exports.worker(),
       },
       env: {
+        ASSETS: bindings.assets(),
+        TERROIR_VERSION: bindings.text(version),
         DB: bindings.d1({
           name: value("D1_DATABASE_NAME", "terroir-local-db"),
           id: value("D1_DATABASE_ID", "00000000-0000-4000-8000-000000000001"),

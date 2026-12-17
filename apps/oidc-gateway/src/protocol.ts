@@ -10,6 +10,7 @@ export interface Issuance {
   epoch: string;
 }
 export interface Description {
+  version: string;
   digest: string;
   issuer: string | null;
   grants: Grant[];

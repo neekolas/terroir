@@ -20,6 +20,8 @@ export interface Principal {
   manageTokens?: boolean;
 }
 export interface Env {
+  ASSETS?: Fetcher;
+  TERROIR_VERSION: string;
   DB: D1Database;
   STATE_BUCKET_NAME: string;
   LOCAL_R2_EMULATION?: "1";
