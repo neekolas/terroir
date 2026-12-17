@@ -6,6 +6,7 @@ import {
   data,
   defaultProject,
   document,
+  legacyTag,
   mergeTags,
   mode,
   name,
@@ -121,7 +122,8 @@ function registerOrg(app: App) {
     const visible = await visibility(c.env, c.var.principal);
     const tags = await c.var.db
       .prepare(`SELECT DISTINCT tag.value->>'key' AS key FROM workspaces w,json_each(w.settings,'$.tags') tag
-      WHERE (w.id,w.project_id) IN (SELECT key,value FROM json_each(?)) AND instr(lower(tag.value->>'key'),lower(?))>0 ORDER BY key`)
+      WHERE (w.id,w.project_id) IN (SELECT key,value FROM json_each(?))
+        AND tag.value->>'value'='' AND instr(lower(tag.value->>'key'),lower(?))>0 ORDER BY key`)
       .bind(JSON.stringify(allowedProjects(visible)), c.req.query("q") ?? "")
       .all<{ key: string }>();
     return pageOf(
@@ -252,7 +254,7 @@ async function updateTags(c: Ctx, row: Entry, flat: boolean) {
   if (row.name === bootstrapName && ws) await requirePermission(c, "owner");
   const s: Settings = JSON.parse(row.settings);
   const changes = parseTags(await data(c), flat, s.tags);
-  s.tags = mergeTags(s.tags, changes, c.req.method === "DELETE");
+  s.tags = mergeTags(s.tags, flat ? changes.filter(legacyTag) : changes, c.req.method === "DELETE");
   const updated = await save(c, row.id, row.name, s, row, row.project_id);
   return flat ? c.body(null, 204) : json(bindings(updated, false));
 }
@@ -278,7 +280,7 @@ function registerTags(app: App) {
     return pageOf(
       c,
       info(row)
-        .tags.filter((t) => t.key.includes(q))
+        .tags.filter((t) => legacyTag(t) && t.key.includes(q))
         .map(flatTag),
     );
   });

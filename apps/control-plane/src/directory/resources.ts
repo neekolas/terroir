@@ -11,7 +11,7 @@ import {
 import { latestRunId, phaseResource, runResource } from "../runs";
 import { stateInfo, stateVersionResource, workspaceOutputs } from "../state";
 import { workspaceVariableRefs } from "../variables";
-import { defaultProject, tagId, type Settings, type Tag } from "./input";
+import { defaultProject, legacyTag, tagId, type Settings, type Tag } from "./input";
 import { entry, info, select, type Entry } from "./store";
 
 function ref(type: string, id: string) {
@@ -117,6 +117,7 @@ async function workspaceData(env: Env, row: Entry, allowed: Set<Permission>, sta
       )
     : null;
   const permissions = workspacePermissions(allowed);
+  const names = ws.tags.filter(legacyTag);
   const related: Row = {
     organization: { data: ref("organizations", env.ORG_NAME) },
     project: { data: ref("projects", ws.projectId) },
@@ -125,7 +126,7 @@ async function workspaceData(env: Env, row: Entry, allowed: Set<Permission>, sta
     },
     "current-run": { data: currentRun ? ref("runs", currentRun) : null },
     "locked-by": { data: holderRef },
-    tags: { data: refs(ws.tags.map(flatTag)) },
+    tags: { data: refs(names.map(flatTag)) },
   };
   const resource = {
     ...ref("workspaces", ws.id),
@@ -162,7 +163,7 @@ async function workspaceData(env: Env, row: Entry, allowed: Set<Permission>, sta
       locked,
       "lock-reason": reason,
       "resource-count": head?.resourceCount ?? 0,
-      "tag-names": ws.tags.map((t) => t.key),
+      "tag-names": names.map((t) => t.key),
       actions: { "is-destroyable": !locked && (head?.resourceCount ?? 0) === 0 && !ws.bootstrap },
       permissions: {
         ...permissions,
@@ -173,7 +174,7 @@ async function workspaceData(env: Env, row: Entry, allowed: Set<Permission>, sta
     },
     relationships: related,
     links: {
-      "self-html": "/workspaces/" + encodeURIComponent(ws.id),
+      "self-html": `/app/${encodeURIComponent(env.ORG_NAME)}/workspaces/${encodeURIComponent(ws.name)}`,
     },
   };
   return { resource, currentRun, head, holderRef, holder };
@@ -277,7 +278,7 @@ export async function present(
             tags.forEach(include);
           }
         }
-        if (wants("tags")) info(row).tags.map(flatTag).forEach(include);
+        if (wants("tags")) info(row).tags.filter(legacyTag).map(flatTag).forEach(include);
       } else {
         if (!visible?.projectIds.has(row.id)) await requirePermission(c, "read", undefined, row.id);
         resource = projectResource(row, env.ORG_NAME);
