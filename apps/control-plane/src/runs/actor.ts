@@ -23,6 +23,7 @@ import {
   terminal,
   transition,
   tryTransition,
+  triggerApprovalCurrent,
   waiting,
   type RunRecord,
 } from "./model";
@@ -255,6 +256,17 @@ export class RunDO extends DurableObject<Env> {
         crypto.randomUUID().replaceAll("-", "");
       const store = workspace(this.env, r.workspaceId);
       const timeoutMinutes = r[phase].timeoutMinutes ?? (phase === "plan" ? 60 : 120);
+      // A trigger's automatic approval cannot follow a workspace move, even
+      // if the destination has auto-apply enabled again when the queue drains.
+      if (!(await triggerApprovalCurrent(this.env, r))) {
+        if (phase === "apply") {
+          this.fail("The trigger destination changed. Queue a fresh plan for manual approval.");
+          return;
+        }
+        const queued = this.current();
+        queued.autoApply = false;
+        this.save(queued);
+      }
       if (this.current().stop) return;
       if (
         !(await store.dispatch(
@@ -491,11 +503,14 @@ export class RunDO extends DurableObject<Env> {
       }
       await store.release(r.id, phase, receipt.id, false);
     }
+    // Recheck after the plan and lease transfer, before automatic confirmation.
+    const approvalCurrent = phase !== "plan" || (await triggerApprovalCurrent(this.env, r));
     const fresh = this.current();
     if (fresh.stop) {
       await this.wake();
       return;
     }
+    if (!approvalCurrent) fresh.autoApply = false;
     fresh[phase].finishedAt = new Date().toISOString();
     if (phase === "plan") {
       transition(fresh, {

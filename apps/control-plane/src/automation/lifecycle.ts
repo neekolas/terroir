@@ -83,11 +83,18 @@ export function deliveryStep(job: Delivery, token: string) {
   const owner = [job.edge, job.upstream, token] as const;
   return {
     key: job.edge + ":" + job.upstream,
+    destinationRevision: job.destination_revision ?? undefined,
     autoApply: job.destination_revision === job.revision && !!job.auto_apply,
     owner,
     values: [token, job.edge, job.upstream, job.delivery_id, job.revision],
   };
 }
+
+// The queue row is deleted after delivery. Compare the run's original pin
+// against the primary directory again, even when the same flag is still on.
+export const triggerAuthorization = `SELECT 1 FROM workspaces
+  WHERE id=? AND revision=? AND NOT bootstrap AND delete_token IS NULL
+  AND json_extract(settings,'$.autoApplyRunTrigger')=1`;
 
 // Ready -> claimed (also reclaim after lease expiry) -> acknowledged/deleted
 // or delayed. Only an explicit, approval-gated retry can leave exhaustion.

@@ -452,7 +452,14 @@ export async function tick(env: Env, at: number) {
       .run();
     if (!claimed.meta.changes) continue;
     try {
-      await startSystemRun(env, job.destination, "trigger", step.key, step.autoApply);
+      await startSystemRun(
+        env,
+        job.destination,
+        "trigger",
+        step.key,
+        step.autoApply,
+        step.destinationRevision,
+      );
       await db
         .prepare(acknowledgeDelivery)
         .bind(...step.owner)
