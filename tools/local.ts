@@ -137,12 +137,18 @@ const relay = https({ cert: readFileSync(cert), key: readFileSync(privateKey) },
   req.pipe(upstream);
 });
 relay.on("upgrade", (req, socket, head) => {
-  if (req.headers.host !== host || req.url !== "/ws/org" || req.headers.origin !== origin)
+  if (
+    req.headers.host !== host ||
+    !/^\/ws\/(?:org|runs\/run-[A-Za-z0-9_-]+\/(?:plan|apply)\?offset=\d+)$/.test(req.url ?? "") ||
+    req.headers.origin !== origin
+  )
     return socket.destroy();
   if (authorized(req.headers.cookie)) req.headers["cf-access-jwt-assertion"] = jwt();
   const upstream = connect(port, ip, () => {
     upstream.write(
-      "GET /ws/org HTTP/1.1\r\n" +
+      "GET " +
+        req.url +
+        " HTTP/1.1\r\n" +
         Object.entries(req.headers)
           .map(([k, v]) => k + ": " + v + "\r\n")
           .join("") +

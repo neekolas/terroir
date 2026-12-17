@@ -192,6 +192,7 @@ export async function requirePermission(
 ) {
   const permitted = await permissions(c.env, c.var.principal, workspaceId, projectId);
   if (permitted.has(action)) return;
+  c.set("requiredPermission", action);
   if ((workspaceId || projectId) && !permitted.has("read")) fail(404, "Resource not found");
   fail(403, "Permission denied");
 }

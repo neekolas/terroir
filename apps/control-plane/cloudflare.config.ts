@@ -3,12 +3,20 @@ import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
 
 export default defineConfig(({ mode, isPreview }) => {
   if (isPreview) throw Error("Deployments must use an Access-protected custom domain");
-  const local = ["development", "test"].includes(mode);
+  const local = ["development", "test"].includes(mode ?? "production");
   function value(key: string, fallback?: string) {
     const text = process.env[key] || (local ? fallback : undefined);
     if (!text) throw Error("Missing deployment setting " + key);
     return text;
   }
+  function integer(key: string, fallback: number, max: number) {
+    const text = process.env[key] ?? String(fallback);
+    if (!/^[1-9]\d*$/.test(text) || Number(text) > max)
+      throw Error("Invalid deployment setting " + key);
+    return bindings.text(text);
+  }
+  const comments = process.env.REQUIRE_APPROVAL_COMMENT ?? "false";
+  if (!["true", "false"].includes(comments)) throw Error("Invalid approval comment policy");
   const name = value("WORKER_NAME", "terroir-local");
   const origin = value("APP_ORIGIN", "https://127.0.0.1:21003");
   if (
@@ -101,8 +109,11 @@ export default defineConfig(({ mode, isPreview }) => {
         OWNER_EMAIL: bindings.text(value("OWNER_EMAIL", "owner@localhost.test")),
         ACCESS_TEAM_DOMAIN: bindings.text(value("ACCESS_TEAM_DOMAIN", "http://127.0.0.1:21002")),
         ACCESS_AUD: bindings.text(value("ACCESS_AUD", "terroir-local")),
-        MAX_BODY_BYTES: bindings.text(process.env.MAX_BODY_BYTES || "99614720"),
-        RUN_RETENTION_DAYS: bindings.text(process.env.RUN_RETENTION_DAYS || "30"),
+        MAX_BODY_BYTES: integer("MAX_BODY_BYTES", 95 * 1024 * 1024, Number.MAX_SAFE_INTEGER),
+        RUN_RETENTION_DAYS: integer("RUN_RETENTION_DAYS", 30, 36500),
+        MAX_APPLY_MINUTES: integer("MAX_APPLY_MINUTES", 120, 1440),
+        APPROVAL_TIMEOUT_DAYS: integer("APPROVAL_TIMEOUT_DAYS", 7, 30),
+        REQUIRE_APPROVAL_COMMENT: bindings.text(comments),
         WORKSPACES: actor("WorkspaceDO"),
         PROJECTS: actor("ProjectDO"),
         RUNS: actor("RunDO"),

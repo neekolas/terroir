@@ -14,6 +14,7 @@
   },
   "include": [
     "packages/*/src/**/*.ts",
+    "apps/*/*.ts",
     "apps/control-plane/src/**/*.ts",
     "apps/cli/src/**/*.ts",
     "apps/oidc-gateway/src/**/*.ts",

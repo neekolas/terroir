@@ -28,6 +28,9 @@ export interface Env {
   BOOTSTRAP_TOKEN_EXPIRES_AT?: string;
   RUN_RETENTION_DAYS?: string;
   MAX_BODY_BYTES?: string;
+  MAX_APPLY_MINUTES?: string;
+  APPROVAL_TIMEOUT_DAYS?: string;
+  REQUIRE_APPROVAL_COMMENT?: string;
   OIDC_GATEWAY?: import("./gateway").GatewayService;
   STATE_BUCKET: R2Bucket;
   ARTIFACTS_BUCKET: R2Bucket;
@@ -49,7 +52,10 @@ export interface Env {
   AUDIT: DurableObjectNamespace<AuditSinkDO>;
   RUN_WORKFLOW: Workflow<Parameters<RunWorkflow["run"]>[0]["payload"]>;
 }
-export type AppEnv = { Bindings: Env; Variables: { principal: Principal; db: D1DatabaseSession } };
+export type AppEnv = {
+  Bindings: Env;
+  Variables: { principal: Principal; db: D1DatabaseSession; requiredPermission?: Permission };
+};
 export type App = Hono<AppEnv>;
 export type Ctx = Context<AppEnv>;
 export type Row = Record<string, unknown>;

@@ -8,7 +8,7 @@ import { registerVariables } from "./variables";
 import { registerRuns } from "./runs";
 import { registerRunner } from "./runner";
 import { registerGateway } from "./gateway";
-import { registerEvents, beginMutation, finishMutation } from "./events";
+import { registerEvents, beginMutation, finishMutation, audit } from "./events";
 import { registerAutomation, tick } from "./automation";
 
 export { ProjectDO } from "./directory";
@@ -92,7 +92,16 @@ app.use("*", async (c, next) => {
       : null;
   await next();
   if (c.res.status === 101) return;
-  if (intent) await finishMutation(c.env, intent, c.res.status);
+  if (intent) await finishMutation(c.env, intent, c.res.status, c.var.requiredPermission);
+  if (route === "/api/v2/runs/:id/actions/:action" && c.res.status === 403) {
+    const [, runId, action] =
+      /^\/api\/v2\/runs\/(run-[a-zA-Z0-9]+)\/actions\/([a-z-]+)$/.exec(c.req.path) ?? [];
+    await audit(c.env, c.var.principal, "run.denied", runId ?? c.env.ORG_NAME, {
+      status: 403,
+      reason: action,
+      permission: c.var.requiredPermission ?? action,
+    });
+  }
   c.header("Cache-Control", "no-store");
   c.header("Referrer-Policy", "no-referrer");
   c.header("X-Content-Type-Options", "nosniff");
@@ -145,6 +154,19 @@ export default {
         },
       }),
     );
+    // Never hold a directory or permission snapshot while a client is still
+    // sending its mutation. Streaming transfers check authority at commit.
+    if (url.pathname.startsWith("/api/") && !url.pathname.endsWith("/state-versions")) {
+      let buffered;
+      try {
+        buffered = await new Response(body).arrayBuffer();
+      } catch {
+        return bytes > max
+          ? errorResponse(413, "Request too large")
+          : errorResponse(400, "Incomplete request body");
+      }
+      return app.fetch(new Request(request, { method: request.method, body: buffered }), env, ctx);
+    }
     const res = await app.fetch(new Request(request, { method: request.method, body }), env, ctx);
     return bytes > max ? errorResponse(413, "Request too large") : res;
   },

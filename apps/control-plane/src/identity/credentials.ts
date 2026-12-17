@@ -396,6 +396,7 @@ export async function issueManagement(
   runId: string,
   phase: "plan" | "apply",
   receiptId: string,
+  timeoutMinutes = phase === "plan" ? 60 : 120,
 ) {
   const session = db(env);
   const workspace = await session
@@ -408,11 +409,18 @@ export async function issueManagement(
     !(await livePhase(env, workspaceId, runId, phase, receiptId))
   )
     fail(403, "Bootstrap management unavailable");
-  const issued = await newToken(session, "management", receiptId, now() + 7500, null, {
-    workspaceId,
-    runId,
-    phase,
-  });
+  const issued = await newToken(
+    session,
+    "management",
+    receiptId,
+    now() + (timeoutMinutes + 5) * 60,
+    null,
+    {
+      workspaceId,
+      runId,
+      phase,
+    },
+  );
   await issued.insert.run();
   return issued.token;
 }

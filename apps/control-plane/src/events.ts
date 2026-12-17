@@ -61,7 +61,7 @@ export async function audit(
     const value = details[key];
     if (typeof value === "boolean" || typeof value === "number" || value === null)
       safe[key] = value;
-    else if (typeof value === "string") safe[key] = value.slice(0, 512);
+    else if (typeof value === "string") safe[key] = value.slice(0, key === "reason" ? 2048 : 512);
   }
   const eventId = typeof details.eventId === "string" ? action + "." + details.eventId : id("evt");
   await sink(env).record({
@@ -73,7 +73,7 @@ export async function audit(
     details: safe,
   });
   // Sensitive reads should not force an endless cycle of refetches.
-  if (!action.endsWith("read"))
+  if (!action.endsWith("read") && !action.endsWith("denied"))
     await hub(env)
       .notify()
       .catch(() => console.warn("Live update unavailable"));
@@ -106,11 +106,16 @@ export async function beginMutation(c: Ctx, route: string) {
   return event.id;
 }
 
-export async function finishMutation(env: Env, eventId: string, status: number) {
+export async function finishMutation(
+  env: Env,
+  eventId: string,
+  status: number,
+  permission?: string,
+) {
   // The intent is durable even if acknowledgement is lost. Never replace a
   // successful, one-time credential response with a retryable audit error.
   try {
-    await sink(env).finish(eventId, status);
+    await sink(env).finish(eventId, status, permission);
     if (status >= 200 && status < 300) await hub(env).notify();
   } catch {
     console.warn("Mutation acknowledgement unavailable", eventId);
@@ -209,12 +214,12 @@ export class AuditSinkDO extends DurableObject<Env> {
       JSON.stringify(event),
     );
   }
-  finish(eventId: string, status: number | "unknown") {
+  finish(eventId: string, status: number | "unknown", permission?: string) {
     this.ctx.storage.transactionSync(() => {
       const [row] = this.ctx.storage.sql
         .exec<{ body: string }>("DELETE FROM intents WHERE event_id=? RETURNING body", eventId)
         .toArray();
-      if (row) this.append({ ...JSON.parse(row.body), details: { status } });
+      if (row) this.append({ ...JSON.parse(row.body), details: { status, permission } });
     });
   }
   async record(event: Event) {
