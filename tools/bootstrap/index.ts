@@ -133,6 +133,19 @@ function capture(args: string[]) {
   }
 }
 
+const tunables = [
+  "MAX_BODY_BYTES",
+  "RUN_RETENTION_DAYS",
+  "MAX_APPLY_MINUTES",
+  "APPROVAL_TIMEOUT_DAYS",
+  "REQUIRE_APPROVAL_COMMENT",
+];
+
+function seededTunables() {
+  const seeded: Bindings = JSON.parse(read("seeded"));
+  return JSON.stringify(Object.fromEntries(tunables.map((key) => [key, seeded[key]])));
+}
+
 function apply(file?: string, token?: string) {
   const operator = cloud();
   if (file && has(file)) {
@@ -143,6 +156,7 @@ function apply(file?: string, token?: string) {
   terraform(["apply"], {
     ...operator,
     HOME: vault,
+    ...(file ? { TF_VAR_seeded_tunables: seededTunables() } : {}),
     ...(token ? { TF_VAR_management_token: token } : {}),
   });
 }
@@ -167,11 +181,7 @@ function bindings(): Bindings {
     "ACCESS_TEAM_DOMAIN",
     "ACCESS_AUD",
     "OWNER_EMAIL",
-    "MAX_BODY_BYTES",
-    "RUN_RETENTION_DAYS",
-    "MAX_APPLY_MINUTES",
-    "APPROVAL_TIMEOUT_DAYS",
-    "REQUIRE_APPROVAL_COMMENT",
+    ...tunables,
   ]) {
     if (typeof values[key] !== "string" || !values[key]) throw new Halt("Missing binding " + key);
     env[key] = values[key];
@@ -188,17 +198,7 @@ function checkedBindings(managed = false) {
   const env = bindings();
   const seeded = JSON.parse(read("seeded"));
   for (const key of Object.keys(env)) {
-    if (
-      managed &&
-      [
-        "MAX_BODY_BYTES",
-        "RUN_RETENTION_DAYS",
-        "MAX_APPLY_MINUTES",
-        "APPROVAL_TIMEOUT_DAYS",
-        "REQUIRE_APPROVAL_COMMENT",
-      ].includes(key)
-    )
-      continue;
+    if (managed && tunables.includes(key)) continue;
     if (seeded[key] !== env[key])
       throw new Halt("Unexpected change to installation binding " + key);
   }

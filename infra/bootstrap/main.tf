@@ -48,11 +48,43 @@ variable "installation" {
   }
 }
 
+# Pin the identity in the first local state. The same resource travels with
+# that state at cutover. Access and the Worker must agree on the owner.
+resource "terraform_data" "installation_identity" {
+  triggers_replace = {
+    account_id        = var.installation.account_id
+    zone_id           = var.installation.zone_id
+    prefix            = var.installation.prefix
+    hostname          = var.installation.hostname
+    organization      = var.installation.organization
+    owner_email       = var.installation.owner_email
+    team_domain       = var.installation.team_domain
+    idp_id            = var.installation.idp_id
+    existing_store_id = var.installation.existing_store_id
+  }
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
 module "platform" {
-  source       = "./modules/terroir-cloudflare"
-  installation = var.installation
+  source = "./modules/terroir-cloudflare"
+  # Keep the guard on the dependency path even for a targeted Access plan.
+  installation = merge(var.installation, terraform_data.installation_identity.triggers_replace)
+}
+
+variable "seeded_tunables" {
+  description = "The installer supplies the original Worker settings while attaching the domain and creating the organization."
+  type        = map(string)
+  default     = {}
 }
 
 output "bindings" {
   value = module.platform.bindings
+  precondition {
+    # Comparing the whole output can defer this check until after apply when
+    # a provider returns an unknown ID. These settings are known at plan time.
+    condition     = alltrue([for key, value in var.seeded_tunables : module.platform.bindings[key] == value])
+    error_message = "Restore the settings used at seed. Change Worker settings after verifying cutover."
+  }
 }

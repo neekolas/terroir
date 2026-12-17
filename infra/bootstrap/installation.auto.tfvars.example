@@ -1,4 +1,5 @@
 installation = {
+  # The first infra apply pins these values and the Secrets Store selection.
   prefix       = "acme-terroir"
   account_id   = "REPLACE_ACCOUNT_ID"
   zone_id      = "REPLACE_ZONE_ID"
@@ -7,11 +8,12 @@ installation = {
   owner_email  = "owner@example.org"
   team_domain  = "acme.cloudflareaccess.com"
   idp_id       = "REPLACE_ACCESS_IDP_ID"
+  # existing_store_id = "..." # reuse an existing Secrets Store
   # Default access is owner only with MFA.
+  # email_domain = "example.org"
+  # Keep Worker settings unchanged between seed and verified cutover.
   # max_apply_minutes = 120
   # approval_timeout_days = 7
   # require_approval_comment = false
   # run_retention_days = 30
-  # email_domain = "example.org"
-  # existing_store_id = "..." # reuse an existing Secrets Store
 }
