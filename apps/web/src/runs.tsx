@@ -1,0 +1,590 @@
+import { useEffect, useRef, useState } from "react";
+import { Link, useNavigate } from "@tanstack/react-router";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { ArrowDown, Play, Terminal } from "lucide-react";
+import {
+  api,
+  body,
+  matches,
+  org,
+  ref,
+  rel,
+  text,
+  useOrg,
+  useRead,
+  when,
+  ws,
+  type Envelope,
+  type Resource,
+} from "./api";
+import {
+  Action,
+  Badge,
+  CheckBox,
+  Data,
+  Field,
+  Head,
+  Panel,
+  Reason,
+  SearchBox,
+  Select,
+  Table,
+} from "./ui";
+
+export function Queue({ item }: { item: Resource }) {
+  const navigate = useNavigate();
+  const options: [string, string][] = [];
+  if (item.attributes["speculative-enabled"] !== false) options.push(["plan", "Plan only"]);
+  if (item.attributes.permissions?.["can-queue-apply"]) {
+    options.push(
+      ["apply", "Plan and request approval"],
+      ["refresh", "Refresh state with approval"],
+    );
+    if (item.attributes["allow-destroy-plan"]) options.push(["destroy", "Destroy with approval"]);
+  }
+  if (!options.length) return null;
+  const key = crypto.randomUUID();
+  return (
+    <Action
+      primary
+      label={
+        <>
+          <Play />
+          Queue run
+        </>
+      }
+      title={"Queue run · " + item.attributes.name}
+      submit={async (f) => {
+        const mode = text(f, "mode");
+        const { data } = await api(
+          "/v2/runs",
+          "POST",
+          body(
+            "runs",
+            {
+              message: text(f, "message"),
+              "plan-only": mode === "plan",
+              "refresh-only": mode === "refresh",
+              "is-destroy": mode === "destroy",
+              "auto-apply": false,
+            },
+            { workspace: ref("workspaces", item.id) },
+          ),
+          undefined,
+          key,
+        );
+        await navigate({ to: "/workspaces/" + item.id + "/runs/" + data.id });
+      }}
+    >
+      <p>
+        Use the last committed configuration. If this workspace has no configuration, start a run
+        from Terraform first.
+      </p>
+      <Select label="Run type" name="mode" options={options} />
+      <Field label="Message" name="message" defaultValue="Manual run" />
+    </Action>
+  );
+}
+export function RunList({ workspace, recent }: { workspace?: Resource; recent?: boolean }) {
+  const { session, workspaces } = useOrg();
+  const [page, setPage] = useState(1);
+  const [search, change] = useState("");
+  const runs = useRead<Envelope<Resource[]>>(
+    (workspace ? ws(workspace.id) : org(session)) +
+      "/runs?page[size]=" +
+      (recent ? 5 : 30) +
+      "&page[number]=" +
+      page,
+    false,
+    10000,
+  );
+  const next = runs.data?.meta?.pagination?.["next-page"];
+  return (
+    <>
+      {!workspace && <Head title="Runs" description="Remote plans and applies across workspaces" />}
+      <Panel
+        title={recent ? "Recent runs" : "Run history"}
+        tools={
+          recent && workspace ? (
+            <Link to={"/workspaces/" + workspace.id + "/runs"}>View all →</Link>
+          ) : (
+            <SearchBox label="Filter this page" value={search} change={change} />
+          )
+        }
+      >
+        <Data result={runs}>
+          {({ data }) =>
+            !data.length ? (
+              <p className="pad">
+                No runs yet. Run Terraform from your working directory to get started.
+              </p>
+            ) : (
+              <Table
+                headers={["Run", "Status", ...(workspace ? [] : ["Workspace"]), "Type", "Created"]}
+              >
+                {data
+                  .filter((r) =>
+                    matches(
+                      search,
+                      r.id,
+                      r.attributes.message,
+                      r.attributes.status,
+                      rel(r, "workspace"),
+                    ),
+                  )
+                  .map((run) => {
+                    const a = run.attributes,
+                      id = workspace?.id ?? rel(run, "workspace");
+                    return (
+                      <tr key={run.id}>
+                        <td>
+                          <Link to={"/workspaces/" + id + "/runs/" + run.id} className="strong">
+                            {a.message || "Terraform run"}
+                          </Link>
+                          <code className="sub">{run.id}</code>
+                        </td>
+                        <td>
+                          <Badge status={a.status} />
+                        </td>
+                        {!workspace && (
+                          <td>{workspaces.find((w) => w.id === id)?.attributes.name ?? id}</td>
+                        )}
+                        <td>
+                          {a["is-destroy"]
+                            ? "Destroy"
+                            : a["plan-only"]
+                              ? "Plan only"
+                              : a["refresh-only"]
+                                ? "Refresh"
+                                : "Plan & apply"}
+                        </td>
+                        <td>{when(a["created-at"])}</td>
+                      </tr>
+                    );
+                  })}
+              </Table>
+            )
+          }
+        </Data>
+        {!recent && (page > 1 || next) && (
+          <footer className="row">
+            <button disabled={page === 1} onClick={() => setPage(page - 1)}>
+              Previous
+            </button>
+            Page {page}
+            <button disabled={!next} onClick={() => next && setPage(next)}>
+              Next
+            </button>
+          </footer>
+        )}
+      </Panel>
+    </>
+  );
+}
+export function RunDetail({ workspace, id }: { workspace: Resource; id: string }) {
+  const navigate = useNavigate();
+  const { session } = useOrg();
+  const result = useRead("/v2/runs/" + id + "?include=plan,apply", false, 4000);
+  const [phase, setPhase] = useState<string>();
+  return (
+    <Data result={result}>
+      {({ data: run, included }) => {
+        if (rel(run, "workspace") !== workspace.id)
+          return <p>Run unavailable in this workspace.</p>;
+        const a = run.attributes,
+          actions = a.actions,
+          base = "/v2/runs/" + id + "/actions/";
+        const plan = included?.find((r) => r.id === rel(run, "plan"));
+        const apply = included?.find((r) => r.id === rel(run, "apply"));
+        const current =
+          phase ??
+          (apply && ["applying", "applied", "apply_queued"].includes(a.status ?? "")
+            ? "apply"
+            : "plan");
+        const source = current === "plan" ? plan : apply;
+        const canApply = a.permissions?.["can-apply"];
+        const recovery = a.recovery;
+        const canRetry =
+          session.principal.owner || workspace.attributes.permissions?.["can-destroy"];
+        return (
+          <>
+            <Panel
+              title={
+                <>
+                  {a.message || "Terraform run"} <Badge status={a.status} />
+                </>
+              }
+              tools={
+                <>
+                  {a.permissions?.["can-cancel"] && actions?.["is-cancelable"] && (
+                    <Action
+                      label="Cancel run"
+                      title="Cancel this run?"
+                      submit={() => api(base + "cancel", "POST", {})}
+                    >
+                      <p>Ask Terraform to stop and persist any changes it has made.</p>
+                    </Action>
+                  )}
+                  {a.permissions?.["can-force-cancel"] && actions?.["is-force-cancelable"] && (
+                    <Action
+                      danger
+                      label="Force cancel"
+                      confirm={workspace.attributes.name}
+                      title="Force cancel this run?"
+                      submit={() => api(base + "force-cancel", "POST", {})}
+                    >
+                      <p>
+                        Stopping Terraform immediately can leave untracked resources. Check the last
+                        checkpoint and reconcile state before continuing.
+                      </p>
+                    </Action>
+                  )}
+                  {canApply && actions?.["is-discardable"] && (
+                    <Action
+                      label="Discard"
+                      danger
+                      title="Discard this plan?"
+                      submit={() => api(base + "discard", "POST", {})}
+                    >
+                      <p>This plan can no longer be applied.</p>
+                    </Action>
+                  )}
+                  {canApply && actions?.["is-confirmable"] && (
+                    <Action
+                      label="Confirm & apply"
+                      primary
+                      title={"Apply changes to " + workspace.attributes.name + "?"}
+                      confirm={a["is-destroy"] ? workspace.attributes.name : undefined}
+                      submit={() => api(base + "apply", "POST", {})}
+                    >
+                      <code>{id}</code>
+                      {plan && <Summary plan={plan} />}
+                      <p>
+                        Review this plan before approving. Applying changes can destroy resources.
+                      </p>
+                    </Action>
+                  )}
+                </>
+              }
+            >
+              <div className="pad spread">
+                <div>
+                  <code>{id}</code>
+                  <p>Created {when(a["created-at"])}</p>
+                </div>
+                {plan && <Summary plan={plan} />}
+              </div>
+            </Panel>
+            {recovery && (
+              <Panel title="Uncertain apply">
+                <div className="stack pad">
+                  <p className="warning">
+                    Resources may have changed since the last saved checkpoint. Credentials may
+                    still be valid. Check your cloud inventory and inspect staged state before
+                    proceeding.
+                  </p>
+                  <code>
+                    Attempt {recovery.receiptId}
+                    <br />
+                    Checkpoint {recovery.headId ?? "None"}
+                  </code>
+                  <div className="row">
+                    <Link to={"/workspaces/" + workspace.id + "/state"}>Inspect state</Link>
+                    {recovery.expiresAt && (
+                      <p>
+                        Last credential expiry · {when(new Date(recovery.expiresAt).toISOString())}
+                      </p>
+                    )}
+                    {recovery.retryId ? (
+                      <Link to={"/workspaces/" + workspace.id + "/runs/" + recovery.retryId}>
+                        Open retry
+                      </Link>
+                    ) : canRetry ? (
+                      <Action
+                        label="Retry with fresh plan"
+                        title="Retry uncertain apply"
+                        danger
+                        confirm={workspace.attributes.name}
+                        submit={async (f) => {
+                          const { data } = await api(base + "retry", "POST", {
+                            reason: text(f, "reason"),
+                            acknowledge: true,
+                            headId: recovery.headId,
+                          });
+                          await navigate({
+                            to: "/workspaces/" + workspace.id + "/runs/" + data.id,
+                          });
+                        }}
+                      >
+                        {!recovery.stopped && (
+                          <p>
+                            The executor must be stopped and verified before a new plan starts. This
+                            action will attempt to stop it.
+                          </p>
+                        )}
+                        <Reason />
+                        <CheckBox
+                          name="ack"
+                          label="I accept the risk of untracked or duplicate resources and outstanding credentials."
+                          required
+                        />
+                      </Action>
+                    ) : (
+                      <p>Only an authorized administrator can retry.</p>
+                    )}
+                  </div>
+                </div>
+              </Panel>
+            )}
+            <Panel
+              title={
+                <>
+                  <Terminal />
+                  Run console
+                </>
+              }
+              tools={["plan", "apply"].map((key) => (
+                <button
+                  key={key}
+                  disabled={key === "apply" && !apply}
+                  aria-pressed={current === key}
+                  onClick={() => setPhase(key)}
+                >
+                  {key === "plan" ? "Plan" : "Apply"}
+                </button>
+              ))}
+            >
+              {source && !source.attributes["log-read-url"] ? (
+                <p className="pad">Logs have expired or are unavailable.</p>
+              ) : source ? (
+                <Console key={source.id} source={source} />
+              ) : (
+                <p className="pad">Waiting for logs…</p>
+              )}
+            </Panel>
+          </>
+        );
+      }}
+    </Data>
+  );
+}
+function Summary({ plan }: { plan: Resource }) {
+  return (
+    <div className="row mono">
+      {(["additions", "changes", "destructions", "replacements", "imports"] as const).map(
+        (kind, i) => {
+          const n = plan.attributes["resource-" + kind];
+          return typeof n === "number" && (i < 3 || n > 0) ? (
+            <span key={kind} className={["good", "warn", "bad", "info", "info"][i]}>
+              {["+", "~", "−", "±", "↓"][i]}
+              {n} {["add", "change", "destroy", "replace", "import"][i]}
+            </span>
+          ) : null;
+        },
+      )}
+    </div>
+  );
+}
+
+// Parse SGR as text and spans. Never turn Terraform or provider output into HTML.
+// oxlint-disable-next-line no-control-regex -- Match the ANSI escape introducer only.
+const sgr = /\x1b\[([\d;]*)m/g;
+function ansi(line: string) {
+  const parts = line.split(sgr);
+  let tone = "",
+    bold = false;
+  return parts.map((part, i) => {
+    if (i % 2) {
+      for (const command of part.split(";").map(Number)) {
+        if (command === 0 || command === 39) tone = "";
+        if (command === 0 || command === 22) bold = false;
+        if (command === 1) bold = true;
+        if (command >= 30 && command <= 37) tone = "ansi" + command;
+      }
+      return null;
+    }
+    return (
+      <span key={i} className={tone + (bold ? " bold" : "")}>
+        {part}
+      </span>
+    );
+  });
+}
+function Console({ source }: { source: Resource }) {
+  const [lines, setLines] = useState<string[]>([]);
+  const [done, finish] = useState(false);
+  const [reconnecting, reconnect] = useState(false);
+  const [error, fail] = useState("");
+  const [attempt, retry] = useState(0);
+  const [follow, setFollow] = useState(true);
+  const [query, change] = useState("");
+  const scroll = useRef<HTMLDivElement>(null);
+  const lastScroll = useRef(0);
+  const url = useRef(source.attributes["log-read-url"]);
+  url.current = source.attributes["log-read-url"];
+  const available = !!url.current;
+  useEffect(() => {
+    if (!available) return;
+    const controller = new AbortController();
+    const decoder = new TextDecoder();
+    let offset = 0,
+      retries = 0,
+      timer: number;
+    fail("");
+    reconnect(false);
+    finish(false);
+    setLines([]);
+    async function read() {
+      try {
+        const link = new URL(url.current!, location.origin);
+        if (link.origin !== location.origin || !link.pathname.startsWith("/signed/"))
+          throw new Error();
+        link.searchParams.set("offset", String(offset));
+        link.searchParams.set("limit", "65536");
+        const res = await fetch(link, {
+          signal: controller.signal,
+          cache: "no-store",
+          redirect: "error",
+          credentials: "omit",
+        });
+        if (res.status === 429 || res.status >= 500) throw new TypeError();
+        if (!res.ok) throw new Error();
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        if (controller.signal.aborted) return;
+        if (retries) {
+          retries = 0;
+          reconnect(false);
+        }
+        const end = bytes.at(-1) === 3;
+        const chunk = decoder.decode(
+          bytes.subarray(offset === 0 && bytes[0] === 2 ? 1 : 0, end ? -1 : undefined),
+          { stream: !end },
+        );
+        offset += bytes.length;
+        if (chunk)
+          setLines((previous) =>
+            previous.slice(0, -1).concat(((previous.at(-1) ?? "") + chunk).split("\n")),
+          );
+        if (end) finish(true);
+        else timer = window.setTimeout(read, bytes.length ? 0 : 900);
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          // Keep both the decoder and exact byte cursor across interrupted reads.
+          // Permission failures clear the current transcript immediately.
+          if (error instanceof TypeError && retries < 4) {
+            reconnect(true);
+            timer = window.setTimeout(read, 500 * 2 ** retries++);
+            return;
+          }
+          reconnect(false);
+          setLines([]);
+          fail("Log unavailable. Check your access or the retention period.");
+        }
+      }
+    }
+    void read();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [source.id, attempt, available]);
+  const viewer = useVirtualizer({
+    count: lines.length,
+    getScrollElement: () => scroll.current,
+    estimateSize: () => 21,
+    overscan: 12,
+  });
+  useEffect(() => {
+    if (follow && lines.length) viewer.scrollToIndex(lines.length - 1, { align: "end" });
+  }, [lines, follow, viewer]);
+  const [index, setIndex] = useState(-1);
+  const [missing, setMissing] = useState(false);
+  function find(q: string) {
+    change(q);
+    for (let step = 1; step <= lines.length; step++) {
+      const target = (index + step) % lines.length;
+      if (matches(q, lines[target].replace(sgr, ""))) {
+        setMissing(false);
+        setFollow(false);
+        setIndex(target);
+        viewer.scrollToIndex(target, { align: "center" });
+        return;
+      }
+    }
+    setMissing(true);
+  }
+  return (
+    <>
+      <form
+        className="toolbar row"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (query) find(query);
+        }}
+      >
+        <SearchBox
+          label="Search log"
+          value={query}
+          change={(q) => {
+            change(q);
+            setIndex(-1);
+            setMissing(false);
+          }}
+        />
+        <button type="submit" disabled={!query}>
+          Next
+        </button>
+        <button type="button" onClick={() => find("Error:")}>
+          Jump to error
+        </button>
+        <button type="button" aria-pressed={follow} onClick={() => setFollow(!follow)}>
+          <ArrowDown />
+          Follow
+        </button>
+        <small role="status">
+          {reconnecting
+            ? "Reconnecting"
+            : missing
+              ? "No matches"
+              : done
+                ? "Complete"
+                : error
+                  ? "Disconnected"
+                  : lines.length
+                    ? "Streaming"
+                    : "Waiting for output"}
+        </small>
+      </form>
+      {error && (
+        <div className="pad spread">
+          <p role="alert">{error}</p>
+          <button onClick={() => retry(attempt + 1)}>Reload log</button>
+        </div>
+      )}
+      <div
+        className="console"
+        ref={scroll}
+        tabIndex={0}
+        aria-label="Terraform log"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          if (el.scrollTop < lastScroll.current) setFollow(false);
+          lastScroll.current = el.scrollTop;
+        }}
+      >
+        <div style={{ height: viewer.getTotalSize(), position: "relative" }}>
+          {viewer.getVirtualItems().map((row) => (
+            <div
+              key={row.key}
+              className={"logLine" + (row.index === index ? " found" : "")}
+              style={{ transform: "translateY(" + row.start + "px)" }}
+            >
+              <i>{row.index + 1}</i>
+              {ansi(lines[row.index])}
+            </div>
+          ))}
+        </div>
+      </div>
+    </>
+  );
+}

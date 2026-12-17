@@ -1,0 +1,517 @@
+import { useState } from "react";
+import { Link } from "@tanstack/react-router";
+import { Plus } from "lucide-react";
+import {
+  api,
+  body,
+  org,
+  ref,
+  rel,
+  text,
+  useList,
+  useOrg,
+  useRead,
+  when,
+  type Resource,
+} from "./api";
+import {
+  Action,
+  CheckBox,
+  CopyButton,
+  Data,
+  Field,
+  Head,
+  Managed,
+  Modal,
+  Panel,
+  Remove,
+  Select,
+  Table,
+  Tabs,
+  choices,
+} from "./ui";
+import { ProjectForm } from "./workspaces";
+
+function TeamForm({ item }: { item?: Resource }) {
+  const { session } = useOrg();
+  return (
+    <Action
+      title={item ? "Edit team" : "New team"}
+      label={
+        item ? (
+          "Edit"
+        ) : (
+          <>
+            <Plus />
+            New team
+          </>
+        )
+      }
+      save="Save team"
+      submit={(f) =>
+        api(
+          item ? "/v2/teams/" + item.id : org(session) + "/teams",
+          item ? "PATCH" : "POST",
+          body("teams", { name: text(f, "name") }, undefined, item?.id),
+        )
+      }
+    >
+      <Field name="name" label="Team name" defaultValue={item?.attributes.name} />
+    </Action>
+  );
+}
+function GroupMapping({ team }: { team: Resource }) {
+  const path = "/team-bindings/" + team.id;
+  const binding = useRead<{ groups: string[] }>(path);
+  if (binding.error && binding.status !== 404) return <p role="alert">{binding.error}</p>;
+  const groups = binding.data?.groups ?? [];
+  return (
+    <div className="line spread">
+      <p>Access groups · {groups.join(", ") || "None"}</p>
+      <Action
+        label="Edit groups"
+        disabled={!binding.data && !binding.error}
+        title={"Access groups · " + team.attributes.name}
+        submit={(f) => {
+          const groups = text(f, "groups")
+            .split("\n")
+            .map((name) => name.trim())
+            .filter(Boolean);
+          return groups.length ? api(path, "PUT", { groups }) : api(path, "DELETE");
+        }}
+      >
+        <label>
+          Group names, one per line
+          <textarea rows={5} name="groups" defaultValue={groups.join("\n")} />
+        </label>
+        <p>
+          Members of these groups inherit the team’s permissions. Clear the list to remove the
+          mapping.
+        </p>
+      </Action>
+    </div>
+  );
+}
+function Members({ team }: { team: Resource }) {
+  const { session } = useOrg();
+  const path = "/v2/teams/" + team.id + "/relationships/users";
+  const users = useList(org(session) + "/organization-memberships");
+  const members = useList(path);
+  const payload = (id: string) => ({ data: [{ type: "users", id }] });
+  return (
+    <Panel
+      title={team.attributes.name + " · Members"}
+      tools={
+        <Action
+          label="Add member"
+          title="Add a team member"
+          submit={(form) => api(path, "POST", payload(text(form, "user")))}
+        >
+          <Data result={users}>
+            {(rows) => (
+              <Select
+                label="Member"
+                name="user"
+                options={rows.map((row) => [
+                  rel(row, "user") ?? row.id,
+                  row.attributes.email ?? row.id,
+                ])}
+              />
+            )}
+          </Data>
+        </Action>
+      }
+    >
+      <GroupMapping team={team} />
+      <Data result={members} empty="No direct members">
+        {(rows) =>
+          rows.map((user) => (
+            <div key={user.id} className="line spread">
+              {user.attributes?.email ?? user.id}
+              <Remove
+                name={user.attributes?.email ?? user.id}
+                path={path}
+                label="Remove"
+                payload={payload(user.id)}
+              />
+            </div>
+          ))
+        }
+      </Data>
+    </Panel>
+  );
+}
+function GrantFields({ kind }: { kind: string }) {
+  const [access, set] = useState("read");
+  const options =
+    kind === "project"
+      ? ["read", "write", "maintain", "admin", "custom"]
+      : ["read", "plan", "write", "admin", "custom"];
+  return (
+    <>
+      <label>
+        Access
+        <select name="access" value={access} onChange={(e) => set(e.target.value)}>
+          {options.map((value) => (
+            <option key={value}>{value}</option>
+          ))}
+        </select>
+      </label>
+      {access === "custom" && (
+        <>
+          <Select name="runs" label="Runs" options={["read", "plan", "apply"]} />
+          <Select name="state" label="State" options={["none", "read-outputs", "read", "write"]} />
+          <Select name="variables" label="Variables" options={["none", "read", "write"]} />
+          <CheckBox name="locking" label="Lock workspaces" />
+          {kind === "project" && (
+            <>
+              <Select
+                name="settings"
+                label="Project settings"
+                options={["read", "update", "delete"]}
+              />
+              <Select name="teams" label="Team access" options={["none", "read", "manage"]} />
+              <CheckBox name="create" label="Create workspaces" />
+            </>
+          )}
+        </>
+      )}
+      {kind === "workspace" && (
+        <CheckBox name="override" label="Override this team’s project permissions" />
+      )}
+    </>
+  );
+}
+function grantsFor(kind: string, f: FormData) {
+  const access = text(f, "access");
+  const attrs = {
+    access,
+    ...(kind === "workspace" ? { "override-project": f.has("override") } : {}),
+  };
+  if (access !== "custom") return attrs;
+  const rights = {
+    runs: text(f, "runs"),
+    "state-versions": text(f, "state"),
+    variables: text(f, "variables"),
+  };
+  return kind === "workspace"
+    ? { ...attrs, ...rights, "workspace-locking": f.has("locking") }
+    : {
+        ...attrs,
+        "project-access": { settings: text(f, "settings"), teams: text(f, "teams") },
+        "workspace-access": { ...rights, create: f.has("create"), locking: f.has("locking") },
+      };
+}
+function Grants({ teams }: { teams: Resource[] }) {
+  const { projects, workspaces } = useOrg();
+  const [target, set] = useState("");
+  const kind = target.startsWith("ws-") ? "workspace" : "project";
+  const type = "team-" + kind + "s";
+  const path = "/v2/" + type;
+  const result = useList(target ? path + "?filter[" + kind + "][id]=" + target : "");
+  return (
+    <Panel
+      title="Team access"
+      tools={
+        <>
+          <select aria-label="Access target" value={target} onChange={(e) => set(e.target.value)}>
+            <option value="">Select a project or workspace</option>
+            {[
+              ["Projects", projects],
+              ["Workspaces", workspaces],
+            ].map(([name, rows]) => (
+              <optgroup key={String(name)} label={String(name)}>
+                {(rows as Resource[]).map((row) => (
+                  <option key={row.id} value={row.id}>
+                    {row.attributes.name}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+          {target && (
+            <Action
+              key={target}
+              label="Grant access"
+              title={"Grant " + kind + " access"}
+              submit={(f) =>
+                api(
+                  path,
+                  "POST",
+                  body(type, grantsFor(kind, f), {
+                    [kind]: ref(kind + "s", target),
+                    team: ref("teams", text(f, "team")),
+                  }),
+                )
+              }
+            >
+              <strong>
+                {[...projects, ...workspaces].find((row) => row.id === target)?.attributes.name}
+              </strong>
+              <Select name="team" label="Team" options={choices(teams)} />
+              <GrantFields kind={kind} />
+              <p>Read access includes state. Plan authors can read variables and secrets.</p>
+            </Action>
+          )}
+        </>
+      }
+    >
+      {target ? (
+        <Data result={result} empty="No direct grants">
+          {(rows) =>
+            rows.map((row) => {
+              const name =
+                teams.find((t) => t.id === rel(row, "team"))?.attributes.name ?? rel(row, "team");
+              return (
+                <div key={row.id} className="line spread">
+                  <strong>{name}</strong>
+                  {row.attributes.access === "custom" ? (
+                    <details>
+                      <summary>Custom access</summary>
+                      <pre>{JSON.stringify(row.attributes, null, 2)}</pre>
+                    </details>
+                  ) : (
+                    row.attributes.access
+                  )}
+                  <Remove path={path + "/" + row.id} label="Revoke" name={name} />
+                </div>
+              );
+            })
+          }
+        </Data>
+      ) : (
+        <p className="pad">Choose a project or workspace to inspect direct grants.</p>
+      )}
+    </Panel>
+  );
+}
+export function Permissions({ tab = "" }: { tab?: string }) {
+  const { session, projects } = useOrg();
+  const base = org(session);
+  const teams = useList(base + "/teams");
+  const members = useList(tab === "members" ? base + "/organization-memberships" : "");
+  const orgInfo = useRead(base);
+  const [id, set] = useState("");
+  const team = teams.data?.find((t) => t.id === id);
+  return (
+    <>
+      <Head
+        title="Projects & permissions"
+        description="Organize workspaces and manage team access."
+      />
+      <Tabs
+        base="/permissions"
+        current={tab}
+        items={{ "": "Projects", teams: "Teams", members: "Members", access: "Access" }}
+      />
+      {tab === "teams" ? (
+        <>
+          <Panel title="Teams" tools={<TeamForm />}>
+            <Data result={teams} empty="No teams">
+              {(rows) =>
+                rows.map((row) => (
+                  <div key={row.id} className="line spread">
+                    <strong>
+                      {row.attributes.name} <Managed item={row} />
+                    </strong>
+                    <div className="row">
+                      <button aria-pressed={id === row.id} onClick={() => set(row.id)}>
+                        Members
+                      </button>
+                      <TeamForm item={row} />
+                      <Remove path={"/v2/teams/" + row.id} name={row.attributes.name} />
+                    </div>
+                  </div>
+                ))
+              }
+            </Data>
+          </Panel>
+          {team && <Members key={team.id} team={team} />}
+        </>
+      ) : tab === "members" ? (
+        <Panel
+          title="Organization members"
+          tools={
+            <Action
+              title="Add organization member"
+              label="Add member"
+              submit={(form) =>
+                api(
+                  base + "/organization-memberships",
+                  "POST",
+                  body("organization-memberships", { email: text(form, "email") }),
+                )
+              }
+            >
+              <Field name="email" type="email" label="Email" />
+            </Action>
+          }
+        >
+          <Data result={members}>
+            {(rows) =>
+              rows.map((row) => (
+                <div key={row.id} className="line spread">
+                  {row.attributes.email}
+                  <code>{rel(row, "user")}</code>
+                  {rel(row, "user") !== session.principal.id && (
+                    <Action
+                      label="Remove"
+                      danger
+                      title="Remove member?"
+                      confirm={row.attributes.email}
+                      submit={() => api("/v2/organization-memberships/" + row.id, "DELETE")}
+                    >
+                      <p>
+                        This revokes access, tokens and team memberships for {row.attributes.email}.
+                      </p>
+                    </Action>
+                  )}
+                </div>
+              ))
+            }
+          </Data>
+        </Panel>
+      ) : tab === "access" ? (
+        <Data result={teams} empty="Create a team before assigning access">
+          {(rows) => <Grants teams={rows} />}
+        </Data>
+      ) : (
+        <Panel title="Projects" tools={<ProjectForm />}>
+          {projects.map((p) => (
+            <div className="line spread" key={p.id}>
+              <div>
+                <Link className="strong" to={"/projects/" + p.id}>
+                  {p.attributes.name}
+                </Link>{" "}
+                <Managed item={p} />
+                <p>{p.attributes.description}</p>
+              </div>
+              <div className="row">
+                <ProjectForm project={p} />
+                {orgInfo.data && rel(orgInfo.data.data, "default-project") !== p.id && (
+                  <Remove name={p.attributes.name} path={"/v2/projects/" + p.id} />
+                )}
+              </div>
+            </div>
+          ))}
+        </Panel>
+      )}
+    </>
+  );
+}
+
+export function Tokens() {
+  const { session } = useOrg();
+  const base = org(session);
+  const teams = useList(session.principal.owner ? base + "/teams" : "");
+  const [subject, set] = useState("user");
+  const [token, reveal] = useState("");
+  const single = subject === "org";
+  const path = single
+    ? base + "/authentication-token"
+    : "/v2/" +
+      (subject === "user" ? "users/" + session.principal.id : "teams/" + subject) +
+      "/authentication-tokens";
+  const tokens = useList(single ? "" : path);
+  const orgToken = useRead(single ? path : "");
+  return (
+    <>
+      <Head title="API tokens" description="Manage credentials for Terraform and API clients." />
+      <Panel
+        title="Tokens"
+        tools={
+          <>
+            {session.principal.owner && (
+              <select
+                aria-label="Token owner"
+                value={subject}
+                onChange={(e) => set(e.target.value)}
+              >
+                <option value="user">Personal</option>
+                <option value="org">Organization</option>
+                {teams.data?.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    Team · {t.attributes.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            <Action
+              primary
+              label={single ? "Replace token" : "New token"}
+              title={single ? "Replace organization token" : "Create token"}
+              confirm={single ? session.organization : undefined}
+              submit={async (form) => {
+                const { data } = await api(
+                  path,
+                  "POST",
+                  body("authentication-tokens", {
+                    description: text(form, "description"),
+                    "expired-at": new Date(text(form, "expires")).toISOString(),
+                    "manage-tokens": form.has("manage"),
+                  }),
+                );
+                reveal(data.attributes.token ?? "");
+              }}
+            >
+              {single ? (
+                <p>Replacing this token immediately revokes the previous credential.</p>
+              ) : (
+                <Field name="description" label="Description" />
+              )}
+              <Field
+                type="date"
+                name="expires"
+                label="Expires at local midnight"
+                defaultValue={new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10)}
+              />
+              {session.principal.owner && subject === "user" && (
+                <CheckBox name="manage" label="Allow management of team and organization tokens" />
+              )}
+            </Action>
+          </>
+        }
+      >
+        <Data
+          result={
+            single
+              ? orgToken.status === 404
+                ? { data: [] }
+                : { data: orgToken.data ? [orgToken.data.data] : undefined, error: orgToken.error }
+              : tokens
+          }
+          empty="No active tokens"
+        >
+          {(rows) => (
+            <Table headers={["Description", "Created", "Last used", "Expires", "Actions"]}>
+              {rows.map((row) => (
+                <tr key={row.id}>
+                  <td>{row.attributes.description ?? row.id}</td>
+                  <td>{when(row.attributes["created-at"])}</td>
+                  <td>{when(row.attributes["last-used-at"] as string)}</td>
+                  <td>{when(row.attributes["expired-at"])}</td>
+                  <td>
+                    <Remove
+                      path={single ? path : "/v2/authentication-tokens/" + row.id}
+                      name={row.attributes.description ?? row.id}
+                      label="Revoke"
+                    />
+                  </td>
+                </tr>
+              ))}
+            </Table>
+          )}
+        </Data>
+      </Panel>
+      {token && (
+        <Modal title="Token created" close={() => reveal("")}>
+          <div className="pad stack">
+            <p>Store this value securely. It will only appear once.</p>
+            <code>{token}</code>
+            <CopyButton value={token} />
+          </div>
+        </Modal>
+      )}
+    </>
+  );
+}

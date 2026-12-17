@@ -1,0 +1,705 @@
+import { useState } from "react";
+import { Link, useNavigate } from "@tanstack/react-router";
+import {
+  Boxes,
+  FolderPlus,
+  Lock,
+  LockOpen,
+  Plus,
+  Terminal,
+  Workflow,
+  Settings2,
+} from "lucide-react";
+import {
+  api,
+  body,
+  matches,
+  org,
+  ref,
+  rel,
+  text,
+  useList,
+  useOrg,
+  useRead,
+  when,
+  ws,
+  type Resource,
+} from "./api";
+import {
+  Action,
+  Badge,
+  CheckBox,
+  CopyButton,
+  Data,
+  Empty,
+  ErrorBox,
+  Field,
+  Head,
+  Managed,
+  Panel,
+  Reason,
+  Remove,
+  SearchBox,
+  Select,
+  Table,
+  Tabs,
+  choices,
+} from "./ui";
+import { RunDetail, RunList, Queue } from "./runs";
+import { Outputs, State } from "./state";
+import { Variables } from "./variables";
+import { GitHub, Gateway } from "./organization";
+
+const modeOptions: [string, string][] = [
+  ["inherit", "Inherit default"],
+  ["remote", "Remote"],
+  ["local", "Local"],
+];
+function executionMode(f: FormData, key: string) {
+  const mode = text(f, "mode");
+  return mode === "inherit" ? { "setting-overwrites": { [key]: false } } : { [key]: mode };
+}
+
+export function ProjectForm({ project }: { project?: Resource }) {
+  const { session } = useOrg();
+  const a = project?.attributes;
+  return (
+    <Action
+      title={a ? "Project settings" : "New project"}
+      label={
+        a ? (
+          "Edit"
+        ) : (
+          <>
+            <FolderPlus />
+            New project
+          </>
+        )
+      }
+      save={a ? "Save changes" : "Create project"}
+      submit={(form) =>
+        api(
+          project ? "/v2/projects/" + project.id : org(session) + "/projects",
+          project ? "PATCH" : "POST",
+          body(
+            "projects",
+            {
+              name: text(form, "name"),
+              description: text(form, "description"),
+              ...executionMode(form, "default-execution-mode"),
+            },
+            undefined,
+            project?.id,
+          ),
+        )
+      }
+    >
+      <Managed item={project} />
+      <Field name="name" label="Name" defaultValue={a?.name} />
+      <Field name="description" optional label="Description" defaultValue={a?.description} />
+      <Select
+        name="mode"
+        label="Default execution mode"
+        value={
+          a?.["setting-overwrites"]?.["default-execution-mode"]
+            ? a["default-execution-mode"]
+            : "inherit"
+        }
+        options={modeOptions}
+      />
+    </Action>
+  );
+}
+
+function WorkspaceForm({ item, project }: { item?: Resource; project?: string }) {
+  const { session, projects, organization } = useOrg();
+  const a = item?.attributes;
+  const target = project ?? rel(item, "project") ?? rel(organization, "default-project");
+  const options = choices(projects);
+  if (target && !options.some(([id]) => id === target) && item)
+    options.unshift([target, "Current project"]);
+  const navigate = useNavigate();
+  return (
+    <Action
+      primary
+      title={item ? "Workspace settings" : "New workspace"}
+      label={
+        item ? (
+          <>
+            <Settings2 />
+            Edit settings
+          </>
+        ) : (
+          <>
+            <Plus />
+            New workspace
+          </>
+        )
+      }
+      save={item ? "Save changes" : "Create workspace"}
+      submit={async (f) => {
+        const attrs = {
+          name: text(f, "name"),
+          description: text(f, "description"),
+          "working-directory": text(f, "directory"),
+          "terraform-version": text(f, "version"),
+          "tag-names": text(f, "tags")
+            .split(",")
+            .map((t) => t.trim())
+            .filter(Boolean),
+          ...executionMode(f, "execution-mode"),
+          "auto-apply": f.has("auto"),
+          "auto-apply-run-trigger": f.has("trigger"),
+          "queue-all-runs": f.has("queue"),
+          "structured-run-output-enabled": f.has("structured"),
+          "speculative-enabled": f.has("speculative"),
+          "allow-destroy-plan": f.has("destroy"),
+        };
+        const payload = body(
+          "workspaces",
+          attrs,
+          { project: ref("projects", text(f, "project")) },
+          item?.id,
+        );
+        const { data } = await api(
+          item ? ws(item.id) : org(session) + "/workspaces",
+          item ? "PATCH" : "POST",
+          payload,
+        );
+        if (!item) await navigate({ to: "/workspaces/" + data.id });
+      }}
+    >
+      <Managed item={item} />
+      <Field name="name" label="Name" defaultValue={a?.name} />
+      <Field name="description" label="Description" optional defaultValue={a?.description} />
+      <Select name="project" label="Project" value={target} options={options} />
+      {item && <p>Moving projects changes inherited access, variables and GitHub trust.</p>}
+      <div className="columns">
+        <Select
+          name="mode"
+          label="Execution mode"
+          value={a?.["setting-overwrites"]?.["execution-mode"] ? a["execution-mode"] : "inherit"}
+          options={modeOptions}
+        />
+        <Select
+          name="version"
+          label="Terraform version"
+          value={a?.["terraform-version"]}
+          options={["1.17.3"]}
+        />
+      </div>
+      <Field
+        name="directory"
+        label="Working directory"
+        placeholder="Repository root"
+        optional
+        defaultValue={a?.["working-directory"]}
+      />
+      <Field
+        name="tags"
+        label="Tags, comma separated"
+        optional
+        defaultValue={a?.["tag-names"]?.join(", ")}
+      />
+      <CheckBox
+        name="speculative"
+        label="Allow speculative plans"
+        checked={a?.["speculative-enabled"] ?? true}
+      />
+      <CheckBox
+        name="destroy"
+        label="Allow destroy plans"
+        checked={a?.["allow-destroy-plan"] ?? true}
+      />
+      <CheckBox name="queue" label="Queue all runs" checked={a?.["queue-all-runs"] === true} />
+      <CheckBox
+        name="structured"
+        label="Structured run output"
+        checked={a?.["structured-run-output-enabled"] === true}
+      />
+      <CheckBox
+        name="trigger"
+        label="Automatically apply triggered runs"
+        checked={a?.["auto-apply-run-trigger"] === true}
+      />
+      <CheckBox name="auto" label="Apply changes automatically" checked={a?.["auto-apply"]} />
+      <p>Plan code can read state and sensitive variables. Only run trusted code.</p>
+    </Action>
+  );
+}
+
+export function Workspaces({ project }: { project?: string }) {
+  const { session, organization, projects, workspaces, error, loading } = useOrg();
+  const [search, change] = useState("");
+  const [filter, set] = useState("All workspaces");
+  const navigate = useNavigate();
+  const current = projects.find((p) => p.id === project);
+  const rows = project ? workspaces.filter((w) => w.projectId === project) : workspaces;
+  const filters: Record<string, (w: (typeof rows)[number]) => boolean> = {
+    "All workspaces": () => true,
+    ...(session.principal.owner
+      ? {
+          "Awaiting approval": (w: (typeof rows)[number]) =>
+            w.attributes["current-run-status"] === "planned",
+        }
+      : { Local: (w: (typeof rows)[number]) => w.attributes["execution-mode"] === "local" }),
+    Drifted: (w) => w.attributes["drift-status"] === "drifted",
+    Locked: (w) => !!w.attributes.locked,
+    "Auto-apply": (w) => !!w.attributes["auto-apply"],
+  };
+  const shown = rows
+    .filter(filters[filter])
+    .filter((w) =>
+      matches(
+        search,
+        w.attributes.name,
+        w.attributes.description,
+        w.project?.attributes.name,
+        w.attributes["tag-names"],
+        rel(w, "current-run"),
+      ),
+    );
+  return (
+    <>
+      <Head
+        title={current?.attributes.name ?? "Workspaces"}
+        description={
+          current?.attributes.description ||
+          session.organization + " · " + projects.length + " projects"
+        }
+      >
+        {organization?.attributes.permissions?.["can-create-project"] &&
+          (current ? <ProjectForm project={current} /> : <ProjectForm />)}
+        {(project || organization?.attributes.permissions?.["can-create-workspace"]) && (
+          <WorkspaceForm project={project} />
+        )}
+      </Head>
+      {error ? (
+        <ErrorBox error={error} />
+      ) : loading ? (
+        <p>Loading workspaces…</p>
+      ) : (
+        <>
+          <section className="metrics">
+            {Object.entries(filters).map(([name, predicate]) => (
+              <button key={name} aria-pressed={filter === name} onClick={() => set(name)}>
+                <small>{name}</small>
+                <strong>{rows.filter(predicate).length}</strong>
+              </button>
+            ))}
+          </section>
+          <div className="spread">
+            <SearchBox label="Search workspaces, projects, tags…" value={search} change={change} />
+            <select
+              aria-label="Filter by project"
+              value={project ?? ""}
+              onChange={(e) =>
+                void navigate({
+                  to: e.target.value ? "/projects/" + e.target.value : "/workspaces",
+                })
+              }
+            >
+              <option value="">All projects</option>
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.attributes.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <Panel>
+            {!shown.length ? (
+              <Empty title={rows.length ? "No matching workspaces" : "No workspaces yet"}>
+                <p>
+                  {rows.length
+                    ? "Try a different filter."
+                    : "Workspaces hold the settings, runs and state for a Terraform configuration."}
+                </p>
+              </Empty>
+            ) : (
+              <Table
+                headers={["Workspace", "Project", "Current run", "Execution", "Drift", "Updated"]}
+              >
+                {shown.map((w) => {
+                  const a = w.attributes,
+                    run = rel(w, "current-run");
+                  return (
+                    <tr key={w.id}>
+                      <td>
+                        <div className="row">
+                          <Boxes />
+                          <Link className="strong" to={"/workspaces/" + w.id}>
+                            {a.name}
+                          </Link>
+                          {a.locked && <Lock aria-label="Locked" />}
+                          <Managed item={w} />
+                        </div>
+                        {!!a["tag-names"]?.length && (
+                          <div className="tags">
+                            {a["tag-names"].map((tag) => (
+                              <button className="chip" key={tag} onClick={() => change(tag)}>
+                                {tag}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+                      <td>{w.project?.attributes.name ?? "—"}</td>
+                      <td>
+                        {run ? (
+                          <Link to={"/workspaces/" + w.id + "/runs/" + run}>
+                            {a["current-run-status"] ? (
+                              <Badge status={a["current-run-status"]} />
+                            ) : (
+                              <code>{run.slice(0, 12)}</code>
+                            )}
+                          </Link>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      <td>
+                        {a["execution-mode"]} · {a["terraform-version"]}
+                      </td>
+                      <td>
+                        <Badge status={w.attributes["drift-status"]} />
+                      </td>
+                      <td>{when(a["updated-at"])}</td>
+                    </tr>
+                  );
+                })}
+              </Table>
+            )}
+          </Panel>
+        </>
+      )}
+    </>
+  );
+}
+export function LockButton({ item, force = false }: { item: Resource; force?: boolean }) {
+  const a = item.attributes;
+  const action = force ? "force-unlock" : a.locked ? "unlock" : "lock";
+  if (!a.permissions?.["can-" + action]) return null;
+  const label = force ? "Force unlock" : a.locked ? "Unlock" : "Lock";
+  return (
+    <Action
+      title={label + " " + a.name}
+      danger={force}
+      confirm={force ? a.name : undefined}
+      label={
+        <>
+          {a.locked ? <LockOpen /> : <Lock />}
+          {label}
+        </>
+      }
+      submit={(f) => api(ws(item.id) + "/actions/" + action, "POST", { reason: text(f, "reason") })}
+    >
+      {force && (
+        <p className="warning">
+          Verify the writer has stopped before unlocking. An interrupted apply can leave untracked
+          resources.
+        </p>
+      )}
+      {a.locked ? <p>Release the current lock on {a.name}.</p> : <Reason />}
+    </Action>
+  );
+}
+const tabs = {
+  "": "Overview",
+  runs: "Runs",
+  state: "State",
+  variables: "Variables",
+  settings: "Settings",
+};
+export function Workspace({ id, tab = "", run }: { id: string; tab?: string; run?: string }) {
+  const item = useRead(ws(id));
+  return (
+    <Data result={item}>
+      {({ data }) => {
+        const a = data.attributes;
+        return (
+          <>
+            <Head
+              title={
+                <>
+                  {a.name} <Managed item={data} />
+                </>
+              }
+              description={a.description || id}
+            >
+              {a.locked && <Badge status="Locked" />}
+              <LockButton item={data} />
+              {a["execution-mode"] === "remote" && a.permissions?.["can-queue-run"] && (
+                <Queue item={data} />
+              )}
+            </Head>
+            {a.locked && typeof a["lock-reason"] === "string" && (
+              <p className="warning">{a["lock-reason"]}</p>
+            )}
+            <Tabs base={"/workspaces/" + id} items={tabs} current={tab} />
+            {tab === "runs" ? (
+              run ? (
+                <RunDetail id={run} workspace={data} />
+              ) : (
+                <RunList workspace={data} />
+              )
+            ) : tab === "state" ? (
+              <State item={data} />
+            ) : tab === "variables" ? (
+              <Variables item={data} />
+            ) : tab === "settings" ? (
+              <Settings item={data} />
+            ) : (
+              <Overview item={data} />
+            )}
+          </>
+        );
+      }}
+    </Data>
+  );
+}
+function Overview({ item }: { item: Resource }) {
+  const { session, projects } = useOrg();
+  const a = item.attributes;
+  const configuration = [
+    "terraform {",
+    "  cloud {",
+    "    hostname = " + JSON.stringify(location.host),
+    "    organization = " + JSON.stringify(session.organization),
+    "    workspaces { name = " + JSON.stringify(a.name) + " }",
+    "  }",
+    "}",
+  ].join("\n");
+  return (
+    <>
+      <section className="metrics">
+        {Object.entries({
+          Project: projects.find((p) => p.id === rel(item, "project"))?.attributes.name,
+          Execution: a["execution-mode"],
+          Terraform: a["terraform-version"],
+          Resources: a["resource-count"],
+          "Auto-apply": a["auto-apply"] ? "Enabled" : "Disabled",
+        }).map(([key, value]) => (
+          <div key={key}>
+            <small>{key}</small>
+            <b>{value ?? "—"}</b>
+          </div>
+        ))}
+      </section>
+      {a["execution-mode"] === "remote" && <RunList workspace={item} recent />}
+      <div className="columns">
+        <Panel
+          title={
+            <>
+              <Terminal />
+              Connect Terraform
+            </>
+          }
+          tools={<CopyButton value={configuration} />}
+        >
+          <div className="pad stack">
+            <p>Add this block to your configuration, then sign in and initialize Terraform.</p>
+            <pre>{configuration}</pre>
+            <code>
+              terraform login {location.host}
+              <br />
+              terraform init
+            </code>
+          </div>
+        </Panel>
+        <Outputs path={ws(item.id) + "/current-state-version-outputs"} />
+      </div>
+    </>
+  );
+}
+function Settings({ item }: { item: Resource }) {
+  const { session } = useOrg();
+  const navigate = useNavigate();
+  const a = item.attributes;
+  const edit = a.permissions?.["can-update"];
+  return (
+    <>
+      <Panel title="Configuration" tools={edit && <WorkspaceForm item={item} />}>
+        <dl>
+          {Object.entries({
+            "Workspace ID": item.id,
+            "Working directory": a["working-directory"] || "Repository root",
+            "Speculative plans": a["speculative-enabled"] ? "Allowed" : "Disabled",
+            "Destroy plans": a["allow-destroy-plan"] ? "Allowed" : "Disabled",
+            Tags: a["tag-names"]?.join(", ") || "—",
+          }).map(([label, value]) => (
+            <div key={label}>
+              <dt>{label}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+        </dl>
+      </Panel>
+      {a.permissions?.["can-manage-sharing"] && <Sharing item={item} />}
+      {edit && (
+        <>
+          <Triggers item={item} />
+        </>
+      )}
+      {session.principal.owner && <GitHub workspace={item} />}
+      {edit && <Gateway workspace={item} />}
+      {(a.locked || a.permissions?.["can-destroy"]) && (
+        <Panel title="Maintenance">
+          <div className="pad row">
+            {a.locked && <LockButton force item={item} />}
+            {a.permissions?.["can-destroy"] && (
+              <Action
+                label="Delete workspace"
+                danger
+                title={"Delete " + a.name + "?"}
+                confirm={a.name}
+                submit={async () => {
+                  await api(ws(item.id) + "/actions/safe-delete", "POST");
+                  await navigate({ to: "/workspaces" });
+                }}
+              >
+                <p>Delete this workspace only after destroying all managed resources.</p>
+              </Action>
+            )}
+          </div>
+        </Panel>
+      )}
+    </>
+  );
+}
+function Sharing({ item }: { item: Resource }) {
+  const { workspaces } = useOrg();
+  const path = ws(item.id) + "/relationships/remote-state-consumers";
+  const consumers = useList(path);
+  const scope = item.attributes["global-remote-state"]
+    ? "organization"
+    : item.attributes["project-remote-state"]
+      ? "project"
+      : "specific";
+  return (
+    <Panel title="Output sharing">
+      <div className="pad stack">
+        <p className="warning">
+          Approved consumers receive all outputs. Sensitive values can enter downstream state.
+        </p>
+        <Data result={consumers}>
+          {(rows) => (
+            <>
+              <p>
+                {scope === "specific"
+                  ? rows.map((r) => r.attributes.name ?? r.id).join(", ") || "No consumers"
+                  : "Shared with this " + scope}
+              </p>
+              <div className="row">
+                <Action
+                  label="Change scope"
+                  title="Change sharing scope"
+                  submit={(f) =>
+                    api(
+                      ws(item.id),
+                      "PATCH",
+                      body(
+                        "workspaces",
+                        {
+                          "global-remote-state": text(f, "scope") === "organization",
+                          "project-remote-state": text(f, "scope") === "project",
+                        },
+                        undefined,
+                        item.id,
+                      ),
+                    )
+                  }
+                >
+                  <p>
+                    Project or organization access replaces individual grants. All outputs,
+                    including sensitive values, can enter downstream state.
+                  </p>
+                  <Select
+                    name="scope"
+                    label="Scope"
+                    value={scope}
+                    options={["specific", "project", "organization"]}
+                  />
+                </Action>
+                {scope === "specific" && (
+                  <Action
+                    label="Choose consumers"
+                    title="Choose consumers"
+                    submit={(f) =>
+                      api(path, "PATCH", {
+                        data: f.getAll("consumer").map((id) => ({ id, type: "workspaces" })),
+                      })
+                    }
+                  >
+                    <p>
+                      Selected workspaces receive sensitive outputs that can enter downstream state.
+                    </p>
+                    {workspaces
+                      .filter((w) => w.id !== item.id)
+                      .map((w) => (
+                        <label className="check" key={w.id}>
+                          <input
+                            type="checkbox"
+                            name="consumer"
+                            value={w.id}
+                            defaultChecked={rows.some((c) => c.id === w.id)}
+                          />
+                          {w.attributes.name}
+                        </label>
+                      ))}
+                  </Action>
+                )}
+              </div>
+            </>
+          )}
+        </Data>
+      </div>
+    </Panel>
+  );
+}
+function Triggers({ item }: { item: Resource }) {
+  const { workspaces } = useOrg();
+  const path = ws(item.id) + "/run-triggers";
+  const result = useList(path + "?filter[run-trigger][type]=inbound");
+  return (
+    <Panel
+      title={
+        <>
+          <Workflow />
+          Run triggers
+        </>
+      }
+      tools={
+        <Action
+          label="Add trigger"
+          title="Add an upstream workspace"
+          submit={(f) =>
+            api(
+              path,
+              "POST",
+              body("run-triggers", {}, { sourceable: ref("workspaces", text(f, "source")) }),
+            )
+          }
+        >
+          <p>Queue a run after an upstream apply changes state.</p>
+          <Select
+            name="source"
+            label="Source workspace"
+            options={choices(workspaces.filter((w) => w.id !== item.id))}
+          />
+        </Action>
+      }
+    >
+      <Data result={result} empty="No upstream workspaces">
+        {(rows) =>
+          rows.map((row) => (
+            <div key={row.id} className="line spread">
+              {String(row.attributes["sourceable-name"] ?? rel(row, "sourceable"))}
+              <Remove path={"/v2/run-triggers/" + row.id} name="trigger" />
+            </div>
+          ))
+        }
+      </Data>
+    </Panel>
+  );
+}

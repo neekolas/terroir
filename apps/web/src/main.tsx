@@ -1,0 +1,368 @@
+import { useEffect, useState } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+  Link,
+  useLocation,
+  useNavigate,
+} from "@tanstack/react-router";
+import {
+  Activity,
+  Boxes,
+  ChevronRight,
+  Command,
+  FileClock,
+  Folder,
+  GitBranch,
+  KeyRound,
+  Layers,
+  Menu,
+  Moon,
+  Orbit,
+  Play,
+  Search,
+  Settings,
+  ShieldCheck,
+  Sun,
+  Users,
+  X,
+  type LucideIcon,
+} from "lucide-react";
+import "@fontsource-variable/inter/index.css";
+import "@fontsource-variable/jetbrains-mono/index.css";
+import "./style.css";
+import {
+  Directory,
+  matches,
+  org,
+  rel,
+  useDirectory,
+  useList,
+  useOrg,
+  useRead,
+  useSync,
+  type Session,
+} from "./api";
+import { Badge, Data, Empty, Modal, SearchBox } from "./ui";
+import { Workspaces, Workspace, LockButton } from "./workspaces";
+import { RunList, Queue } from "./runs";
+import { Sets } from "./variables";
+import { Audit, DriftPage, Gateway, General, GitHub } from "./organization";
+import { Permissions, Tokens } from "./access";
+
+type Entry = [string, string, LucideIcon];
+const navigation: Entry[] = [
+  ["workspaces", "Workspaces", Boxes],
+  ["runs", "Runs", Play],
+  ["drift", "Drift & schedules", Activity],
+  ["variables", "Variable sets", Layers],
+  ["general", "General", Settings],
+  ["permissions", "Permissions", Users],
+  ["oidc", "OIDC", ShieldCheck],
+  ["tokens", "API tokens", KeyRound],
+  ["audit", "Audit log", FileClock],
+  ["github", "GitHub", GitBranch],
+];
+function pages(owner: boolean) {
+  return navigation.filter(
+    ([path]) => owner || !["permissions", "oidc", "audit", "github"].includes(path),
+  );
+}
+function Palette({ close }: { close: () => void }) {
+  const { session, workspaces, projects } = useOrg();
+  const location = useLocation({ select: (l) => l.pathname });
+  const workspace = workspaces.find((w) => location.split("/")[2] === w.id);
+  const runs = useRead<{ data: import("./api").Resource[] }>(org(session) + "/runs?page[size]=100");
+  const sets = useList(org(session) + "/varsets");
+  const [q, change] = useState("");
+  const [index, select] = useState(0);
+  const navigate = useNavigate();
+  const results = [
+    ...workspaces.map((w) => ["Workspace", w.attributes.name, "/workspaces/" + w.id]),
+    ...projects.map((p) => ["Project", p.attributes.name, "/projects/" + p.id]),
+    ...pages(session.principal.owner).map(([path, title]) => ["Go to", title, "/" + path]),
+    ...(sets.data ?? []).map((s) => ["Variable set", s.attributes.name, "/variables/" + s.id]),
+    ...(runs.data?.data ?? []).map((r) => [
+      "Run",
+      r.id + " " + (r.attributes.message ?? ""),
+      "/workspaces/" + rel(r, "workspace") + "/runs/" + r.id,
+    ]),
+    ["Action", "Check drift", "/drift"],
+  ]
+    .filter((row) => matches(q, ...row))
+    .slice(0, 50);
+  useEffect(() => {
+    document.getElementById("command-" + index)?.scrollIntoView({ block: "nearest" });
+  }, [index]);
+  return (
+    <Modal title="Jump to…" close={close}>
+      <div
+        className="pad stack"
+        onKeyDown={(e) => {
+          if (!(e.target instanceof HTMLInputElement) || e.target.type !== "search") return;
+          if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            e.preventDefault();
+            select(
+              Math.max(0, Math.min(results.length - 1, index + (e.key === "ArrowDown" ? 1 : -1))),
+            );
+          }
+          if (e.key === "Enter" && results[index]) {
+            e.preventDefault();
+            void navigate({ to: results[index][2] });
+            close();
+          }
+        }}
+      >
+        <SearchBox
+          label="Search by name or run ID"
+          value={q}
+          change={(value) => {
+            change(value);
+            select(0);
+          }}
+        />
+        {workspace && (
+          <div className="row">
+            <LockButton item={workspace} />
+            {workspace.attributes["execution-mode"] === "remote" &&
+              workspace.attributes.permissions?.["can-queue-run"] && <Queue item={workspace} />}
+          </div>
+        )}
+        <div className="commands">
+          {results.map(([kind, label, url], i) => (
+            <Link
+              key={url + kind}
+              to={url}
+              onClick={close}
+              id={"command-" + i}
+              className={"spread " + (i === index ? "active" : "")}
+            >
+              {label}
+              <small>{kind}</small>
+            </Link>
+          ))}
+          {!results.length && <p>No results</p>}
+        </div>
+      </div>
+    </Modal>
+  );
+}
+function Page({
+  path,
+  id,
+  tab,
+  child,
+}: {
+  path: string;
+  id?: string;
+  tab?: string;
+  child?: string;
+}) {
+  switch (path) {
+    case "workspaces":
+      return id ? <Workspace id={id} tab={tab} run={child} /> : <Workspaces />;
+    case "projects":
+      return <Workspaces project={id} />;
+    case "runs":
+      return <RunList />;
+    case "drift":
+      return <DriftPage />;
+    case "variables":
+      return <Sets id={id} />;
+    case "general":
+      return <General />;
+    case "permissions":
+      return <Permissions tab={id} />;
+    case "tokens":
+      return <Tokens />;
+    case "audit":
+      return <Audit />;
+    case "github":
+      return <GitHub />;
+    case "oidc":
+      return <Gateway />;
+    default:
+      return (
+        <Empty title="Page unavailable">
+          <Link to="/workspaces">Back to workspaces</Link>
+        </Empty>
+      );
+  }
+}
+function Shell({ session, status }: { session: Session; status: string }) {
+  const directory = useDirectory(session);
+  const { workspaces, projects } = directory;
+  const { principal } = session;
+  const [light, toggle] = useState(() => localStorage.getItem("theme") === "light");
+  const [menu, open] = useState(false);
+  const [palette, show] = useState(false);
+  const pathname = useLocation({ select: (l) => l.pathname });
+  const [path = "workspaces", id, tab, child] = pathname.split("/").filter(Boolean);
+  const page = path === "projects" ? "workspaces" : path;
+  const title = navigation.find(([key]) => key === page)?.[1] ?? "Page unavailable";
+  const detail =
+    path === "workspaces"
+      ? workspaces.find((w) => w.id === id)?.attributes.name
+      : path === "projects"
+        ? projects.find((p) => p.id === id)?.attributes.name
+        : undefined;
+  const items = pages(principal.owner);
+  useEffect(() => {
+    open(false);
+    show(false);
+    document.title = (detail ?? title) + " · " + session.organization + " · terroir";
+  }, [pathname, detail, title, session.organization]);
+  useEffect(() => {
+    document.documentElement.classList.toggle("light", light);
+    localStorage.setItem("theme", light ? "light" : "dark");
+  }, [light]);
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") open(false);
+      if ((e.metaKey || e.ctrlKey) && e.key === "k") {
+        e.preventDefault();
+        if (!document.querySelector("dialog[open]")) show(true);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  function nav([key, label, Icon]: Entry) {
+    return (
+      <Link key={key} to={"/" + key} className={path === key ? "selected" : ""}>
+        <Icon />
+        {label}
+        {key === "workspaces" && <small>{workspaces.length}</small>}
+      </Link>
+    );
+  }
+  return (
+    <Directory value={directory}>
+      <a href="#main" className="skip">
+        Skip to content
+      </a>
+      {menu && (
+        <button className="scrim" onClick={() => open(false)} aria-label="Dismiss navigation" />
+      )}
+      <aside className={menu ? "open" : ""}>
+        <div className="brand">
+          <Link to="/workspaces">
+            <Orbit />
+            terroir
+          </Link>
+          <button
+            className="ghost mobile"
+            onClick={() => open(false)}
+            aria-label="Close navigation"
+          >
+            <X />
+          </button>
+        </div>
+        <div className="rail">
+          <button className="jump" onClick={() => show(true)}>
+            <Search />
+            Jump to…
+            <kbd>
+              <Command />K
+            </kbd>
+          </button>
+          <nav aria-label="Operate">
+            <small>Operate</small>
+            {items.slice(0, 4).map(nav)}
+          </nav>
+          {!!projects.length && (
+            <nav aria-label="Projects">
+              <small>Projects</small>
+              {projects.slice(0, 8).map((p) => (
+                <Link key={p.id} to={"/projects/" + p.id} className={id === p.id ? "selected" : ""}>
+                  <Folder />
+                  {p.attributes.name}
+                </Link>
+              ))}
+            </nav>
+          )}
+          <nav aria-label="Organization">
+            <small>Organization</small>
+            {items.slice(4).map(nav)}
+          </nav>
+        </div>
+        <div className="profile row">
+          <b>{principal.name.slice(0, 2).toUpperCase()}</b>
+          <div>
+            <strong>{principal.name}</strong>
+            <p>{principal.owner ? "Organization owner" : "Member"}</p>
+          </div>
+        </div>
+      </aside>
+      <div className="layout">
+        <div className="top spread">
+          <div className="crumbs">
+            <button
+              className="mobile ghost"
+              aria-label="Open navigation"
+              onClick={() => open(true)}
+            >
+              <Menu />
+            </button>
+            <span>{session.organization}</span>
+            <ChevronRight />
+            <Link to={"/" + page}>{title}</Link>
+            {detail && (
+              <>
+                <ChevronRight />
+                <strong>{detail}</strong>
+              </>
+            )}
+          </div>
+          <div className="row">
+            <button className="mobile ghost" aria-label="Search" onClick={() => show(true)}>
+              <Search />
+            </button>
+            <Badge status={status} />
+            <button
+              aria-label={light ? "Use dark mode" : "Use light mode"}
+              className="ghost"
+              onClick={() => toggle(!light)}
+            >
+              {light ? <Moon /> : <Sun />}
+            </button>
+          </div>
+        </div>
+        <main id="main" key={pathname}>
+          {items.some(([key]) => key === page) &&
+          [id, tab, child].every((part) => !part || /^[\w-]+$/.test(part)) ? (
+            <Page path={path} id={id} tab={tab} child={child} />
+          ) : (
+            <Empty title="Page unavailable" />
+          )}
+        </main>
+      </div>
+      {palette && <Palette close={() => show(false)} />}
+    </Directory>
+  );
+}
+function App() {
+  const status = useSync();
+  const session = useRead<Session>("/session");
+  return status === "Access changed" ? (
+    <Empty title="Access changed">
+      <a href="/">Reload and sign in</a>
+    </Empty>
+  ) : (
+    <Data result={session}>
+      {(user) => <Shell session={user} status={status} key={user.principal.id} />}
+    </Data>
+  );
+}
+const root = createRootRoute();
+const router = createRouter({
+  routeTree: root.addChildren([
+    createRoute({ getParentRoute: () => root, path: "/", component: App }),
+    createRoute({ getParentRoute: () => root, path: "$", component: App }),
+  ]),
+  scrollRestoration: true,
+});
+createRoot(document.getElementById("root")!).render(<RouterProvider router={router} />);
