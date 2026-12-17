@@ -38,18 +38,18 @@ The upstream checks kept the original assertions. Adapted cases changed fixture 
 
 | Suite | Original setup passed / selected | Adapted setup passed / selected |
 | --- | ---: | ---: |
-| go-tfe | 0 / 1 | 93 / 94 |
-| Terraform provider for TFE | 1 / 1 | 81 / 81 |
+| go-tfe | 1 / 2 | 110 / 111 |
+| Terraform provider for TFE | 1 / 1 | 104 / 104 |
 | Terraform cloud E2E | — | 25 / 27 |
 
 The SDK has one upstream skip and one failed assertion. The failed case expects a sensitive historical value in plaintext. Terroir returns `null` in output lists, following the [current API](https://developer.hashicorp.com/terraform/cloud-docs/api-docs/state-version-outputs). An authorized caller can still retrieve a sensitive value individually.
 
-Two Terraform scenarios timed out waiting for an older tag migration prompt and plaintext variable overrides. Separate CLI checks verified the migrated state and final values. A tags-to-name case also failed once at workspace creation and passed on retry. Its initial failure remains unexplained.
+Two Terraform scenarios timed out waiting for an older tag migration prompt and plaintext variable overrides. Separate CLI checks verified the migrated state and final values. A tags-to-name case also failed once at workspace creation and passed on seven subsequent runs. Its initial failure remains unexplained.
 
 ## What still needs a live check
 
-- **Owner sign-in and self-management.** An isolated Cloudflare deployment exercised routing, Access redirects, real encrypted state publication, offline recovery and teardown. Repeat a clean install with the release revision, complete interactive owner login, move bootstrap state and approve the first platform change on that host. The full handoff has local evidence with simulated Cloudflare infrastructure.
+- **Owner sign-in and self-management.** An isolated Cloudflare deployment exercised routing, Access redirects, real encrypted state publication, offline recovery and teardown. Repeat a clean install with the release revision, complete interactive owner login, move bootstrap state and approve the first platform change on that host. The local rehearsal used stock providers and a simulated Cloudflare API. It also replaced a disabled infrastructure token and verified clean plans before and after retiring the old binding.
 - **Cloud identities.** Verify exchange, scope, refresh and revocation on dedicated AWS and Google Cloud targets. A Cloudflare-managed proof and provider refresh with simulated responses have separate evidence.
-- **Deployment differences.** A genuine GitHub OIDC job completed a plan in a Cloudflare container on an earlier build. The first attempt exposed an empty lock-file issue, fixed before the successful retry. Later changes and the full [performance workload](/reference/performance/) ran locally.
+- **Deployment differences.** A genuine GitHub OIDC job completed a plan in a Cloudflare container on an earlier build. The first attempt exposed an empty lock-file issue, fixed before the successful retry. A separate live database check verified the fresh schema and the guard against deleting a workspace during automatic approval. The full [performance workload](/reference/performance/) ran locally.
 
 See the [validation record](https://github.com/neekolas/terroir/blob/main/docs/sprint/validation.md) for revisions, exclusions and the [provider inventory](https://github.com/neekolas/terroir/blob/main/docs/architecture/07-bootstrap-and-terraform-module.md#3-official-hashicorptfe-provider-inventory) for individual resources.

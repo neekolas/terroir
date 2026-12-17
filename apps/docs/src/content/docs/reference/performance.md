@@ -9,22 +9,22 @@ These measurements describe one setup. Correctness failures and hangs block vali
 
 ## Local operations
 
-The application at `b3eceb1` ran on an Apple M4 Max with 64 GiB of memory, local HTTPS, a shared runner and a preinstalled Terraform 1.17.3 binary. The configuration used `terraform_data` without external provider work.
+The application at `7f010a9` ran on an Apple M4 Max with 64 GiB of memory, local HTTPS, a shared runner and a preinstalled Terraform 1.17.3 binary. The configuration used `terraform_data` without external provider work.
 
 Times are milliseconds. The first request can use existing caches. After a warm-up, three repeats give a median and a nearest-rank p95. With only three measurements the p95 is the slowest repeat.
 
 | Operation | First | Warm p50 | Warm p95 |
 | --- | ---: | ---: | ---: |
-| CLI login with synthetic identity | 231 | 218 | 231 |
-| CLI initialization | 71 | 362 | 366 |
-| List 100 workspaces | 125 | 181 | 211 |
-| Render workspace list | 371 | 219 | 220 |
-| Push 16 MiB via API | 638 | 720 | 749 |
-| Pull and verify 16 MiB via API | 151 | 147 | 150 |
-| Complete five parallel plans | 1,449 | 1,476 | 1,479 |
-| Complete two serialized applies | 7,029 | 7,050 | 7,061 |
+| CLI login with synthetic identity | 222 | 224 | 225 |
+| CLI initialization | 76 | 323 | 335 |
+| List 100 workspaces | 75 | 118 | 133 |
+| Render workspace list | 228 | 127 | 130 |
+| Push 16 MiB via API | 622 | 639 | 643 |
+| Pull and verify 16 MiB via API | 151 | 140 | 152 |
+| Complete five parallel plans | 1,455 | 1,467 | 1,471 |
+| Complete two serialized applies | 7,092 | 7,068 | 7,073 |
 
-All five plans overlapped for at least 863 ms in every round. The warm median time to the first plan log byte was 602 ms across 15 plans.
+All five plans overlapped for at least 859 ms in every round. The warm median time to the first plan log byte was 602 ms across 15 plans.
 
 ## Ten live viewers
 
@@ -32,12 +32,12 @@ Ten Chromium contexts watched the same run. The local relay measured the first a
 
 | Browser observation | Samples | p50 in ms | p95 in ms |
 | --- | ---: | ---: | ---: |
-| First append acknowledged to visible line | 10 | 64.1 | 75.0 |
-| First socket bytes to visible line | 10 | 7.1 | 16.5 |
-| Disconnect to resumed stream | 5 | 551.2 | 552.5 |
-| Page start to complete log | 10 | 3,710.4 | 3,710.7 |
+| First append acknowledged to visible line | 10 | 59.1 | 69.0 |
+| First socket bytes to visible line | 10 | 3.6 | 13.5 |
+| Disconnect to resumed stream | 5 | 546.1 | 549.7 |
+| Page start to complete log | 10 | 2,699.7 | 2,700.6 |
 
-The main exercise recorded 3,238 direct calls. The separate live browser exercise recorded 334 calls. Both finished without errors or retries. Peak summed resident memory was 2.95 GiB and 4.57 GiB, respectively. Those process trees include the client and can count shared memory more than once.
+The main exercise recorded 3,221 direct calls. The separate live browser exercise recorded 332 calls. Both finished without errors or retries. Peak summed resident memory was 3.12 GiB and 4.52 GiB, respectively. Those process trees include the client and can count shared memory more than once.
 
 ## Earlier Cloudflare deployment
 
