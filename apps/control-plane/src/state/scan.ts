@@ -191,7 +191,7 @@ export class StateScan {
   outputState() {
     return { outputs: this.projection ? asRow(JSON.parse(this.projection) ?? {}) : {} };
   }
-  async metadataFields() {
+  async metadataFields(recoveryOnly = false) {
     const { version, serial, lineage, terraform_version: terraformVersion = "" } = this.metadata;
     if (
       version !== 4 ||
@@ -199,7 +199,7 @@ export class StateScan {
       !Number.isSafeInteger(serial) ||
       serial < 0 ||
       typeof lineage !== "string" ||
-      !lineage ||
+      (!lineage && !recoveryOnly) ||
       lineage.length > 256 ||
       typeof terraformVersion !== "string" ||
       terraformVersion.length > 128

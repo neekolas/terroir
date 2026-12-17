@@ -24,7 +24,7 @@ export async function access(
   env: Env,
   ws: string,
   actor: Principal,
-  action: "read" | "outputs" | "state:read" | "state:write" | "admin",
+  action: "outputs" | "state:read" | "state:write" | "admin",
 ) {
   const info = await getWorkspace(env, ws);
   if (!info) fail(404, "Workspace not found");
@@ -33,13 +33,14 @@ export async function access(
   if (!(await can(env, actor, action, ws))) fail(403, "Permission denied");
   if (action === "admin" && info.bootstrap && !actor.owner)
     fail(403, "Organization owner required");
+  return info;
 }
 
 export async function findVersion(
   env: Env,
   id: string,
   principal: Principal,
-  action: "read" | "outputs" | "state:read" | "admin",
+  action: "outputs" | "state:read" | "admin",
   staged = false,
 ) {
   const ws = stateWorkspace(id);
@@ -94,10 +95,21 @@ export async function outputRows(env: Env, version: StateHead, actor: Principal,
     },
   }));
 }
-export async function workspaceOutputs(env: Env, id: string, principal: Principal): Promise<Row[]> {
+export async function currentOutputs(env: Env, id: string, principal: Principal) {
   await access(env, id, principal, "outputs");
   const head = await workspace(env, id).head();
   return head ? outputRows(env, head, principal) : [];
+}
+
+// go-tfe uses a distinct resource type for ?include=outputs on workspaces.
+// Its ID still resolves to the state-version-output detail for secret reads.
+export async function workspaceOutputs(env: Env, id: string, principal: Principal): Promise<Row[]> {
+  const rows = await currentOutputs(env, id, principal);
+  return rows.map(({ id, attributes: { name, type, sensitive, value } }) => ({
+    id,
+    type: "workspace-outputs",
+    attributes: { name, "output-type": type, sensitive, value },
+  }));
 }
 
 export async function pendingResource(env: Env, ticket: Ticket, principal: Principal) {
@@ -169,21 +181,27 @@ export async function stateVersionResource(
   id: string,
   principal: Principal,
 ): Promise<Row> {
-  return resource(env, await findVersion(env, id, principal, "read"));
+  return resource(env, await findVersion(env, id, principal, "state:read"));
+}
+async function auxiliaryStatus(env: Env, v: StateHead) {
+  const key = auxiliaryKey(v.workspaceId, v.id);
+  if (await env.STATE_BUCKET.head(key)) return "available";
+  const note = key + ".failed";
+  if (
+    (await env.STATE_BUCKET.head(note)) ||
+    (await workspace(env, v.workspaceId).auxFailurePending(note))
+  )
+    return "failed";
+  return "missing";
 }
 export async function versionResponse(c: Ctx, v: StateHead, status = 200) {
   const info = await stateInfo(c.env, v.workspaceId);
   const data = resource(c.env, v, info.head?.id === v.id && info.markerPending);
-  const aux = auxiliaryKey(v.workspaceId, v.id);
-  const present = await c.env.STATE_BUCKET.head(aux);
-  const auxStatus = present
-    ? "available"
-    : (await c.env.STATE_BUCKET.head(aux + ".failed"))
-      ? "failed"
-      : "missing";
+  const auxStatus = await auxiliaryStatus(c.env, v).catch(() => "unavailable");
   Object.assign(data.attributes, {
     "json-state-status": auxStatus,
-    "hosted-json-state-download-url": present ? downloadUrl(c.env, v) + "-json" : undefined,
+    "hosted-json-state-download-url":
+      auxStatus === "available" ? downloadUrl(c.env, v) + "-json" : undefined,
   });
   const included: Row[] = [];
   const includes = (c.req.queries("include") ?? []).flatMap((i) => i.split(","));

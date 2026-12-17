@@ -1,7 +1,17 @@
-import { fail, json, workspace, type Ctx, type App, type Principal, type Row } from "./platform";
+import {
+  fail,
+  json,
+  run,
+  workspace,
+  type Ctx,
+  type App,
+  type Principal,
+  type Row,
+} from "./platform";
 import { getWorkspace, workspaceResource } from "./directory";
 import { requirePermission } from "./identity";
 import { getRunWorkspace } from "./runs";
+import { runner } from "./runner";
 import { verifySigned, signedUrl } from "./signed";
 import { audit } from "./events";
 import { openStreamedObject } from "./artifacts";
@@ -23,7 +33,7 @@ import {
   findVersion,
   outputRows,
   outputPage,
-  workspaceOutputs,
+  currentOutputs,
   versionResponse,
   resource,
   pagination,
@@ -42,8 +52,39 @@ function reason(body: Row) {
   return value.trim();
 }
 async function maintenance(c: Ctx, ws: string) {
-  await access(c.env, ws, c.var.principal, "admin");
+  const info = await access(c.env, ws, c.var.principal, "admin");
   await requirePermission(c, "state:write", ws);
+  return info;
+}
+async function reconcile(c: Ctx, ws: string) {
+  const actor = c.var.principal;
+  const info = await maintenance(c, ws);
+  if (info.bootstrap && actor.kind !== "user") fail(403, "Only an owner can reconcile bootstrap");
+  const body = parse(await readBounded(c.req.raw, 8192));
+  const why = reason(body);
+  if (body.acknowledge !== true || !why)
+    fail(422, "Acknowledge possible untracked resources and supply a reason");
+  const store = workspace(c.env, ws);
+  const recovery = await store.recovery();
+  if (!recovery || body.receiptId !== recovery.receiptId || body.headId !== recovery.headId)
+    fail(409, "Recovery checkpoint changed");
+  const { receiptId, headId, runId } = recovery;
+  await audit(c.env, actor, "state.reconcile-requested", ws, {
+    workspaceId: ws,
+    runId,
+    receiptId,
+    headId,
+    reason: why,
+  });
+  if (!recovery.stopped) {
+    if (!(await runner(c.env, runId, "apply").cancel(receiptId, true)))
+      fail(409, "Executor stop not verified");
+    if (!(await store.markStopped(receiptId))) fail(409, "Recovery checkpoint changed");
+    await run(c.env, runId).markStopped(receiptId);
+  }
+  await maintenance(c, ws);
+  if (!(await store.reconcile(receiptId, headId))) fail(409, "Recovery checkpoint changed");
+  return json(await workspaceResource(c.env, ws, actor));
 }
 async function create(c: Ctx, ws: string) {
   const actor = c.var.principal;
@@ -99,7 +140,7 @@ async function create(c: Ctx, ws: string) {
   if (!ticket) fail(409, "An exclusive workspace lock is required");
   if (!bytes) return json(await pendingResource(c.env, ticket, actor), 201);
   const version = await commit(c.env, ticket, bytes);
-  if (attrs["json-state"]) await jsonUpload(c.env, ws, ticket.id, decode(attrs["json-state"]));
+  if (attrs["json-state"]) await jsonUpload(c.env, ws, ticket.id, { inline: attrs["json-state"] });
   return versionResponse(c, version, 201);
 }
 
@@ -174,19 +215,28 @@ async function download(
 }
 
 async function list(c: Ctx, ws: string, staged: boolean) {
-  await access(c.env, ws, c.var.principal, staged ? "admin" : "read");
+  await access(c.env, ws, c.var.principal, "state:read");
+  if (staged) await access(c.env, ws, c.var.principal, "admin");
   const page = Number(c.req.query("page[number]") ?? 1);
   const size = Number(c.req.query("page[size]") ?? 20);
   if (!Number.isSafeInteger(page) || page <= 0 || !Number.isInteger(size) || size < 1 || size > 100)
     fail(422, "Invalid pagination");
-  const { items, total, markerPending } = await workspace(c.env, ws).history(
+  const { items, total, markerPending, recovery } = await workspace(c.env, ws).history(
     ws,
     staged,
     page,
     size,
   );
   return json(
-    items.map((v) => resource(c.env, v, markerPending === v.id)),
+    items.map((v) => {
+      const item = resource(c.env, v, markerPending === v.id);
+      if (staged)
+        Object.assign(item.attributes, {
+          adoptable:
+            !!v.lineage && (!recovery || (recovery.stopped && recovery.receiptId === v.receiptId)),
+        });
+      return item;
+    }),
     200,
     pagination(page, size, total),
   );
@@ -204,18 +254,20 @@ async function restore(c: Ctx, id: string, staged: boolean) {
   const head = await stub.head();
   const expectedHeadId = head?.id ?? null;
   if (body.expectedHeadId !== expectedHeadId) fail(409, "State head changed");
+  if (!source.lineage) fail(409, "State has no lineage. Reconcile it before import.");
   if (head && source.lineage !== head.lineage) fail(409, "State lineage differs");
   const nextSerial = Math.max(head?.maxSerial ?? 0, source.serial) + 1;
   if (!Number.isSafeInteger(nextSerial)) fail(422, "Serial overflow");
   await audit(c.env, actor, staged ? "state.adopt" : "state.rollback", source.id, {
     workspaceId: ws,
     reason: why,
+    receiptId: source.receiptId,
     expectedHeadId,
   });
   const ticket = await stub.reserve({
     workspaceId: ws,
     actor,
-    maintenance: { expectedHeadId },
+    maintenance: { expectedHeadId, adoptReceiptId: staged ? source.receiptId : null },
     md5: null,
     serial: null,
     lineage: source.lineage,
@@ -258,6 +310,7 @@ export function registerState(app: App) {
       return json(await workspaceResource(c.env, ws, actor));
     });
   }
+  app.post(workspacePath + "/actions/reconcile", (c) => reconcile(c, c.req.param("id")!));
   app.post(workspacePath + "/state-versions", (c) => create(c, c.req.param("id")!));
   app.get(workspacePath + "/state-versions", (c) => list(c, c.req.param("id")!, false));
   app.get(workspacePath + "/staged-states", (c) => list(c, c.req.param("id")!, true));
@@ -276,7 +329,7 @@ export function registerState(app: App) {
   });
   app.get(workspacePath + "/current-state-version", async (c) => {
     const ws = c.req.param("id")!;
-    await access(c.env, ws, c.var.principal, "read");
+    await access(c.env, ws, c.var.principal, "state:read");
     const head = await workspace(c.env, ws).head();
     if (!head) fail(404, "State not found");
     return versionResponse(c, head);
@@ -284,11 +337,11 @@ export function registerState(app: App) {
   app.get("/api/v2/state-versions/:id", async (c) => {
     const id = c.req.param("id")!,
       ws = stateWorkspace(id);
-    await access(c.env, ws, c.var.principal, "read");
+    await access(c.env, ws, c.var.principal, "state:read");
     const ticket = await workspace(c.env, ws).ticket(id);
     if (ticket && sameActor(ticket.actor, c.var.principal))
       return json(await pendingResource(c.env, ticket, c.var.principal));
-    return versionResponse(c, await findVersion(c.env, id, c.var.principal, "read"));
+    return versionResponse(c, await findVersion(c.env, id, c.var.principal, "state:read"));
   });
   app.put("/signed/:sig/state-versions/:id/upload", (c) =>
     signedUpload(c, c.req.param("id")!, false),
@@ -310,7 +363,7 @@ export function registerState(app: App) {
     );
   }
   app.get(workspacePath + "/current-state-version-outputs", async (c) => {
-    const rows = await workspaceOutputs(c.env, c.req.param("id")!, c.var.principal);
+    const rows = await currentOutputs(c.env, c.req.param("id")!, c.var.principal);
     return outputPage(c, rows);
   });
   app.get("/api/v2/state-versions/:id/outputs", async (c) => {
@@ -331,7 +384,7 @@ export function registerState(app: App) {
     if (!from || stateWorkspace(id) !== stateWorkspace(from))
       fail(422, "Select versions in one workspace");
     const load = async (version: string) => {
-      const item = await findVersion(c.env, version, c.var.principal, "read");
+      const item = await findVersion(c.env, version, c.var.principal, "state:read");
       return (await project(c.env, item, "diff")).index;
     };
     return json({

@@ -46,13 +46,26 @@ export function decode(value: unknown) {
   for (let i = 0; i < decoded.length; i++) bytes[i] = decoded.charCodeAt(i);
   return bytes;
 }
-export async function jsonUpload(env: Env, ws: string, id: string, source: Source) {
+export async function jsonUpload(
+  env: Env,
+  ws: string,
+  id: string,
+  input: Request | { inline: unknown },
+) {
   const key = auxiliaryKey(ws, id);
   try {
+    const source = input instanceof Request ? input : decode(input.inline);
     await withUpload(env, ws, source, true, (file) => file.save(key));
   } catch (error) {
-    await saveJson(env, key + ".failed", { failed: true });
-    throw error;
+    // go-tfe sends this optional view in parallel with the authoritative
+    // raw bytes. A failure here would make Terraform suppress unlock even
+    // after the raw commit. Keep request limits and report view failures
+    // separately on the version.
+    if (input instanceof Request && error instanceof ApiError && error.status === 413) throw error;
+    const note = key + ".failed";
+    await saveJson(env, note, { failed: true })
+      .catch(() => workspace(env, ws).deferAuxFailure(note))
+      .catch(() => console.warn("Could not record optional state view failure", id));
   }
 }
 
