@@ -16,29 +16,15 @@ const WIREFRAME_ROUTES = [
   { id: 'oidc', label: 'OIDC', href: './08-oidc-security-keys.html', group: 'Organization', hint: 'Workload identity providers' },
   { id: 'tokens', label: 'API Tokens', href: './12-api-tokens.html', group: 'Organization', hint: 'User, team & org tokens' },
   { id: 'audit', label: 'Audit Log', href: './13-audit-log.html', group: 'Organization', hint: 'Activity & security events' },
-  { id: 'github', label: 'GitHub', href: './09-github-vcs-and-bootstrap.html', group: 'Organization', hint: 'Connected repos & webhooks' },
+  { id: 'github', label: 'GitHub Actions', href: './09-github-vcs-and-bootstrap.html', group: 'Organization', hint: 'OIDC trust rules & CI runs' },
   { id: 'cli-login', label: 'CLI Login (terraform login)', href: './10-cli-login-device-auth.html', group: 'Standalone', hint: 'SSO consent screen' },
 ];
 
-function safeStorageGet(key) {
-  try {
-    return window.localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function safeStorageSet(key, value) {
-  try {
-    window.localStorage.setItem(key, value);
-  } catch {
-    // Sandboxed iframe without allow-same-origin: fall back to in-memory theme state.
-  }
-}
+let currentWireframeTheme = null;
 
 function applySavedTheme() {
   const hostTheme = window.openArtifacts && window.openArtifacts.theme;
-  const saved = safeStorageGet('tfclone-wireframe-theme') || hostTheme;
+  const saved = currentWireframeTheme || hostTheme;
   if (saved === 'light') {
     document.documentElement.classList.add('light');
   } else {
@@ -46,6 +32,7 @@ function applySavedTheme() {
   }
   if (window.openArtifacts && typeof window.openArtifacts.onTheme === 'function') {
     window.openArtifacts.onTheme((theme) => {
+      currentWireframeTheme = theme;
       if (theme === 'light') document.documentElement.classList.add('light');
       else document.documentElement.classList.remove('light');
       const btn = document.getElementById('theme-toggle-label');
@@ -56,7 +43,7 @@ function applySavedTheme() {
 
 function toggleTheme() {
   const isLight = document.documentElement.classList.toggle('light');
-  safeStorageSet('tfclone-wireframe-theme', isLight ? 'light' : 'dark');
+  currentWireframeTheme = isLight ? 'light' : 'dark';
   const btn = document.getElementById('theme-toggle-label');
   if (btn) btn.textContent = isLight ? 'Dark' : 'Light';
 }
@@ -128,7 +115,7 @@ function renderSidebar(activeNav) {
           ${navLink('oidc', './08-oidc-security-keys.html', 'OIDC')}
           ${navLink('tokens', './12-api-tokens.html', 'API Tokens')}
           ${navLink('audit', './13-audit-log.html', 'Audit Log')}
-          ${navLink('github', './09-github-vcs-and-bootstrap.html', 'GitHub')}
+          ${navLink('github', './09-github-vcs-and-bootstrap.html', 'GitHub Actions')}
         </div>
       </div>
 

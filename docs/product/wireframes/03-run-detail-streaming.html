@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>run-9f3a8c · prod-us-east-1 — tfclone</title>
+  <title>run-9f3a8c · prod-us-east-1 — terroir</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="./shared.css" />
   <script src="./shared.js"></script>
@@ -102,7 +102,7 @@
               </div>
 
               <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-secondary">
-                <span>Triggered by <span class="text-primary font-medium">GitHub PR #482</span></span>
+                <span>Triggered by <span class="text-primary font-medium">GitHub Actions · acme/infra-network · PR #482</span></span>
                 <span class="text-muted">·</span>
                 <span class="text-primary">feat: add backup lifecycle policy</span>
                 <span class="text-muted">·</span>
@@ -430,9 +430,9 @@
     ];
 
     const PLAN_LOG_LINES = [
-      { ts: '22:14:01.042', tone: 'blue', text: '[tfclone] Runner ready · Terraform 1.17.2' },
-      { ts: '22:14:01.188', tone: 'blue', text: '[tfclone] Injected short-lived OIDC tokens: aws-prod-deploy (plan), cloudflare-ops (plan)' },
-      { ts: '22:14:01.310', tone: 'muted', text: '[tfclone] Loaded encrypted state Serial #142 in 41ms' },
+      { ts: '22:14:01.042', tone: 'blue', text: '[terroir] Runner ready · Terraform 1.17.2' },
+      { ts: '22:14:01.188', tone: 'blue', text: '[terroir] Injected short-lived OIDC tokens: aws-prod-deploy (plan), cloudflare-ops (plan)' },
+      { ts: '22:14:01.310', tone: 'muted', text: '[terroir] Loaded encrypted state Serial #142 in 41ms' },
       { ts: '22:14:01.890', tone: 'text', text: '$ terraform init -input=false -no-color=false' },
       { ts: '22:14:02.412', tone: 'text', text: 'Initializing provider plugins...' },
       { ts: '22:14:02.605', tone: 'muted', text: '- Using hashicorp/aws v5.94.0 from provider cache' },
@@ -454,12 +454,12 @@
       { ts: '22:14:14.092', tone: 'amber', text: '  # cloudflare_zero_trust_tunnel_cloudflared_config.prod_east will be updated in-place' },
       { ts: '22:14:14.135', tone: 'red', text: '  # aws_route53_record.legacy_nat_a will be destroyed' },
       { ts: '22:14:18.920', tone: 'text', text: 'Plan: 3 to add, 2 to change, 1 to destroy.' },
-      { ts: '22:14:19.210', tone: 'blue', text: '[tfclone] Plan saved and encrypted. Waiting for approval...' }
+      { ts: '22:14:19.210', tone: 'blue', text: '[terroir] Plan saved and encrypted. Waiting for approval...' }
     ];
 
     const APPLY_LOG_LINES = [
-      { ts: '22:18:04.110', tone: 'blue', text: '[tfclone] Run confirmed by nick@acme.internal' },
-      { ts: '22:18:04.395', tone: 'blue', text: '[tfclone] Issued apply-phase OIDC tokens: aws-prod-deploy (apply), cloudflare-ops (apply)' },
+      { ts: '22:18:04.110', tone: 'blue', text: '[terroir] Run confirmed by nick@acme.internal' },
+      { ts: '22:18:04.395', tone: 'blue', text: '[terroir] Issued apply-phase OIDC tokens: aws-prod-deploy (apply), cloudflare-ops (apply)' },
       { ts: '22:18:04.620', tone: 'text', text: '$ terraform apply -input=false -auto-approve /tmp/run-9f3a8c.tfplan' },
       { ts: '22:18:05.104', tone: 'red', text: 'aws_route53_record.legacy_nat_a: Destroying... [id=Z0192837465ACMEEAST_nat-legacy_A]' },
       { ts: '22:18:05.840', tone: 'green', text: 'aws_s3_bucket_lifecycle_configuration.backup_archive: Creating...' },
@@ -472,8 +472,8 @@
       { ts: '22:18:09.780', tone: 'amber', text: 'cloudflare_zero_trust_tunnel_cloudflared_config.prod_east: Modifications complete after 2s' },
       { ts: '22:18:10.422', tone: 'red', text: 'aws_route53_record.legacy_nat_a: Destruction complete after 5s' },
       { ts: '22:18:11.008', tone: 'green', text: 'Apply complete! Resources: 3 added, 2 changed, 1 destroyed.' },
-      { ts: '22:18:11.290', tone: 'blue', text: '[tfclone] Committed encrypted state Serial #143 · Workspace lock released' },
-      { ts: '22:18:11.410', tone: 'blue', text: '[tfclone] State delta detected -> queued downstream runs on product-api/prod-us-east-1, data-platform/prod-analytics' }
+      { ts: '22:18:11.290', tone: 'blue', text: '[terroir] Committed encrypted state Serial #143 · Workspace lock released' },
+      { ts: '22:18:11.410', tone: 'blue', text: '[terroir] State delta detected -> queued downstream runs on product-api/prod-us-east-1, data-platform/prod-analytics' }
     ];
 
     let renderedLogLines = [...PLAN_LOG_LINES];
@@ -597,7 +597,7 @@
         inner.innerHTML = `
           <div class="flex items-center gap-2.5 text-[12.5px] text-secondary">
             <span class="badge badge-blue">Speculative Run</span>
-            <span>Read-only PR plan. Commit status <code class="font-mono text-primary">tfclone/plan: +3 ~2 -1</code> posted to GitHub PR #482. Merge to <code class="font-mono">main</code> to apply.</span>
+            <span>Read-only PR plan triggered by GitHub Actions (<code class="font-mono text-primary">terraform.yml</code>). Summary check posted to PR #482. Merge to <code class="font-mono">main</code> to apply.</span>
           </div>
           <div class="flex items-center gap-2 shrink-0">
             <button onclick="setRunMode('normal')" class="btn-secondary !text-[12px]">Switch to Normal Run Mode</button>

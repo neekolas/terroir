@@ -1,14 +1,14 @@
-# 03 — Terraform Cloud API (`tfe.v2`) & GitHub Inbound Webhooks
+# 03 — Terraform Cloud API (`tfe.v2`) & CI Integration
 
 **Status:** v1.0 Engineering Design  
 **Target Compatibility:** Stock HashiCorp Terraform `>1.17` (`cloud {}`), `hashicorp/go-tfe`, `hashicorp/terraform-provider-tfe`  
-**Cross-References:** [04-workflows-runners-and-streaming.md](./04-workflows-runners-and-streaming.md) · [PRD v1.0](../product/prd-1.0.md) · [Compatibility Test Suites](../other-implementations/integration-test-suites.md) · [Cloudflare Primitives](../research/cloudflare-primitives.md)
+**Cross-References:** [04-workflows-runners-and-streaming.md](./04-workflows-runners-and-streaming.md) · [08-github-actions-and-inbound-oidc.md](./08-github-actions-and-inbound-oidc.md) · [PRD v1.0](../product/prd-1.0.md) · [Compatibility Test Suites](../other-implementations/integration-test-suites.md) · [Cloudflare Primitives](../research/cloudflare-primitives.md)
 
 ---
 
 ## 1. Architectural Scope & Actor Ownership Model
 
-This document specifies the external HTTP/JSON:API protocol layer (`/.well-known/terraform.json`, `/oauth/*`, `/api/v2/*`, `/signed/*`) and the GitHub inbound webhook engine (`/webhooks/github`). Every route maps deterministically onto `tfclone`'s **Noun-per-DO Actor Model** and storage tier boundaries:
+This document specifies the external HTTP/JSON:API protocol layer (`/.well-known/terraform.json`, `/oauth/*`, `/api/v2/*`, `/signed/*`) and summarizes how first-party GitHub Actions (`actions/terroir-auth` & `actions/terroir-run`) drive runs over `/api/v1/ci/token-exchange` and standard `/api/v2/*` endpoints (full spec in [08-github-actions-and-inbound-oidc.md](./08-github-actions-and-inbound-oidc.md)). Every route maps deterministically onto `terroir`'s **7-Actor Noun-per-DO Model** and storage tier boundaries:
 
 ```mermaid
 flowchart TB
@@ -16,63 +16,60 @@ flowchart TB
         CLI["Terraform CLI (>1.17)<br/>cloud {} · terraform login"]
         TFE["hashicorp/tfe Provider<br/>& go-tfe SDK"]
         UI["TanStack Start Web UI"]
-        GH["GitHub Webhooks<br/>(HMAC-SHA256)"]
+        GHA["GitHub Actions<br/>(actions/terroir-auth & terroir-run)<br/>OIDC JWT -> tfc_ci_"]
     end
 
     subgraph Edge["Control-Plane Worker (workerd)"]
-        MW["Auth & D1 Session Middleware<br/>(Bearer / Access JWT / Signed HMAC)"]
+        MW["Auth & D1 Session Middleware<br/>(Bearer incl. tfc_ci_ / Access JWT / Signed HMAC)"]
         JAPI["packages/tfe-protocol<br/>(JSON:API · ?include= · Pagination)"]
-        WH["/webhooks/github Ingress<br/>(HMAC Verify · Size Cap)"]
+        CIOIDC["/api/v1/ci/token-exchange<br/>(GitHub OIDC JWKS Verify -> tfc_ci_)"]
     end
 
     subgraph D1Tier["D1 + Global Read Replication (Bounded Global Metadata)"]
-        D1["D1 via env.DB.withSession(bookmark)<br/>Org · Users · Teams · RBAC · Token Hashes<br/>Directory Lookups (name -> DO ID)"]
+        D1["D1 via env.DB.withSession(bookmark)<br/>Org · Users · Teams · RBAC · Token Hashes<br/>github_oidc_trust_rules · Directory Lookups"]
     end
 
-    subgraph DOTier["Noun-per-DO Actors (SQLite-backed Durable Objects)"]
+    subgraph DOTier["Noun-per-DO Actors (7 SQLite Durable Objects in v1.0)"]
         PROJ["ProjectDO<br/>(per Project)"]
         WS["WorkspaceDO<br/>(per Workspace)"]
         RUN["RunDO<br/>(per Run + Hot Logs)"]
         VSET["VariableSetDO<br/>(per Variable Set)"]
-        REPO["RepoDO<br/>(per GitHub Repo)"]
         HUB["OrgHubDO<br/>(Hibernated WS Hub)"]
         AUDIT["AuditSinkDO<br/>(JSONL Batcher -> R2)"]
     end
 
     subgraph R2Tier["Cloudflare R2 (ALL Unbounded Append-Only & Blob Data)"]
-        R2["Encrypted State · Plans · Config Tarballs<br/>Completed Logs + Line Indexes<br/>Webhook Archives · Audit JSONL"]
+        R2["Encrypted State · Plans · Config Tarballs<br/>Completed Logs + Line Indexes · Audit JSONL"]
     end
 
-    CLI & TFE & UI --> MW --> JAPI
-    GH --> WH --> REPO
+    CLI & TFE & UI & GHA --> MW --> JAPI
+    GHA --> CIOIDC --> D1
     MW --> D1
     JAPI --> D1
     JAPI --> PROJ & WS & RUN & VSET
-    REPO --> WS
-    REPO --> R2
     WS & RUN & PROJ & VSET --> HUB
-    MW & WS & RUN & REPO --> AUDIT --> R2
+    MW & CIOIDC & WS & RUN --> AUDIT --> R2
     WS & RUN --> R2
 ```
 
 ### Non-Negotiable Storage & Consistency Invariants
 
-1. **Noun-per-DO Ownership:**
+1. **Noun-per-DO Ownership (7 DOs in v1.0; `RepoDO` deferred post-1.0):**
    - **`ProjectDO`** (`prj-*`): Authoritative project settings, workspace membership, project-scoped variable set attachments, and cached project-level team permissions.
    - **`WorkspaceDO`** (`ws-*`): Single-threaded strong-consistency coordinator for workspace settings, locks (`transactionSync`), monotonic state `lineage`/`serial` CAS, state version metadata & outputs index, workspace-scoped variables, FIFO mutating run queue, run trigger subscriptions, and drift health.
    - **`RunDO`** (`run-*`): Authoritative state machine for a run, its plan, its apply, and its bound configuration version, plus hot SQLite chunked log streaming before archiving to R2.
    - **`VariableSetDO`** (`varset-*`): Authoritative variable set metadata, envelope-encrypted sensitive variables, and attached project/workspace IDs.
-   - **`RepoDO`** (`owner/repo`): Per-repository GitHub webhook idempotency ledger, branch/path trigger routing table, commit status deduplication cache, and idempotent PR summary comment registry.
+   - **`RunnerDO`** (`runner:<phase>:<runId>`): Ephemeral `@cloudflare/containers` Durable Object hosting the single lean `tf-runner` microVM per phase.
    - **`OrgHubDO`** (`org-hub`): Hibernated WebSocket fan-out hub pushing RBAC-filtered relational deltas to TanStack DB clients.
    - **`AuditSinkDO`** (`audit-sink`): In-memory + SQLite staging buffer flushing immutable append-only audit JSONL partitions to R2.
 2. **Bounded Global Data in D1 with Read Replication Sessions:**
-   - D1 stores **only** bounded organizational catalog & security metadata: organization config, users (`sub`), teams, IdP group mappings, 3-tier RBAC grants, SHA-256 API token hashes, OAuth client records, OIDC signing keys, and lightweight directory/lookup indexes (`(org, name) -> ws-*`, `(org, name) -> prj-*`, tag lookup index, trigger adjacency graph for global DAG cycle validation).
+   - D1 stores **only** bounded organizational catalog & security metadata: organization config, users (`sub`), teams, IdP group mappings, 3-tier RBAC grants, SHA-256 API token hashes (including short-lived 15-min `tfc_ci_` tokens), `github_oidc_trust_rules`, OAuth client records, outbound OIDC provider configs (mapping workspaces/projects to `terroir-oidc-gateway` bindings — zero self-hosted OIDC RSA signing keys), and lightweight directory/lookup indexes (`(org, name) -> ws-*`, `(org, name) -> prj-*`, tag lookup index, trigger adjacency graph for global DAG cycle validation).
    - Every Worker request opens a **D1 Session** via `env.DB.withSession(bookmark)` rather than calling `env.DB.prepare()` directly:
-     - **Mutating endpoints & read-after-write flows** pass `"first-primary"` (or the client's supplied `X-D1-Bookmark` / `tfclone_d1_bm` cookie) so writes hit the primary and subsequent reads in the same session see them sequentially.
+     - **Mutating endpoints & read-after-write flows** pass `"first-primary"` (or the client's supplied `X-D1-Bookmark` / `terroir_d1_bm` cookie) so writes hit the primary and subsequent reads in the same session see them sequentially.
      - **Read-only directory lookups** without a bookmark pass `"first-unconstrained"` to serve from the nearest global D1 read replica at sub-5ms latency.
      - Every API response emits `X-D1-Bookmark: <session.getBookmark()>` (and sets a `SameSite=Lax` cookie for Web UI calls) so multi-request Terraform CLI & `hashicorp/tfe` workflows (`POST /workspaces` -> immediate `GET /workspaces/:name`) achieve strict sequential read-your-writes consistency.
 3. **Zero Unbounded Data in D1 (R2-Only Append-Only Rule):**
-   - Audit logs, completed run logs + line indexes, raw GitHub webhook deliveries, state files, plan binaries, redacted JSON plan diffs, workdir archives, and configuration tarballs are written **exclusively to R2** — never D1.
+   - Audit logs, completed run logs + line indexes, state files, plan binaries, redacted JSON plan diffs, workdir archives, and configuration tarballs are written **exclusively to R2** — never D1.
 
 ---
 
@@ -80,17 +77,16 @@ flowchart TB
 
 ### 2.1 Edge Path & Cloudflare Access Topology
 
-All endpoints share one single-org hostname (`https://tf.<org>.internal`), with `cloudflare.config.ts` configuring `assets.runWorkerFirst` for `["/.well-known/*", "/api/*", "/oauth/*", "/signed/*", "/webhooks/*", "/ws/*"]`:
+All endpoints share one single-org hostname (`https://tf.<org>.internal`), with `cloudflare.config.ts` configuring `assets.runWorkerFirst` for `["/.well-known/*", "/api/*", "/oauth/*", "/signed/*", "/ws/*", "/internal/*"]` (note: `/api/v1/ci/token-exchange` is already covered by `/api/*`; `/webhooks/*` is removed in v1.0):
 
 | Route Prefix | Cloudflare Access Policy | Worker Authentication |
 | :--- | :--- | :--- |
-| `/.well-known/terraform.json` | **Bypass** (Public) | None (static discovery JSON) |
-| `/.well-known/openid-configuration`, `/.well-known/jwks.json` | **Bypass** (Public) | None (public OIDC JWKS) |
+| `/.well-known/terraform.json` | **Bypass** (Public) | None (static Terraform CLI discovery JSON; note: `/.well-known/openid-configuration` and `/.well-known/jwks.json` are **not hosted** because outbound OIDC uses Cloudflare's Managed OIDC Issuer `https://oidc.cloudflare.com/accounts/<ACCOUNT_ID>` via `terroir-oidc-gateway`) |
 | `/oauth/authorize` | **Allow** (Org IdP + MFA) | Verify `Cf-Access-Jwt-Assertion` against `cdn-cgi/access/certs` JWKS |
 | `/oauth/token` | **Bypass** | Single-use PKCE `code` + S256 `code_verifier` (no Bearer required) |
-| `/api/v2/*` | **Bypass** | `Authorization: Bearer <token>` (User / Team / Org / `EXECUTOR_SERVICE`) **or** valid `Cf-Access-Jwt-Assertion` for SPA |
+| `/api/v1/ci/token-exchange` | **Bypass** *(covered by `/api/*`; optional Access Service Token outer layer)* | Worker verifies GitHub Actions RS256 OIDC JWT against `https://token.actions.githubusercontent.com/.well-known/jwks` + D1 `github_oidc_trust_rules` -> mints 15-min `tfc_ci_` Bearer token *(Cloudflare Access does not natively verify GitHub Actions OIDC JWTs)* |
+| `/api/v2/*` | **Bypass** *(covered by `/api/*`)* | `Authorization: Bearer <token>` (User / Team / Org / `tfc_ci_` / `EXECUTOR_SERVICE`) **or** valid `Cf-Access-Jwt-Assertion` for SPA |
 | `/signed/{sig}.{exp}/*` | **Bypass** | Stateless path-embedded HMAC-SHA256 signature + expiry verification |
-| `/webhooks/github` | **Bypass** | Constant-time `X-Hub-Signature-256` HMAC-SHA256 verification |
 
 *(Reminder: Because Static Assets are enabled on the Worker, `ctx.access` is `undefined`; authentication middleware ALWAYS validates `Cf-Access-Jwt-Assertion` directly against cached Access JWKS.)*
 
@@ -228,11 +224,11 @@ Every endpoint enforces centralized RBAC via `Authorizer.authorize(ctx, action, 
 | Method & Path | Owning Actor / Store | D1 Session Mode | RBAC Action | Implementation Notes |
 | :--- | :--- | :--- | :--- | :--- |
 | `GET /api/v2/organizations/:org/workspaces` | D1 Session | `first-unconstrained` | Filtered by Workspace Read | Supports `search[name]`, `search[wildcard-name]`, `search[tags]`, `search[exclude-tags]`, `filter[project][id]`, `include=organization,project,current_run,current_state_version`. Preserves uppercase key/value tag matching (Terraform `>=1.16`). |
-| `POST /api/v2/organizations/:org/workspaces` | **`WorkspaceDO`** + **`ProjectDO`** + D1 | `first-primary` | Project `create_workspaces` | Allocates `ws-<ulid>`, enforces unique `(org, name)` in D1, initializes `WorkspaceDO`, registers with `ProjectDO` and (if `vcs-repo` set) `RepoDO`. |
+| `POST /api/v2/organizations/:org/workspaces` | **`WorkspaceDO`** + **`ProjectDO`** + D1 | `first-primary` | Project `create_workspaces` | Allocates `ws-<ulid>`, enforces unique `(org, name)` in D1, initializes `WorkspaceDO`, and registers with `ProjectDO`. **Non-VCS v1.0 Contract:** Workspaces in v1.0 are API/CLI-driven (`tfe_workspace` created without `vcs_repo {}`); passing a non-null `vcs-repo` returns a clean JSON:API `422 Unprocessable Entity` explaining that VCS-driven webhooks are not enabled in v1.0 and to configure GitHub Actions Inbound OIDC trust rules instead. |
 | `GET /api/v2/organizations/:org/workspaces/:name` | D1 lookup -> **`WorkspaceDO`** | Bookmark | Workspace Read | Resolves `(org, name) -> ws-*` in D1, then reads authoritative state (lock, current run, drift, settings) from `WorkspaceDO`. |
-| `GET /api/v2/workspaces/:id` | **`WorkspaceDO`** | Bookmark (RBAC) | Workspace Read | Full workspace resource including `locked`, `permissions`, `actions`, `terraform-version`, `execution-mode`, `auto-apply`, `speculative-enabled`, `working-directory`, `trigger-prefixes`, `trigger-patterns`, `vcs-repo`, `global-remote-state`, `assessments-enabled`. |
-| `PATCH /api/v2/workspaces/:id` & `PATCH /api/v2/organizations/:org/workspaces/:name` | **`WorkspaceDO`** + D1 + **`RepoDO`** | `first-primary` | Workspace Write/Admin | Strict `omitempty` PATCH. Supports `tfe_workspace_settings` fields (`execution-mode`, `global-remote-state`). Syncs VCS binding changes to `RepoDO` and catalog fields to D1. |
-| `DELETE /api/v2/workspaces/:id` & `POST /api/v2/workspaces/:id/actions/safe-delete` | **`WorkspaceDO`** + **`ProjectDO`** + **`RepoDO`** + D1 | `first-primary` | Workspace Admin | `safe-delete` refuses (`409`) if workspace has non-empty resources in current state or active runs. Deregisters from `RepoDO`/`ProjectDO`/D1. |
+| `GET /api/v2/workspaces/:id` | **`WorkspaceDO`** | Bookmark (RBAC) | Workspace Read | Full workspace resource including `locked`, `permissions`, `actions`, `terraform-version`, `execution-mode`, `auto-apply`, `speculative-enabled`, `working-directory`, `global-remote-state`, `assessments-enabled` (`vcs-repo` is always `null` in v1.0). |
+| `PATCH /api/v2/workspaces/:id` & `PATCH /api/v2/organizations/:org/workspaces/:name` | **`WorkspaceDO`** + D1 | `first-primary` | Workspace Write/Admin | Strict `omitempty` PATCH. Supports `tfe_workspace_settings` fields (`execution-mode`, `global-remote-state`) and syncs catalog fields to D1. Passing a non-null `vcs-repo` returns `422 Unprocessable Entity` directing callers to GitHub Actions Inbound OIDC trust rules. |
+| `DELETE /api/v2/workspaces/:id` & `POST /api/v2/workspaces/:id/actions/safe-delete` | **`WorkspaceDO`** + **`ProjectDO`** + D1 | `first-primary` | Workspace Admin | `safe-delete` refuses (`409`) if workspace has non-empty resources in current state or active runs. Deregisters from `ProjectDO`/D1. |
 | `GET /api/v2/workspaces/:id/relationships/tags` & `POST`/`DELETE` | **`WorkspaceDO`** + D1 tag index | `first-primary` | Workspace Read / Write | Legacy flat tag relationships. |
 | `GET` / `PATCH /api/v2/workspaces/:id/tag-bindings` | **`WorkspaceDO`** + D1 tag index | `first-primary` | Workspace Read / Write | Key/value tag bindings (`key`, `value`), preserving uppercase characters required by Terraform `1.16+`. |
 | `GET` / `POST` / `DELETE /api/v2/workspaces/:id/relationships/remote-state-consumers` | **`WorkspaceDO`** | `first-primary` | Workspace Read / Admin | Explicit consumer workspace allowlist for `data.tfe_outputs` / `ephemeral.tfe_outputs` when `global-remote-state = false`. |
@@ -281,7 +277,7 @@ Every endpoint enforces centralized RBAC via `Authorizer.authorize(ctx, action, 
 
 #### Internal Runner `backend "http"` State Endpoints (Option 2 Execution Path)
 
-During remote runs, stock `terraform` inside the ephemeral `RunnerDO` container uses its built-in **`backend "http"`** (injected via `_tfclone_backend_override.tf.json`, see [Doc 04 §3.3](./04-workflows-runners-and-streaming.md#33-native-backend-http-execution--zero-ambient-credentials)) authenticated strictly by the scoped per-phase `EXECUTOR_SERVICE` token (`Authorization: Bearer <tfc_exec_token>`). Zero R2 credentials or SSE-C keys ever enter the container:
+During remote runs, stock `terraform` inside the ephemeral `RunnerDO` container uses its built-in **`backend "http"`** (injected via `_terroir_backend_override.tf.json`, see [Doc 04 §3.3](./04-workflows-runners-and-streaming.md#33-native-backend-http-execution--zero-ambient-credentials)) authenticated strictly by the scoped per-phase `EXECUTOR_SERVICE` token (`Authorization: Bearer <tfc_exec_token>`). Zero R2 credentials or SSE-C keys ever enter the container:
 
 | Method & Path | Owning Actor / Store | Auth Scope | Behavior |
 | :--- | :--- | :--- | :--- |
@@ -289,6 +285,7 @@ During remote runs, stock `terraform` inside the ephemeral `RunnerDO` container 
 | `POST /internal/tf-http-backend/v1/workspaces/:wsId/state?ID=<lockId>` | **`WorkspaceDO`** -> **R2 (`ssecKey`)** + **`OrgHubDO`** + **`AuditSinkDO`** | `EXECUTOR_SERVICE` (**`apply` phase ONLY**; `403` for `plan`/`drift`) | Handles stock Terraform's **mid-apply incremental state checkpoints** and final state writes natively. Verifies lock ownership & monotonic `serial`/`lineage`, writes immutable raw `.tfstate` JSON to R2 with native SSE-C (`env.STATE_BUCKET.put(key, stream, { ssecKey, onlyIf: { etagDoesNotMatch: "*" } })`), commits `serial` atomically in `WorkspaceDO.transactionSync()`, broadcasts real-time serial/lock progress to `OrgHubDO` -> TanStack DB, and emits an audit event to `AuditSinkDO` -> R2. |
 | `POST /internal/tf-http-backend/v1/workspaces/:wsId/lock` | **`WorkspaceDO`** | `EXECUTOR_SERVICE` (`apply` or locking `plan`) | Integrates stock Terraform's `lock_method = "POST"` with `WorkspaceDO`'s authoritative lock state machine (`transactionSync()`), validating run ownership (returning `423 Locked` with Terraform lock JSON on conflict). |
 | `DELETE /internal/tf-http-backend/v1/workspaces/:wsId/unlock` | **`WorkspaceDO`** | `EXECUTOR_SERVICE` | Releases the runner's HTTP backend sub-lock cleanly (`unlock_method = "DELETE"`) while preserving the outer run queue lease until `RunWorkflow` finalizes. |
+| `GET /internal/tf-credentials/v1/workspaces/:wsId/runs/:runId/:provider` | Worker -> **`env.OIDC_GATEWAY`** (private RPC) | `EXECUTOR_SERVICE` (`plan \| apply \| drift`) | Run-scoped loopback credential refresh endpoint (`AWS_CONTAINER_CREDENTIALS_FULL_URI` / GCP executable credential source). Calls `env.OIDC_GATEWAY.mintRunCredentials(...)` on the isolated `terroir-oidc-gateway` Worker, which exchanges a fresh 5-min Cloudflare Managed OIDC JWT at AWS/GCP STS or RFC 8693 and returns **only** short-lived cloud session credentials so arbitrarily long applies auto-refresh without raw OIDC JWTs ever entering the container. |
 
 ### 3.6 Variables & Variable Sets
 
@@ -327,7 +324,7 @@ During remote runs, stock `terraform` inside the ephemeral `RunnerDO` container 
 | `GET` / `POST /api/v2/team-workspaces`, `GET` / `PATCH` / `DELETE /api/v2/team-workspaces/:id` | D1 Session -> **`WorkspaceDO`** + **`OrgHubDO`** | `first-primary` | Workspace Admin | Supports `filter[workspace][id]`, presets (`read`, `plan`, `write`, `admin`) and `custom` flags (`tfe_team_access`). |
 | `GET /api/v2/account/details` | D1 Session | `first-unconstrained` | Authenticated | Returns current user identity (`id`, `username`, `email`, `is-service-account`). |
 | `GET` / `POST /api/v2/users/:id/authentication-tokens`, `GET` / `POST /api/v2/teams/:id/authentication-tokens` (+ legacy `/teams/:id/authentication-token`), `GET` / `POST` / `DELETE /api/v2/organizations/:org/authentication-token`, `DELETE /api/v2/authentication-tokens/:id` | D1 Session + **`AuditSinkDO`** | `first-primary` | Self / Team Admin / Org Owner | Stores only SHA-256 hash; plaintext returned once on creation. API tokens cannot mint new API tokens (`403`). Supports `expired-at` & `description`. |
-| `GET` / `POST /api/v2/organizations/:org/oauth-clients`, `GET` / `DELETE /api/v2/oauth-clients/:id`, `GET /api/v2/oauth-clients/:id/oauth-tokens`, `GET` / `PATCH /api/v2/oauth-tokens/:id` | D1 Session + **`RepoDO`** | `first-primary` | Org Admin | Envelope-encrypts GitHub OAuth / App installation tokens in D1 (`service-provider: "github"`). Supports `tfe_oauth_client`. |
+| `GET` / `POST` / `DELETE` `/api/v2/organizations/:org/oauth-clients` & `/api/v2/oauth-tokens/*` | **Deferred (Post-1.0)** | N/A | N/A | Deferred alongside `tfe_oauth_client` and GitHub App webhooks (`RepoDO`). v1.0 workspaces are API/CLI-driven and GitHub CI uses Inbound OIDC Token Exchange (`POST /api/v1/ci/token-exchange`; see [Doc 08](./08-github-actions-and-inbound-oidc.md)). |
 | `GET /api/v2/workspaces/:id/current-assessment-result`, `GET /api/v2/assessment-results/:id`, `GET /api/v2/assessment-results/:id/{json-output,json-schema,log-output}` | **`WorkspaceDO`** + **`RunDO`** + **R2** | Bookmark (RBAC) | Workspace Read | Exposes latest drift assessment (`drifted`, `succeeded`, `error-msg`, `created-at`, redacted JSON plan & logs from R2) matching `go-tfe` `AssessmentResults`. |
 
 ---
@@ -550,7 +547,7 @@ All non-2xx `/api/v2/*` responses return `Content-Type: application/vnd.api+json
 }
 ```
 
-| HTTP Status | `go-tfe` Mapping | Standard `tfclone` Usage |
+| HTTP Status | `go-tfe` Mapping | Standard `terroir` Usage |
 | :--- | :--- | :--- |
 | `400 Bad Request` | Generic error | Malformed JSON:API envelope or missing `data.type` |
 | `401 Unauthorized` | `ErrUnauthorized` | Missing, malformed, expired, or revoked Bearer token / Access JWT |
@@ -577,7 +574,7 @@ Signed capability:    /signed/{sig}.{exp}/plans/:plan_id/logs?offset=0&limit=655
 ```
 
 **Signing & Verification Contract (`packages/tfe-protocol/src/signed-url.ts`):**
-- **Signing Key:** Derived via `HKDF-SHA256(activeSecretsStoreKEK, salt="tfclone-signed-url", info="v1")` (supports verifying against both active and retiring KEKs during rotation).
+- **Signing Key:** Derived via `HKDF-SHA256(activeSecretsStoreKEK, salt="terroir-signed-url", info="v1")` (supports verifying against both active and retiring KEKs during rotation).
 - **Canonical Input:** `${method.toUpperCase()}\n${canonicalPathname}\n${expUnixSec}\n${resourceScope}` — **explicitly excluding `url.search` (query string)** so `?offset=&limit=` mutations never invalidate the signature!
 - **Token Format:** `{base64url(HMAC-SHA256(key, canonicalInput))}.{expUnixSec}` embedded directly in the path segment `/signed/{sig}.{exp}/...`.
 - **Verification:** Constant-time check via `crypto.subtle.verify("HMAC", ...)`, reject `401` on invalid signature, reject `410 Gone` on `now > exp`.
@@ -587,7 +584,7 @@ Signed capability:    /signed/{sig}.{exp}/plans/:plan_id/logs?offset=0&limit=655
 
 Every quirk below was identified directly from `hashicorp/terraform` (`internal/cloud`), `hashicorp/go-tfe`, and empirical compatibility testing:
 
-| # | Wire Quirk | Exact Server Behavior Required in `tfclone` |
+| # | Wire Quirk | Exact Server Behavior Required in `terroir` |
 | :--- | :--- | :--- |
 | **1** | **`STX` (`0x02`) & `ETX` (`0x03`) Log Framing** | `GET /signed/{sig}.{exp}/(plans\|applies)/:id/logs?offset=&limit=` MUST synthesize ASCII `STX` (`0x02`) at absolute byte offset `0`, serve raw UTF-8/ANSI bytes contiguously across the live `RunDO` -> cold R2 handoff, and append ASCII `ETX` (`0x03`) as the final byte **ONLY** when the phase has reached a terminal state (`phase_done === true`). Never emit `ETX` prematurely or `go-tfe` truncates logs. |
 | **2** | **3 Apply Log Preamble Lines** | Terraform's `internal/cloud` apply log reader unconditionally discards the first **3 lines** of every apply log (expecting HCP Terraform's 3-line version/runner banner). `RunDO` MUST prepend an exact 3-line `APPLY_LOG_PREAMBLE` immediately after `STX` (`0x02`) on apply streams (e.g., `Terraform v1.17.x\nInitializing remote apply...\n\n`) so the first real apply output line is never eaten! |
@@ -595,161 +592,30 @@ Every quirk below was identified directly from `hashicorp/terraform` (`internal/
 | **4** | **`307 Temporary Redirect` on State Download (Bearer Stripping + R2 Native SSE-C)** | Because R2 state objects are encrypted at rest with **R2 native SSE-C (`ssecKey` from Secrets Store)** (keeping raw `.tfstate` JSON in R2 with zero custom `TFC1` chunked AEAD binary framing), `GET /api/v2/state-versions/:id/download` audits the read to `AuditSinkDO` and returns **`307 Temporary Redirect`** (`Cache-Control: no-store`) to `https://downloads.<host>/signed/{sig}.{exp}/state-versions/:sv_id/raw` (60s TTL). Because `downloads.<host>` is a distinct host, Go's `net/http` client **automatically strips the `Authorization: Bearer` header** on redirect, while the Worker calls `env.STATE_BUCKET.get(key, { ssecKey })` and returns `new Response(obj.body)` **zero-copy** with zero JS decryption or buffering. |
 | **5** | **All Outputs on Page 1** | `GET /api/v2/workspaces/:id/current-state-version-outputs` ignores small default pagination and returns **all** outputs on page 1 (`page[size] = max(requested, totalCount)`), because Terraform CLI `terraform output` and `data.tfe_outputs` only inspect page 1. |
 | **6** | **Bare Config Upload PUTs** | `go-tfe` uploads `.tar.gz` config tarballs via `PUT <upload-url>` with bare `Content-Type: application/octet-stream` and no `Authorization` header. Our `/signed/{sig}.{exp}/configuration-versions/:id/upload` route does NOT sign `Content-Type` or `Content-Length`, streams zero-copy directly into R2 with native SSE-C (`ssecKey`), and enforces a streaming `250 MiB` cap (`413`). |
-| **7** | **Two-Step State Upload + Verbatim JSON** | Modern Terraform (`>1.17`) defaults to two-step upload (`POST /state-versions` omitting `state`, followed by `PUT hosted-state-upload-url` and optional `PUT hosted-json-state-upload-url`). `tfclone` supports BOTH two-step and inline base64 modes, and stores state bytes **verbatim** without JSON re-serialization so Terraform `1.12+` managed resource identity metadata is never stripped. |
+| **7** | **Two-Step State Upload + Verbatim JSON** | Modern Terraform (`>1.17`) defaults to two-step upload (`POST /state-versions` omitting `state`, followed by `PUT hosted-state-upload-url` and optional `PUT hosted-json-state-upload-url`). `terroir` supports BOTH two-step and inline base64 modes, and stores state bytes **verbatim** without JSON re-serialization so Terraform `1.12+` managed resource identity metadata is never stripped. |
 | **8** | **Terraform 1.16+ Uppercase Key/Value Tag Matching** | `GET /api/v2/organizations/:org/workspaces?search[tags]=...` and `tag-bindings` preserve exact case for key/value tags (e.g., `Env:Prod`, `Team:CoreInfra`) rather than lowercasing all tag queries. |
 | **9** | **Terraform 1.17+ `-minimal-refresh` & Modern CLI Flags** | `POST /api/v2/runs` accepts and persists `minimal-refresh`, `refresh`, `refresh-only`, `target-addrs`, `replace-addrs`, `allow-empty-apply`, `save-plan`, and `variables` (`CliRunVariables`), forwarding them verbatim to `RunnerProvider` (§2 of [Doc 04](./04-workflows-runners-and-streaming.md)). |
 | **10** | **Saved Plan & Stale Plan Rejection (`plan -out`)** | Runs created with `save-plan: true` record `(base_lineage, base_serial)` in `WorkspaceDO` and release the FIFO queue while parked. If another run applies and increments `serial` before the saved plan is applied, `POST /runs/:id/actions/apply` rejects with `409 Conflict` (`SAVED_PLAN_STALE`) and marks the parked run `discarded`. |
 
 ---
 
-## 6. GitHub Inbound Webhook Engine (`/webhooks/github` -> `RepoDO`)
+## 6. GitHub Actions CI Integration & Inbound OIDC Token Exchange
 
-GitHub webhooks drive speculative PR plans, Commit Status Checks, PR summary comments, and default-branch mutating runs. Routing every verified delivery directly to the repository's **`RepoDO`** isolates idempotency, rate-limit deduplication, and PR comment updates per repository with zero D1 write amplification.
+> **Full Specification:** See **[08-github-actions-and-inbound-oidc.md](./08-github-actions-and-inbound-oidc.md)** for the complete protocol, D1 `github_oidc_trust_rules` schema, claim-matching grammar, and first-party Action implementations.
 
-### 6.1 End-to-End Webhook Flow
+In v1.0, `terroir` pivots away from inbound GitHub App webhooks (`/webhooks/github` + `GITHUB_WEBHOOK_SECRET` + `RepoDO`) to **GitHub Actions + Inbound OIDC Token Exchange**:
 
-```mermaid
-sequenceDiagram
-    participant GH as GitHub
-    participant Edge as Worker (/webhooks/github)
-    participant RDO as RepoDO (owner/repo)
-    participant R2 as Cloudflare R2
-    participant WSDO as WorkspaceDO(s)
-    participant WF as RunWorkflow
-    participant AUD as AuditSinkDO
-
-    GH->>Edge: POST /webhooks/github (X-Hub-Signature-256, X-GitHub-Delivery)
-    Edge->>Edge: Cap body <= 5 MiB + Verify HMAC-SHA256 (constant-time)
-    Edge->>Edge: Reject deliveries older than 3 days (if timestamp present)
-    Edge->>RDO: RPC handleDelivery(deliveryId, event, payloadBytes, headers)
-    RDO->>RDO: SQLite INSERT OR IGNORE deliveries(delivery_id)
-    alt Duplicate Delivery
-        RDO-->>Edge: 200 OK { deduplicated: true }
-    else New Delivery
-        RDO->>R2: PUT webhooks/<owner>/<repo>/<yyyy>/<mm>/<dd>/<deliveryId>.json.gz
-        RDO->>RDO: Match bound_workspaces by branch + working_directory / trigger_prefixes / trigger_patterns
-        par Fan-out per matching Workspace
-            RDO->>WSDO: enqueueVcsRun({ event, sha, prNumber, speculative, autoApply })
-            WSDO->>WF: create RunWorkflow
-        end
-        RDO->>GH: POST /statuses/{sha} (state: pending, deduplicated in RepoDO SQLite)
-        RDO->>AUD: appendAudit({ type: "webhook.received", deliveryId, matchedWorkspaces })
-        RDO-->>Edge: 202 Accepted { deliveryId, triggeredRuns }
-    end
-```
-
-### 6.2 Ingress Security & Verification (`/webhooks/github`)
-
-1. **Bounded Raw Body Read:** Stream request body into memory with a strict `5 MiB` cap (`413 Payload Too Large` if exceeded) before parsing JSON.
-2. **Constant-Time HMAC-SHA256 Verification:**
-   - Read `X-Hub-Signature-256` (`sha256=<hex>`).
-   - Verify via `crypto.subtle.verify("HMAC", key, sigBytes, rawBodyBytes)` against `GITHUB_WEBHOOK_SECRET` (and optional `GITHUB_WEBHOOK_SECRET_PREVIOUS` for zero-downtime secret rotation). Never use string `===`!
-   - Missing or invalid signature returns `401 Unauthorized` immediately without invoking any DO.
-3. **Required Headers & Stale Guard:** Require `X-GitHub-Delivery` (UUID) and `X-GitHub-Event`. Reject payloads whose commit/event timestamp is older than `MAX_DELIVERY_AGE = 3 days` to prevent replay floods.
-4. **Direct `RepoDO` Routing:** Extract `payload.repository.full_name` (lowercased canonical `owner/repo`) and dispatch directly via `ctx.exports.RepoDO.getByName(repoFullName)`.
-
-### 6.3 `RepoDO` SQLite Schema & Responsibilities
-
-`RepoDO` maintains strictly bounded operational tables (never storing raw webhook bodies in SQLite or D1), cleanly separating internal ingress deduplication from the simplified Web UI / API delivery log:
-
-```sql
--- RepoDO SQLite schema (one DO instance per "owner/repo")
-
--- Internal ingress idempotency table ONLY (delivery_id is NEVER exposed in Web UI delivery logs)
-CREATE TABLE IF NOT EXISTS webhook_dedup (
-  delivery_id TEXT PRIMARY KEY,          -- Internal X-GitHub-Delivery UUID deduplication
-  received_at INTEGER NOT NULL
-) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS idx_webhook_dedup_received ON webhook_dedup(received_at);
-
--- Simplified Webhook Delivery Log exposed to Web UI / API:
--- Strictly lean fields: timestamp, repo/event, matched workspace, triggered run, status, latency.
--- Signature digests, delivery IDs, and changed-file lists are intentionally NOT stored or exposed here.
-CREATE TABLE IF NOT EXISTS webhook_delivery_log (
-  log_id TEXT PRIMARY KEY,               -- ULID
-  received_at INTEGER NOT NULL,          -- Timestamp (epoch ms)
-  repo_full_name TEXT NOT NULL,          -- e.g. "acme/infra-network"
-  event_type TEXT NOT NULL,              -- e.g. "pull_request.opened", "push"
-  matched_workspace_id TEXT,             -- Matched workspace ID (NULL if none)
-  matched_workspace_name TEXT,           -- Matched workspace display name
-  triggered_run_id TEXT,                 -- Triggered run ID (NULL if ignored/rejected)
-  status TEXT NOT NULL,                  -- queued | ignored | rejected | error
-  latency_ms INTEGER NOT NULL            -- End-to-end ingress processing latency
-);
-CREATE INDEX IF NOT EXISTS idx_webhook_log_received ON webhook_delivery_log(received_at DESC);
-
-CREATE TABLE IF NOT EXISTS bound_workspaces (
-  workspace_id TEXT PRIMARY KEY,
-  workspace_name TEXT NOT NULL,
-  project_name TEXT NOT NULL,
-  branch TEXT NOT NULL,                  -- empty string = repo default branch
-  working_directory TEXT NOT NULL DEFAULT '',
-  trigger_prefixes_json TEXT NOT NULL DEFAULT '[]',
-  trigger_patterns_json TEXT NOT NULL DEFAULT '[]',
-  file_triggers_enabled INTEGER NOT NULL DEFAULT 1,
-  speculative_enabled INTEGER NOT NULL DEFAULT 1,
-  auto_apply INTEGER NOT NULL DEFAULT 0,
-  queue_all_runs INTEGER NOT NULL DEFAULT 1,
-  oauth_token_id TEXT NOT NULL,
-  updated_at INTEGER NOT NULL
-);
-
--- Deduplicates GitHub Commit Status posts (avoids GitHub's 1,000 statuses/commit limit)
-CREATE TABLE IF NOT EXISTS commit_statuses (
-  commit_sha TEXT NOT NULL,
-  context TEXT NOT NULL,                 -- e.g. "tfclone / prod-network"
-  last_state TEXT NOT NULL,              -- pending | success | failure | error
-  last_description TEXT NOT NULL,
-  last_target_url TEXT NOT NULL,
-  updated_at INTEGER NOT NULL,
-  PRIMARY KEY (commit_sha, context)
-);
-
--- Tracks one consolidated upsertable PR summary comment per PR
-CREATE TABLE IF NOT EXISTS pr_comments (
-  pr_number INTEGER PRIMARY KEY,
-  github_comment_id INTEGER,
-  head_sha TEXT NOT NULL,
-  workspace_summaries_json TEXT NOT NULL DEFAULT '{}', -- wsId -> { name, runId, status, add, change, destroy }
-  updated_at INTEGER NOT NULL
-);
-```
-
-- **Rolling Retention & Simplified UI Contract:** A periodic `RepoDO` alarm (daily) prunes `webhook_dedup` and `webhook_delivery_log` rows older than 30 days and `commit_statuses`/`pr_comments` older than 90 days; optional permanent webhook archives remain in R2 under `webhooks/<owner>/<repo>/<yyyy>/<mm>/<dd>/<deliveryId>.json.gz` (subject to R2 bucket lifecycle policy). The Web UI `GitHub` delivery log API returns **only** `{ timestamp, repo, event, matchedWorkspace, triggeredRun, status, latencyMs }` — never exposing signature digests, delivery IDs, or changed-file lists.
-
-### 6.4 Branch & Path Filtering Rules
-
-For every `bound_workspaces` entry in `RepoDO`:
-
-1. **Branch Match:**
-   - For `push`: `ref === "refs/heads/" + (ws.branch || payload.repository.default_branch)`.
-   - For `pull_request`: `payload.pull_request.base.ref === (ws.branch || payload.repository.default_branch)` AND `ws.speculative_enabled === 1`.
-2. **Changed Files Resolution:**
-   - For `pull_request`: fetch paginated file list via GitHub API `GET /repos/{owner}/{repo}/pulls/{pr}/files` (cached per `(prNumber, headSha)` inside `RepoDO`).
-   - For `push`: union `added`, `modified`, `removed` across `payload.commits` (falling back to GitHub Compare API if `commits` is truncated by GitHub).
-3. **Path Trigger Evaluation (when `file_triggers_enabled === 1`):**
-   - Normalize all paths (strip leading `./` and `/`).
-   - If `trigger_patterns` is non-empty: match using gitignore/glob semantics (`picomatch`, supporting `!` negation patterns).
-   - Else: match if any changed file starts with `working_directory` (normalized with trailing `/`, or any file if `working_directory === ""`) OR any prefix in `trigger_prefixes`.
-   - If `file_triggers_enabled === 0`: trigger unconditionally on branch match.
-
-### 6.5 Event-Specific Execution, Status Dedup & Idempotent PR Comment Upsert
-
-| GitHub Event & Action | Behavior in `RepoDO` |
-| :--- | :--- |
-| **`ping`** | Archive to R2, record healthy webhook ping timestamp, return `200 OK`. |
-| **`pull_request` (`opened`, `synchronize`, `reopened`)** | 1. Cancel any superseded in-flight speculative runs from an older SHA on the same `pr_number` (if `synchronize`).<br>2. For each matching workspace, download/pin repo tarball at `pull_request.head.sha` into encrypted R2 config version (`cv-*`, `speculative: true`), enqueue a **speculative run** in `WorkspaceDO` (bypasses write lock; runs concurrently).<br>3. Post GitHub Commit Status `pending` (`context: "tfclone / <workspaceName>"`, `target_url: "https://<host>/runs/<runId>"`) — skipped if `(headSha, context)` already has identical `(state, description, target_url)` in `commit_statuses`. |
-| **`pull_request` (`closed` without merge)** | Cancel any still-running speculative PR plans for `pr_number` across affected `WorkspaceDO`s. |
-| **`push` (to workspace tracked branch)** | 1. Ignore branch deletions (`payload.deleted === true`).<br>2. For each matching workspace (where `queue_all_runs === 1`), pin commit tarball at `payload.after` (`cv-*`, `speculative: false`) and enqueue a **mutating run** in `WorkspaceDO`'s FIFO queue.<br>3. `RunWorkflow` honors `workspace.auto_apply`: clean non-empty plans auto-advance to Apply when `auto_apply === true`, or pause at `step.waitForEvent("run_decision")` when `false`.<br>4. Report Commit Status (`pending` -> `success` / `failure` / `error`) on `payload.after` via `RepoDO`. |
-
-**Callback RPC from `RunWorkflow` (`RepoDO.reportRunStatus`):**
-Whenever a VCS-triggered run transitions (`planning`, `planned`, `planned_and_finished`, `applying`, `applied`, `errored`, `discarded`, `canceled`, `force_canceled`), `RunWorkflow` calls `RepoDO.reportRunStatus(...)`:
-1. **Commit Status Check Dedup:** Checks `commit_statuses` in `RepoDO` SQLite. Only calls `POST /repos/{owner}/{repo}/statuses/{sha}` if `(state, description, targetUrl)` actually changed, preventing GitHub's 1,000-statuses-per-commit cap from ever being breached.
-2. **Idempotent PR Summary Comment Upsert (for PR Speculative Plans):**
-   - Updates `pr_comments.workspace_summaries_json[workspaceId]` inside `RepoDO` SQLite (serialized per repo, eliminating concurrent PR comment races when a monorepo PR triggers 10 workspaces simultaneously!).
-   - Renders a single compact Markdown table containing a hidden anchor `<!-- tfclone-pr-summary:pr-<N> -->` with columns `Workspace | Status | Plan Diff (+add / ~chg / -del) | Run Link`.
-   - If `github_comment_id` is stored, sends `PATCH /repos/{owner}/{repo}/issues/comments/{comment_id}`.
-   - If absent (e.g., first run on PR or DO state reset), searches existing comments for the hidden marker before creating via `POST /repos/{owner}/{repo}/issues/{pr}/comments` and persisting `github_comment_id` — guaranteeing **exactly one** cleanly updated summary comment per PR.
+1. **Zero-Secret OIDC Token Exchange (`POST /api/v1/ci/token-exchange`):**
+   - Because Cloudflare Access does not natively verify GitHub Actions OIDC JWTs, `POST /api/v1/ci/token-exchange` sits behind the `/api/*` Cloudflare Access Bypass path (with an optional Cloudflare Access Service Token `CF-Access-Client-Id` / `CF-Access-Client-Secret` outer layer for defense-in-depth).
+   - The Control-Plane Worker cryptographically verifies GitHub's RS256 OIDC JWT against `https://token.actions.githubusercontent.com/.well-known/jwks` (cached in-isolate + `caches.default`), evaluates declarative D1 `github_oidc_trust_rules` (matching repository, ref/branch, environment, workflow ref, and target workspace/project scope), and mints a short-lived **15-minute `tfc_ci_` Bearer token** (SHA-256 hashed in D1 `api_tokens`, audited to `AuditSinkDO`).
+2. **Standard `/api/v2/*` Execution via First-Party Actions (`actions/terroir-auth` & `actions/terroir-run`):**
+   - `actions/terroir-auth` performs the OIDC token exchange and exports the masked `tfc_ci_` token for stock `terraform` CLI or `hashicorp/tfe` jobs.
+   - `actions/terroir-run` drives PR speculative plans and `main` branch runs using **100% standard `/api/v2/*` TFC endpoints** — zero bespoke webhook ingestion or GitHub App credentials on the control plane:
+     1. Packages the checked-out repository (leveraging GitHub Actions' native `on.pull_request.paths` / `on.push.paths` monorepo filters) and creates a Configuration Version via `POST /api/v2/workspaces/:id/configuration-versions` + `PUT /signed/.../upload`.
+     2. Queues the speculative or mutating run via `POST /api/v2/runs` (passing commit SHA, PR number, and message metadata).
+     3. Streams/polls `GET /api/v2/runs/:id` and `GET /api/v2/plans/:id/json-output` to read the structured `+add / ~change / -destroy` plan summary.
+     4. Posts native **GitHub Check Runs** and upserts a single consolidated **PR summary comment** directly from the workflow using GitHub's built-in `GITHUB_TOKEN`.
+3. **Post-1.0 Deferral (`RepoDO`):** GitHub App inbound webhooks (`RepoDO`) are deferred post-1.0 and can be added cleanly later only if an organization requires zero-workflow-file repository triggers.
 
 ---
 
@@ -757,6 +623,6 @@ Whenever a VCS-triggered run transitions (`planning`, `planned`, `planned_and_fi
 
 All protocol contracts in this document are verified continuously by the 3-tier compatibility pyramid ([integration-test-suites.md](../other-implementations/integration-test-suites.md)):
 
-1. **Tier 1 (`@cloudflare/vitest-pool-workers`):** JSON:API schema & recursive `?include=` tests, `omitempty` PATCH regression tests, `/signed/{sig}.{exp}/` query-mutability & expiry-anchoring tests, `STX`/`ETX` + 3-line apply preamble tests, `WorkspaceDO` lock & two-step state CAS race tests, D1 session bookmark read-after-write tests, `RunTrigger` DAG cycle (incl. disabled edges) tests, and `RepoDO` webhook HMAC + idempotency + PR comment upsert tests.
-2. **Tier 2 (Stock Terraform `>1.17` E2E):** Headless `terraform login` PKCE, `init` with uppercase key/value tags (1.16+), `-minimal-refresh` (1.17+), `plan -out` + stale plan `409` rejection, `apply`, `output`, `state list/pull/push/mv/rm`, `force-unlock`, and mock-GitHub webhook PR -> merge E2E.
+1. **Tier 1 (`@cloudflare/vitest-pool-workers`):** JSON:API schema & recursive `?include=` tests, `omitempty` PATCH regression tests, `/signed/{sig}.{exp}/` query-mutability & expiry-anchoring tests, `STX`/`ETX` + 3-line apply preamble tests, `WorkspaceDO` lock & two-step state CAS race tests, D1 session bookmark read-after-write tests, `RunTrigger` DAG cycle (incl. disabled edges) tests, and Inbound GitHub OIDC JWKS verification + `github_oidc_trust_rules` matching + `tfc_ci_` 15-min scope/expiry tests.
+2. **Tier 2 (Stock Terraform `>1.17` E2E):** Headless `terraform login` PKCE, `init` with uppercase key/value tags (1.16+), `-minimal-refresh` (1.17+), `plan -out` + stale plan `409` rejection, `apply`, `output`, `state list/pull/push/mv/rm`, `force-unlock`, and simulated GitHub Actions OIDC (`POST /api/v1/ci/token-exchange` -> `tfc_ci_` -> `actions/terroir-run` config upload + PR speculative plan + merge apply) E2E.
 3. **Tier 3 (Upstream HashiCorp Conformance):** Unmodified `hashicorp/go-tfe` integration tests (~70+ tests) and `hashicorp/terraform-provider-tfe` `TestAccTFE*` acceptance tests targeting our `/api/v2/*` surface.

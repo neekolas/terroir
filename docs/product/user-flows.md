@@ -8,20 +8,20 @@ This document maps the web UI navigation architecture, URL structure, and end-to
 
 All routes run under TanStack Start with persistent left navigation, top breadcrumb + live sync indicator, and global `⌘K` Command Palette.
 
-**Organization Sidebar Navigation:** The Organization section in the left sidebar exposes six focused destinations: `General` (simple `Local Bootstrap` vs `Cutover` status), `Projects & Permissions` (labeled `Permissions` without Tier 1/2/3 jargon), `OIDC` (Issuer/JWKS URLs + provider configs only; no mint-rate, custody, or rotation metrics), `API Tokens`, `Audit Log`, and `GitHub` (repos + simplified webhook log). **CLI Login** (`/oauth/authorize`) is a standalone consent screen (never in the sidebar), and **Break-Glass R2 recovery** is strictly an operator CLI/runbook procedure (never exposed in the Web UI).
+**Organization Sidebar Navigation:** The Organization section in the left sidebar exposes six focused destinations: `General` (simple `Local Bootstrap` vs `Cutover` status), `Projects & Permissions` (labeled `Permissions` without Tier 1/2/3 jargon), `OIDC` (Managed OIDC Issuer URL + provider configs only; no self-hosted JWKS, mint-rate, custody, or rotation metrics), `API Tokens`, `Audit Log`, and `GitHub` (GitHub Actions OIDC trust rules + recent token exchange / CI run log — see [08-github-actions-and-inbound-oidc.md](../architecture/08-github-actions-and-inbound-oidc.md)). **CLI Login** (`/oauth/authorize`) is a standalone consent screen (never in the sidebar), and **Break-Glass R2 recovery** is strictly an operator CLI/runbook procedure (never exposed in the Web UI).
 
 | Section | Route | Primary Screen / Wireframe | Key Real-Time Data (TanStack DB / `RunDO`) |
 | --- | --- | --- | --- |
 | **Workspaces** | `/` & `/workspaces` | [01-overview-workspaces.html](./wireframes/01-overview-workspaces.html) | `projects`, `workspaces`, `runs` (latest), `driftStatus`, `locks` |
-| **Workspace Detail** | `/projects/:project/workspaces/:workspace` | [02-workspace-overview.html](./wireframes/02-workspace-overview.html) | Workspace metadata, lock owner, drift health, outputs, run triggers DAG |
+| **Workspace Detail** | `/projects/:project/workspaces/:workspace` | [02-workspace-overview.html](./wireframes/02-workspace-overview.html) | Workspace metadata, lock owner, drift health, outputs, run triggers DAG, Settings **GitHub Actions OIDC Callers** card (workspace + inherited project rules, `+ Allow Caller`, dry-run **Test OIDC Claims** simulator) |
 | **Run Detail & Console** | `/runs/:runId` | [03-run-detail-streaming.html](./wireframes/03-run-detail-streaming.html) | Run state machine (`OrgHubDO`) + live streaming ANSI/JSON logs (`RunDO` / R2) |
 | **State & Recovery** | `/workspaces/:workspace/state` | [04-state-versions-recovery.html](./wireframes/04-state-versions-recovery.html) | State versions (`serial`, `lineage`), server-redacted diff, non-destructive rollback, refused-state staging *(break-glass is CLI/runbook-only)* |
 | **Variables & Sets** | `/workspaces/:workspace/variables` & `/variable-sets` | [05-variables-and-sets.html](./wireframes/05-variables-and-sets.html) | Merged precedence view, write-only sensitive vars, Global/Project/Workspace sets |
 | **Drift & Schedules** | `/drift` | [06-drift-and-schedules.html](./wireframes/06-drift-and-schedules.html) | Org-wide drift health, drifted resource list, Workflow cron schedules, auto-pause alerts |
 | **Org -> General** | `/settings/general` | [09-github-vcs-and-bootstrap.html](./wireframes/09-github-vcs-and-bootstrap.html) | Organization metadata & simple `Local Bootstrap` vs `Cutover` status *(no Break-Glass UI)* |
 | **Org -> Projects & Permissions** | `/settings/permissions` | [07-rbac-teams-projects.html](./wireframes/07-rbac-teams-projects.html) | Cloudflare Access group mappings, `Permissions` grants across projects/workspaces (no Tier 1/2/3 jargon), effective access inspector |
-| **Org -> OIDC / API Tokens / Audit Log** | `/settings/oidc`, `/settings/tokens`, `/settings/audit` | [08-oidc-security-keys.html](./wireframes/08-oidc-security-keys.html) | TFC OIDC Issuer/JWKS URLs + AWS/GCP/Anthropic/OpenAI/Custom provider configs (no mint-rate/custody/rotation metrics; KEK rotation deferred to v1.1), User/Team/Org API tokens, R2 Audit Log |
-| **Org -> GitHub** | `/settings/github` | [09-github-vcs-and-bootstrap.html](./wireframes/09-github-vcs-and-bootstrap.html) | Connected GitHub repositories + simplified webhook delivery log (`timestamp`, `repo/event`, `matched workspace`, `triggered run`, `status`, `latency`) |
+| **Org -> OIDC / API Tokens / Audit Log** | `/settings/oidc`, `/settings/tokens`, `/settings/audit` | [08-oidc-security-keys.html](./wireframes/08-oidc-security-keys.html) | Managed OIDC Issuer URL (`https://oidc.cloudflare.com/accounts/<ACCOUNT_ID>`) + AWS/GCP/Anthropic/OpenAI/Custom provider configs (no self-hosted JWKS, mint-rate/custody/rotation metrics; KEK rotation deferred to v1.1), User/Team/Org API tokens, R2 Audit Log |
+| **Org -> GitHub** | `/settings/github` | [09-github-vcs-and-bootstrap.html](./wireframes/09-github-vcs-and-bootstrap.html) | GitHub Actions OIDC trust rules (`github_oidc_trust_rules`) + recent token exchange & CI run log (`timestamp`, `repo/ref`, `matched rule`, `workspace`, `triggered run`, `status`, `latency`) |
 | **CLI OAuth Login** *(Standalone)* | `/oauth/authorize` | [10-cli-login-device-auth.html](./wireframes/10-cli-login-device-auth.html) | Standalone PKCE consent screen (not in sidebar): Cloudflare Access identity + loopback redirect |
 
 ---
@@ -65,32 +65,38 @@ sequenceDiagram
     Worker-->>Dev: { access_token: "tfc_u_..." }
 ```
 
-### Flow 3: GitHub PR Speculative Plan -> Merge -> Approval / Auto-Apply
+### Flow 3: GitHub Actions Inbound OIDC -> PR Speculative Plan -> Merge -> Approval / Auto-Apply
+
+*(Full specification: [08-github-actions-and-inbound-oidc.md](../architecture/08-github-actions-and-inbound-oidc.md))*
 
 ```mermaid
 sequenceDiagram
     actor Dev as Developer
-    participant GH as GitHub
-    participant Worker as Control Plane Worker
+    participant GHA as GitHub Actions<br/>(actions/terroir-run)
+    participant Worker as Control Plane Worker<br/>(/api/v1/ci & /api/v2/*)
     participant WSDO as WorkspaceDO
     participant WF as RunWorkflow
     participant Runner as Cloudflare Container
-    participant LogDO as RunLogDO
+    participant RunDO as RunDO
     participant UI as Web UI (TanStack DB)
 
-    Dev->>GH: Open / Push PR #482
-    GH->>Worker: POST /webhooks/github (HMAC verified)
+    Dev->>GHA: Open / Push PR #482 (native GHA paths: filter)
+    GHA->>Worker: POST /api/v1/ci/token-exchange (GitHub OIDC RS256 JWT)
+    Worker->>Worker: Verify JWT against GitHub JWKS + match D1 github_oidc_trust_rules
+    Worker-->>GHA: 200 OK { token: "tfc_ci_...", expires_in: 900 }
+    GHA->>Worker: POST /api/v2/workspaces/:id/configuration-versions + PUT tarball (Bearer tfc_ci_)
+    GHA->>Worker: POST /api/v2/runs (speculative=true, Bearer tfc_ci_)
     Worker->>WSDO: Enqueue Speculative Run (bypasses write lock)
     WSDO-->>UI: Push run delta via OrgHubDO WebSocket
     Worker->>WF: Start RunWorkflow(speculative=true)
-    WF->>GH: Set Commit Status: pending
-    WF->>Runner: Start Phase (Plan) w/ decrypted vars + OIDC JWT (plan phase)
-    Runner->>LogDO: Stream chunked plan output
-    LogDO-->>UI: Live ANSI/JSON console stream
+    WF->>Runner: Start Phase (Plan) w/ decrypted vars + Gateway-exchanged STS creds (plan phase; no raw OIDC JWT)
+    Runner->>RunDO: Stream chunked plan output
+    RunDO-->>UI: Live ANSI/JSON console stream
     Runner-->>WF: Plan complete (+3 ~2 -1), flush logs & JSON plan to R2
-    WF->>GH: Set Commit Status: success + PR summary comment
-    Dev->>GH: Merge PR #482 to main
-    GH->>Worker: POST /webhooks/github (push main)
+    GHA->>Worker: GET /api/v2/plans/:id/json-output (Bearer tfc_ci_)
+    GHA->>GHA: Post native GitHub Check Run & upsert PR summary comment (using GITHUB_TOKEN)
+    Dev->>GHA: Merge PR #482 to main
+    GHA->>Worker: POST /api/v1/ci/token-exchange -> tfc_ci_ -> upload Config Version + POST /api/v2/runs
     Worker->>WSDO: Enqueue Mutating Run (acquires FIFO workspace lock)
     WF->>Runner: Execute Plan Phase -> Save encrypted plan binary to R2
     alt Auto-Apply Disabled
@@ -100,7 +106,7 @@ sequenceDiagram
     else Auto-Apply Enabled & Changes Present
         WF->>WF: Auto-advance to Apply Phase
     end
-    WF->>Runner: Start Phase (Apply) w/ saved plan + OIDC JWT (apply phase)
+    WF->>Runner: Start Phase (Apply) w/ saved plan + Gateway-exchanged STS creds & refresh URI (apply phase; no raw OIDC JWT)
     Runner->>WSDO: Commit encrypted state to R2 -> transactionSync(serial+1)
     WSDO->>WSDO: Release lock + evaluate downstream Run Triggers (if state delta)
     WSDO-->>UI: Push applied state + trigger child workspace runs
@@ -149,6 +155,6 @@ Open [docs/product/wireframes/index.html](./wireframes/index.html) in any browse
   5. [05-variables-and-sets.html](./wireframes/05-variables-and-sets.html) — Variables, Precedence Inspector & Variable Sets
   6. [06-drift-and-schedules.html](./wireframes/06-drift-and-schedules.html) — Drift Detection Dashboard & Workflow Schedules
   7. [07-rbac-teams-projects.html](./wireframes/07-rbac-teams-projects.html) — Projects, Teams & Permissions (`Projects & Permissions`, no Tier 1/2/3 jargon)
-  8. [08-oidc-security-keys.html](./wireframes/08-oidc-security-keys.html) — OIDC (Issuer/JWKS + Provider Configs), API Tokens & Audit Log *(KEK rotation deferred to v1.1)*
-  9. [09-github-vcs-and-bootstrap.html](./wireframes/09-github-vcs-and-bootstrap.html) — Organization `General` (`Local Bootstrap` vs `Cutover` status) & `GitHub` (Repos + Simplified Webhook Log)
+  8. [08-oidc-security-keys.html](./wireframes/08-oidc-security-keys.html) — OIDC (Managed Issuer URL + Provider Configs), API Tokens & Audit Log *(KEK rotation deferred to v1.1)*
+  9. [09-github-vcs-and-bootstrap.html](./wireframes/09-github-vcs-and-bootstrap.html) — Organization `General` (`Local Bootstrap` vs `Cutover` status) & `GitHub` (OIDC Trust Rules + Recent Exchange / CI Run Log)
   10. [10-cli-login-device-auth.html](./wireframes/10-cli-login-device-auth.html) — Standalone `terraform login` PKCE Authorization Flow *(not in sidebar)*

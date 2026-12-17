@@ -1,6 +1,6 @@
 # 02 — Actor State Model, D1 Read Replication ADR, Storage DDL & Cryptography
 
-*Engineering Design Document · `tfclone` v1.0*  
+*Engineering Design Document · `terroir` v1.0*  
 *Last Updated: December 16, 2026*  
 *Scope: Noun-per-DO Actor Topology, D1 vs. `OrgDO` ADR, Complete SQLite Schemas, `WorkspaceDO` CAS State Machine & Option 2 Container State Path, Hybrid-PQ-Wrapped R2 Native SSE-C (`ssecKey`) + Small-Secret Envelope Crypto (v1.0 single active `PQ_KEK_PRIV_V1`; `KeyRotationWorkflow` deferred to v1.1), Operator CLI Break-Glass Recovery, & R2 Audit Archival*
 
@@ -8,7 +8,7 @@
 
 ## 1. Noun-per-DO Actor Topology & Storage Philosophy
 
-`tfclone` separates **bounded global relational metadata** (Cloudflare D1 with Global Read Replication), **strongly consistent domain coordination** (one SQLite-backed Durable Object per domain noun), and **unbounded binary/append-only payloads** (Cloudflare R2).
+`terroir` separates **bounded global relational metadata** (Cloudflare D1 with Global Read Replication), **strongly consistent domain coordination** (one SQLite-backed Durable Object per domain noun), and **unbounded binary/append-only payloads** (Cloudflare R2).
 
 > **Hard Storage Invariant:** Neither D1 (hard 10 GB ceiling) nor DO SQLite (8 MB row cap, 128 MB isolate RAM) EVER stores raw `.tfstate` blobs, `.tfplan` binaries, configuration tarballs, historical run logs, or unbounded audit trails. All unbounded data streams directly to immutable, write-once **R2** keys.
 
@@ -17,13 +17,12 @@ flowchart TD
     Edge["Edge Worker<br/>(Hono HTTP + Access/Bearer Auth + D1 Session Middleware)"]
 
     subgraph BoundedD1["Bounded Global Metadata (~10-50 MB)"]
-        D1["Cloudflare D1<br/>(Global Read Replication + Sessions/Bookmarks)<br/>Users, Teams, API Tokens, OIDC Keys, KEK Registry,<br/>Compact Directory Indexes, Audit Manifests"]
+        D1["Cloudflare D1<br/>(Global Read Replication + Sessions/Bookmarks)<br/>Users, Teams, API Tokens, GitHub OIDC Trust Rules,<br/>Outbound OIDC Configs, KEK Registry, Compact Directory Indexes, Audit Manifests"]
     end
 
-    subgraph NounDOs["Noun-per-DO SQLite Actors (Strong Consistency)"]
+    subgraph NounDOs["Noun-per-DO SQLite Actors (7 DOs in v1.0; Strong Consistency)"]
         PDO["ProjectDO<br/>(1 per Project)"]
         WDO["WorkspaceDO<br/>(1 per Workspace)"]
-        REDO["RepoDO<br/>(1 per GitHub Repo)"]
         RDO["RunDO<br/>(1 per Run + Hot Logs)"]
         VDO["VariableSetDO<br/>(1 per Variable Set)"]
         RNDO["RunnerDO<br/>(1 per Phase + Container)"]
@@ -47,7 +46,6 @@ flowchart TD
     Edge --> D1
     Edge --> PDO
     Edge --> WDO
-    Edge --> REDO
     Edge --> RDO
     Edge --> VDO
     Edge --> OHDO
@@ -80,15 +78,15 @@ flowchart TD
 
 Every Durable Object follows four strict engineering rules:
 
-1. **Deterministic Naming (`ctx.exports.<Class>.getByName(key)`):**
+1. **Deterministic Naming (`ctx.exports.<Class>.getByName(key)` — 7 Noun DOs in v1.0):**
    - `ProjectDO`: `project:<projectId>` (e.g., `project:prj-01J...`)
    - `WorkspaceDO`: `workspace:<workspaceId>` (e.g., `workspace:ws-01J...`)
-   - `RepoDO`: `repo:<repoId>` (e.g., `repo:repo-01J...`)
    - `RunDO`: `run:<runId>` (e.g., `run:run-01J...`) — *Note: deliberately consolidates hot streaming logs (previously sketched as `RunLogDO`) into `RunDO` so run state transitions, `STX`/`ETX` CLI framing, and R2 log finalization share a single atomic SQLite boundary with zero split-brain.*
    - `VariableSetDO`: `varset:<varsetId>` (e.g., `varset:varset-01J...`)
    - `RunnerDO`: `runner:<phase>:<runId>` (e.g., `runner:plan:run-01J...`, `runner:apply:run-01J...`)
    - `OrgHubDO`: `org-hub:primary` (singleton Hibernated WebSocket fan-out hub for single-org UI sync)
    - `AuditSinkDO`: `audit-sink:shard-0` (expandable to `shard-0..N` if event rates ever exceed ~500 events/s)
+   - *(Post-1.0 Deferred: `RepoDO` for GitHub App / inbound webhooks is deferred post-1.0; v1.0 uses GitHub Actions + Inbound OIDC Token Exchange via D1 `github_oidc_trust_rules` — see [08-github-actions-and-inbound-oidc.md](./08-github-actions-and-inbound-oidc.md).)*
 2. **Entity Identity Pinning Guard:** Because Cloudflare Durable Objects do not expose their `idFromName` input string inside the DO class, every Noun DO persists its `entity_id` in its `meta` table on first initialization and asserts `meta.entity_id === req.entityId` on every subsequent RPC — eliminating any risk of cross-workspace/cross-project key confusion.
 3. **Constructor-Only `blockConcurrencyWhile()`:** `ctx.blockConcurrencyWhile()` is called **exclusively** inside the constructor for idempotent `CREATE TABLE IF NOT EXISTS` schema migrations. It is NEVER called on normal RPC handlers or across `fetch()`/R2 I/O.
 4. **In-Memory `serialize()` Mutex + Synchronous `transactionSync()`:** Whenever a mutation spans an `await` (e.g., streaming encryption + R2 `put()`), the DO protects state consistency with an in-memory promise-chain mutex (`serialize()`) AND performs final state validation/commits inside a strictly synchronous `this.ctx.storage.transactionSync(() => ...)` block.
@@ -102,7 +100,7 @@ All DO-to-DO and Worker-to-DO calls use strongly typed Workers RPC (`DurableObje
 ```typescript
 // Shared internal call envelope (validated by Edge Worker, re-checked by Noun DO)
 export interface ActorContext {
-  readonly actorType: "user" | "team_token" | "org_token" | "ephemeral_run" | "system_workflow";
+  readonly actorType: "user" | "team_token" | "org_token" | "ci_oidc_token" | "ephemeral_run" | "system_workflow";
   readonly actorId: string;
   readonly requestId: string;
   readonly resolvedPermissions: ReadonlySet<string>; // Defense-in-depth re-check
@@ -155,16 +153,9 @@ export interface WorkspaceDORpc {
   ackOrphanGcKeys(ids: string[]): Promise<void>;
 }
 
-export interface RepoDORpc {
-  initRepo(ctx: ActorContext, input: CreateRepoInput): Promise<RepoSnapshot>;
-  recordWebhookDelivery(deliveryId: string, event: string, payloadSha256: string): Promise<{ duplicate: boolean }>;
-  upsertWorkspaceRoute(ctx: ActorContext, route: WorkspaceRepoRoute): Promise<void>;
-  removeWorkspaceRoute(ctx: ActorContext, workspaceId: string): Promise<void>;
-  matchChangedFiles(branch: string, changedPaths: string[], eventType: "pr" | "push"): Promise<MatchedWorkspaceRoute[]>;
-  trackPrSpeculativeRun(req: TrackPrRunInput): Promise<PrCommentUpsertPlan>;
-  recordPrCommentId(prNumber: number, githubCommentId: number): Promise<void>;
-  shouldPostCommitStatus(sha: string, context: string, digest: string): Promise<boolean>;
-}
+// Note: RepoDORpc (GitHub App inbound webhooks) is deferred post-1.0.
+// In v1.0, GitHub Actions CI authenticates via POST /api/v1/ci/token-exchange (D1 `github_oidc_trust_rules`)
+// and calls standard /api/v2/* endpoints using a 15-minute `tfc_ci_` Bearer token (see Doc 08).
 
 export interface RunDORpc {
   initRun(ctx: ActorContext, input: CreateRunInput): Promise<RunSnapshot>;
@@ -219,11 +210,11 @@ export interface AuditSinkDORpc {
 
 ### 3.1 Context
 
-`tfclone` is a single-organization deployment with global engineering users (Web UI via Cloudflare Access, stock Terraform CLI via `Authorization: Bearer` tokens, GitHub Actions CI identities). Every single incoming HTTP request requires looking up **bounded global org state**:
+`terroir` is a single-organization deployment with global engineering users (Web UI via Cloudflare Access, stock Terraform CLI via `Authorization: Bearer` tokens, GitHub Actions CI identities). Every single incoming HTTP request requires looking up **bounded global org state**:
 - Users (keyed by Cloudflare Access `sub`), Teams, Team Memberships, Access Group Mappings
 - API Token SHA-256 lookup hashes (hot path on every `/api/v2/*` CLI/provider call)
-- Organization settings, OAuth PKCE 60-second auth codes, OIDC Issuer RSA signing keys & provider templates, KEK keyring metadata
-- Compact Org Directory Index (project names, workspace names/tags/lock/drift summaries, variable set summaries, repo bindings, global RBAC lookup index, run trigger DAG edges)
+- Organization settings, OAuth PKCE 60-second auth codes, outbound OIDC provider configs (mapping workspaces/projects to `terroir-oidc-gateway` static `oidcToken` binding keys & cloud roles — zero self-hosted OIDC RSA signing keys), KEK keyring metadata
+- Compact Org Directory Index (project names, workspace names/tags/lock/drift summaries, variable set summaries, `github_oidc_trust_rules`, global RBAC lookup index, run trigger DAG edges)
 
 Total size of this bounded state for even a large enterprise organization (2,000 users, 5,000 workspaces, 10,000 active tokens) stays strictly under **30–50 MB** (0.5% of D1's 10 GB limit), because all unbounded data lives in R2.
 
@@ -238,7 +229,7 @@ Two architectural options exist on Cloudflare:
 | **Global Auth Hot-Path Latency** (`GET/POST /api/v2/*` token hash lookup) | **PRO:** `withSession("first-unconstrained")` reads from the nearest regional D1 read replica (**<5–15 ms** globally across US/EU/APAC). Critical for chatty Terraform CLI operations (`init`/`plan` sends 20–40 sequential API calls). | **CON:** Every CLI/API request worldwide pays a cross-ocean round-trip (**80–250 ms** per call) to the single PoP hosting `OrgDO` unless aggressively cached in isolate memory (which introduces stale revocation windows). |
 | **Relational Queries, Joins & Filtering** (Workspace search by tag/name/project/drift, `hashicorp/tfe` pagination) | **PRO:** First-class multi-table SQL joins, composite indexes, full-text/prefix search, `COUNT(*)` pagination, and declarative D1 SQL migrations (`migrations/*.sql`). | **MIXED:** Also SQLite, so SQL joins work, **but** heavy org-wide listing queries execute on the same single-threaded JS event loop as token auth and mutations, causing head-of-line blocking. |
 | **Write Throughput & Concurrency** | **PRO/MIXED:** Single primary writer handles org-level writes (~hundreds of writes/sec), while read replicas absorb 99% of read traffic cleanly with zero contention on the writer. | **CON:** Single-threaded bottleneck for BOTH reads and writes. A spike in CI API traffic or UI catalog fetches directly competes with org mutations on the same isolate. |
-| **Read-Your-Writes Consistency** | **PRO (via Sessions API):** `env.DB.withSession(bookmark)` guarantees sequential consistency; callers passing `X-TFClone-D1-Bookmark` / cookie always read at-or-after their prior write commit. | **PRO (Native):** Strictly linearizable without bookmark plumbing. |
+| **Read-Your-Writes Consistency** | **PRO (via Sessions API):** `env.DB.withSession(bookmark)` guarantees sequential consistency; callers passing `X-Terroir-D1-Bookmark` / cookie always read at-or-after their prior write commit. | **PRO (Native):** Strictly linearizable without bookmark plumbing. |
 | **Immediate Token Revocation & Security-Critical Writes** | **REQUIRES CARE:** Default unconstrained replica reads can lag by tens of milliseconds. Solved deterministically by routing revocations & security-critical checks (`first-primary`), broadcasting instant tombstones via `OrgHubDO`, and enforcing `first-primary` on sensitive state/apply/admin endpoints. | **PRO:** Instantly linearizable everywhere (at the cost of global cross-ocean RTT on every request). |
 | **10 GB Storage Ceiling** | **SAFE (by design):** Because Audit Logs, Run Logs, State Blobs, and Plans live in **R2**, D1 stays bounded to **<50 MB**. | **SAME:** DO SQLite also has a 10 GB per-DO ceiling (same R2 offloading rule applies). |
 | **Multi-Region Resilience & Read Availability** | **PRO:** Managed regional read replicas automatically serve global reads and scale horizontally at zero extra cost (`read_replication.mode = "auto"`). | **CON:** Single-PoP SPOF for all org auth; PoP migration briefly resets isolate state. |
@@ -248,7 +239,7 @@ Two architectural options exist on Cloudflare:
 
 **Adopt Option A: Cloudflare D1 with Global Read Replication + D1 Sessions & Bookmarks (`env.DB.withSession()`).**
 
-*Rationale:* In a Terraform control plane, **>95% of org-level operations are reads** (Bearer token verification on `/api/v2/*`, RBAC resolution, `GET /workspaces`, `GET /projects`, `/.well-known/jwks.json`), while per-workspace write serialization (locks, state CAS, FIFO run queues) is already handled by per-workspace **`WorkspaceDO`** actors. Using D1 with Global Read Replication eliminates a global single-PoP bottleneck on every Terraform CLI request, keeps org catalog queries fast and relational, and provides deterministic read-your-writes consistency via D1 Bookmarks.
+*Rationale:* In a Terraform control plane, **>95% of org-level operations are reads** (Bearer token verification on `/api/v2/*`, RBAC resolution, `GET /workspaces`, `GET /projects`, `/.well-known/terraform.json`), while per-workspace write serialization (locks, state CAS, FIFO run queues) is already handled by per-workspace **`WorkspaceDO`** actors. Using D1 with Global Read Replication eliminates a global single-PoP bottleneck on every Terraform CLI request, keeps org catalog queries fast and relational, and provides deterministic read-your-writes consistency via D1 Bookmarks.
 
 *Trade-off Accepted:* We must explicitly propagate D1 Session Bookmarks across HTTP headers, browser cookies, and `OrgHubDO` WebSocket cursors, and route security-critical reads/writes (token revocation, PKCE code redemption, RBAC mutations, state/apply authorization) with `"first-primary"` consistency.
 
@@ -258,8 +249,8 @@ Two architectural options exist on Cloudflare:
 // apps/control-plane/src/http/middleware/d1-session.ts
 import type { MiddlewareHandler } from "hono";
 
-export const D1_BOOKMARK_HEADER = "X-TFClone-D1-Bookmark";
-export const D1_BOOKMARK_COOKIE = "__Host-tfclone-d1-bookmark";
+export const D1_BOOKMARK_HEADER = "X-Terroir-D1-Bookmark";
+export const D1_BOOKMARK_COOKIE = "__Host-terroir-d1-bookmark";
 
 /**
  * Routes requiring strict primary-first consistency to eliminate replica lag
@@ -267,6 +258,7 @@ export const D1_BOOKMARK_COOKIE = "__Host-tfclone-d1-bookmark";
  */
 const PRIMARY_REQUIRED_PATTERNS: readonly RegExp[] = [
   /^\/oauth\/token$/,
+  /^\/api\/v1\/ci\/token-exchange$/,
   /^\/api\/v2\/authentication-tokens\//,
   /^\/api\/v2\/users\/.*\/authentication-tokens/,
   /^\/api\/v2\/teams\/.*\/authentication-tokens/,
@@ -305,7 +297,7 @@ export const d1SessionMiddleware: MiddlewareHandler<{
   } else if (cookieBookmark) {
     constraintOrBookmark = cookieBookmark;
   } else {
-    // Read-heavy global edge lookups (e.g., CLI GET /api/v2/workspaces, /.well-known/jwks.json)
+    // Read-heavy global edge lookups (e.g., CLI GET /api/v2/workspaces, /.well-known/terraform.json)
     constraintOrBookmark = "first-unconstrained";
   }
 
@@ -344,7 +336,7 @@ export interface OrgHubSyncFrame {
 }
 ```
 
-On the browser, the TanStack DB sync adapter stores the latest `d1Bookmark` from incoming WebSocket frames and automatically attaches `X-TFClone-D1-Bookmark: <latestBookmark>` on every subsequent HTTP fetch (`loadSubset`, `QueryCollection` pagination, or action POST). This guarantees **causal cross-channel read-your-writes consistency** between real-time DO WebSocket notifications and globally replicated D1 HTTP reads.
+On the browser, the TanStack DB sync adapter stores the latest `d1Bookmark` from incoming WebSocket frames and automatically attaches `X-Terroir-D1-Bookmark: <latestBookmark>` on every subsequent HTTP fetch (`loadSubset`, `QueryCollection` pagination, or action POST). This guarantees **causal cross-channel read-your-writes consistency** between real-time DO WebSocket notifications and globally replicated D1 HTTP reads.
 
 #### Token Revocation & `last_used_at` Write-Avoidance Rules
 - **Immediate Revocation:** `DELETE /api/v2/authentication-tokens/:id` runs on `"first-primary"`, sets `revoked_at = datetime('now')`, broadcasts an `rbac_revocation` frame to `OrgHubDO` (closing active UI sockets in `<50 ms`), and because state writes, locks, applies, and admin endpoints always use `"first-primary"`, a revoked token is rejected immediately on all high-privilege paths.
@@ -352,7 +344,7 @@ On the browser, the TanStack DB sync adapter stores the latest `d1Bookmark` from
 
 ---
 
-## 4. Complete SQLite DDL (Bounded D1 + All 8 Noun DOs)
+## 4. Complete SQLite DDL (Bounded D1 + All 7 v1.0 Noun DOs)
 
 All timestamps are ISO-8601 UTC text (`YYYY-MM-DDTHH:MM:SS.SSSZ`) or Unix epoch milliseconds (`INTEGER`); all IDs are prefixed ULIDs (`ws-01J...`, `prj-01J...`, `run-01J...`).
 
@@ -416,16 +408,17 @@ CREATE TABLE team_memberships (
 
 CREATE INDEX idx_team_memberships_user ON team_memberships(user_id);
 
--- 4. API Tokens (User, Team, Organization — SHA-256 hash ONLY; ephemeral run tokens live in RunDO)
+-- 4. API Tokens (User, Team, Organization, short-lived CI OIDC — SHA-256 hash ONLY; ephemeral run tokens live in RunDO)
 CREATE TABLE api_tokens (
   token_id          TEXT PRIMARY KEY,                    -- 'at-01J...'
   token_hash_sha256 TEXT NOT NULL UNIQUE,                -- lowercase hex SHA-256
-  token_prefix      TEXT NOT NULL,                       -- first 10 chars for UI display
-  token_type        TEXT NOT NULL CHECK (token_type IN ('user', 'team', 'organization')),
-  owner_id          TEXT NOT NULL,                       -- user_id | team_id | org_id
+  token_prefix      TEXT NOT NULL,                       -- first 10 chars for UI display ('tfc_u_', 'tfc_t_', 'tfc_o_', 'tfc_ci_')
+  token_type        TEXT NOT NULL CHECK (token_type IN ('user', 'team', 'organization', 'ci_oidc')),
+  owner_id          TEXT NOT NULL,                       -- user_id | team_id | org_id | rule_id
+  ci_scope_json     TEXT,                                -- For 'ci_oidc' (15-min tfc_ci_): matched rule, repo, ref, allowed scopes
   description       TEXT NOT NULL DEFAULT '',
   created_by        TEXT NOT NULL,
-  expires_at        TEXT,                                -- NULL = non-expiring
+  expires_at        TEXT,                                -- NULL = non-expiring (mandatory <= 15m for 'ci_oidc')
   revoked_at        TEXT,
   last_used_at      TEXT,
   created_at        TEXT NOT NULL
@@ -468,35 +461,23 @@ CREATE TABLE state_ssec_keyring (
   retired_at           TEXT
 ) STRICT;
 
--- 7. Self-Hosted TFC OIDC Issuer Signing Keys (RSA-2048/3072 private key envelope-encrypted)
-CREATE TABLE oidc_signing_keys (
-  kid                         TEXT PRIMARY KEY,          -- explicit JWS header `kid`
-  alg                         TEXT NOT NULL DEFAULT 'RS256' CHECK (alg IN ('RS256')),
-  public_jwk_json             TEXT NOT NULL,             -- served at /.well-known/jwks.json
-  encrypted_private_key_b64   TEXT NOT NULL,             -- AES-256-GCM(DEK, pkcs8_der, AAD)
-  envelope_json               TEXT NOT NULL,             -- {v, alg, kekId, wrappedDek, dataIv}
-  kek_id                      TEXT NOT NULL REFERENCES kek_keyring(kek_id),
-  status                      TEXT NOT NULL CHECK (status IN ('active', 'verify_only', 'retired')),
-  created_at                  TEXT NOT NULL,
-  rotated_at                  TEXT
-) STRICT;
-
-CREATE INDEX idx_oidc_keys_kek ON oidc_signing_keys(kek_id);
-
--- 8. Extensible OIDC Workload Identity Provider Templates (AWS, GCP, Anthropic, OpenAI, Custom)
+-- 7. Outbound OIDC Workload Identity Provider Configs (Cloudflare Managed OIDC + Isolated terroir-oidc-gateway)
+-- Note: ZERO self-hosted OIDC RSA signing keys (`oidc_signing_keys`) exist in D1 or Secrets Store.
+-- 100% of outbound OIDC cryptographic authority is delegated to `https://oidc.cloudflare.com/accounts/<ACCOUNT_ID>`
+-- via static `oidcToken` / `federatedCredential` bindings inside `apps/oidc-gateway` (`terroir-oidc-gateway`).
 CREATE TABLE oidc_provider_configs (
-  provider_id         TEXT PRIMARY KEY,                  -- 'oidcp-01J...'
-  name                TEXT NOT NULL UNIQUE,
-  provider_kind       TEXT NOT NULL CHECK (provider_kind IN ('aws', 'gcp', 'anthropic', 'openai', 'custom')),
-  audience            TEXT NOT NULL,
-  env_var_name        TEXT NOT NULL DEFAULT 'TFC_WORKLOAD_IDENTITY_TOKEN',
-  token_ttl_sec       INTEGER NOT NULL DEFAULT 3600,
-  write_file_path     TEXT,                              -- e.g. '/dev/shm/tfc_oidc_token'
-  custom_claims_json  TEXT NOT NULL DEFAULT '{}',
-  scope_type          TEXT NOT NULL CHECK (scope_type IN ('global', 'project', 'workspace')),
-  scope_id            TEXT,                              -- NULL when global
-  created_at          TEXT NOT NULL,
-  updated_at          TEXT NOT NULL
+  provider_id           TEXT PRIMARY KEY,                -- 'oidcp-01J...'
+  name                  TEXT NOT NULL UNIQUE,
+  provider_kind         TEXT NOT NULL CHECK (provider_kind IN ('aws', 'gcp', 'anthropic', 'openai', 'custom')),
+  phase_scope           TEXT NOT NULL CHECK (phase_scope IN ('plan', 'apply')),
+  gateway_binding_key   TEXT NOT NULL,                   -- Static binding name on terroir-oidc-gateway (e.g. 'OIDC_CORE_NET_PROD_PLAN')
+  audience              TEXT NOT NULL,                   -- e.g. 'terroir:<org>:<project>:<workspace>:<plan|apply>' (or per-project+phase at >40 ws)
+  session_duration_sec  INTEGER NOT NULL DEFAULT 3600 CHECK (session_duration_sec BETWEEN 900 AND 3600),
+  provider_config_json  TEXT NOT NULL DEFAULT '{}',      -- Non-secret target config: roleArn, workloadProviderName + serviceAccountEmail, RFC 8693 tokenUrl
+  scope_type            TEXT NOT NULL CHECK (scope_type IN ('global', 'project', 'workspace')),
+  scope_id              TEXT,                            -- NULL when global
+  created_at            TEXT NOT NULL,
+  updated_at            TEXT NOT NULL
 ) STRICT;
 
 -- 9. Compact Org Directory Indexes (Authoritative state lives in respective Noun DOs)
@@ -510,21 +491,26 @@ CREATE TABLE projects_directory (
   updated_at      TEXT NOT NULL
 ) STRICT;
 
-CREATE TABLE repos_directory (
-  repo_id                TEXT PRIMARY KEY,               -- 'repo-01J...'
-  github_owner           TEXT NOT NULL,
-  github_name            TEXT NOT NULL,
-  github_installation_id TEXT NOT NULL,
-  default_branch         TEXT NOT NULL DEFAULT 'main',
-  webhook_secret_enc_b64 TEXT NOT NULL,                  -- Envelope-encrypted HMAC secret
-  webhook_envelope_json  TEXT NOT NULL,
-  kek_id                 TEXT NOT NULL REFERENCES kek_keyring(kek_id),
-  created_at             TEXT NOT NULL,
-  updated_at             TEXT NOT NULL,
-  UNIQUE (github_owner, github_name)
+-- Inbound GitHub Actions OIDC Trust Rules (replaces repos_directory / webhook secrets in v1.0; see Doc 08)
+CREATE TABLE github_oidc_trust_rules (
+  rule_id               TEXT PRIMARY KEY,                -- 'ghoidc-01J...'
+  name                  TEXT NOT NULL UNIQUE,
+  github_org            TEXT NOT NULL,                   -- e.g. 'acme'
+  github_repo           TEXT NOT NULL,                   -- e.g. 'infra-network' (or '*' for org-wide rules)
+  ref_pattern           TEXT NOT NULL DEFAULT 'refs/heads/main', -- e.g. 'refs/heads/main', 'refs/pull/*/merge'
+  environment           TEXT,                            -- Optional GitHub Actions environment claim match
+  workflow_ref_pattern  TEXT,                            -- Optional job_workflow_ref pin
+  scope_type            TEXT NOT NULL CHECK (scope_type IN ('org', 'project', 'workspace')),
+  scope_id              TEXT,                            -- NULL when scope_type = 'org'
+  permissions_preset    TEXT NOT NULL CHECK (permissions_preset IN ('read', 'plan', 'write', 'admin')),
+  token_ttl_sec         INTEGER NOT NULL DEFAULT 900 CHECK (token_ttl_sec BETWEEN 60 AND 900),
+  enabled               INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+  managed_by_iac        INTEGER NOT NULL DEFAULT 0 CHECK (managed_by_iac IN (0, 1)),
+  created_at            TEXT NOT NULL,
+  updated_at            TEXT NOT NULL
 ) STRICT;
 
-CREATE INDEX idx_repos_kek ON repos_directory(kek_id);
+CREATE INDEX idx_gh_oidc_repo ON github_oidc_trust_rules(github_org, github_repo) WHERE enabled = 1;
 
 CREATE TABLE workspaces_directory (
   workspace_id        TEXT PRIMARY KEY,                  -- 'ws-01J...'
@@ -534,7 +520,6 @@ CREATE TABLE workspaces_directory (
   execution_mode      TEXT NOT NULL DEFAULT 'remote' CHECK (execution_mode IN ('remote', 'local')),
   terraform_version   TEXT NOT NULL,
   auto_apply          INTEGER NOT NULL DEFAULT 0 CHECK (auto_apply IN (0, 1)),
-  vcs_repo_id         TEXT REFERENCES repos_directory(repo_id),
   locked              INTEGER NOT NULL DEFAULT 0 CHECK (locked IN (0, 1)),
   drift_status        TEXT NOT NULL DEFAULT 'unknown' CHECK (drift_status IN ('unknown', 'healthy', 'drifted', 'errored')),
   current_run_id      TEXT,
@@ -677,9 +662,7 @@ CREATE TABLE meta (
   allow_destroy_plan         INTEGER NOT NULL DEFAULT 1,
   structured_run_output      INTEGER NOT NULL DEFAULT 1,
   working_directory          TEXT NOT NULL DEFAULT '',
-  trigger_prefixes_json      TEXT NOT NULL DEFAULT '[]',
-  vcs_repo_id                TEXT,
-  vcs_branch                 TEXT,
+  latest_config_version_id   TEXT,                       -- Latest committed Config Version in R2 (used by DriftWorkflow; zero GitHub creds needed)
   remote_state_sharing_mode  TEXT NOT NULL DEFAULT 'none' CHECK (remote_state_sharing_mode IN ('none', 'all', 'specific')),
   remote_state_consumer_ids  TEXT NOT NULL DEFAULT '[]',
   -- Authoritative State Head
@@ -773,7 +756,7 @@ CREATE TABLE workspace_variables (
   ciphertext_b64  TEXT,                                  -- NULL when sensitive = 0
   envelope_json   TEXT,                                  -- {v, alg, kekId, wrappedDek, dataIv}
   kek_id          TEXT,                                  -- Indexed for KeyRotationWorkflow
-  aad_context     TEXT,                                  -- 'tfclone:var:<wsId>:<varId>'
+  aad_context     TEXT,                                  -- 'terroir:var:<wsId>:<varId>'
   created_at      TEXT NOT NULL,
   updated_at      TEXT NOT NULL,
   UNIQUE (key, category)
@@ -830,87 +813,9 @@ CREATE TABLE r2_orphan_gc_queue (
 
 ---
 
-### 4.4 `RepoDO` SQLite DDL (`repo:<repoId>`)
+### 4.4 Deferred Post-1.0: `RepoDO` (Replaced in v1.0 by GitHub Actions Inbound OIDC)
 
-```sql
-PRAGMA foreign_keys = ON;
-
-CREATE TABLE meta (
-  id                     INTEGER PRIMARY KEY CHECK (id = 1),
-  repo_id                TEXT NOT NULL UNIQUE,           -- Identity pinning guard
-  github_owner           TEXT NOT NULL,
-  github_name            TEXT NOT NULL,
-  github_installation_id TEXT NOT NULL,
-  default_branch         TEXT NOT NULL DEFAULT 'main',
-  updated_at             TEXT NOT NULL
-) STRICT;
-
--- Internal Webhook Delivery Idempotency Window (pruned to last 10,000 rows or 7 days)
--- Strictly internal to ingress deduplication; delivery_id and payload digests are NEVER exposed in Web UI logs.
-CREATE TABLE webhook_dedup (
-  delivery_id    TEXT PRIMARY KEY,                       -- Internal X-GitHub-Delivery UUID dedup only
-  received_at_ms INTEGER NOT NULL
-) STRICT, WITHOUT ROWID;
-
-CREATE INDEX idx_webhook_dedup_time ON webhook_dedup(received_at_ms);
-
--- Simplified UI / API Webhook Delivery Log (lean projection: timestamp, repo/event, matched workspace, triggered run, status, latency)
--- Intentionally omits signature digests, delivery IDs, and changed-file lists!
-CREATE TABLE webhook_delivery_log (
-  log_id               TEXT PRIMARY KEY,                 -- ULID
-  received_at_ms       INTEGER NOT NULL,                 -- Timestamp
-  repo_full_name       TEXT NOT NULL,                    -- e.g. 'acme/infra-network'
-  event_name           TEXT NOT NULL,                    -- e.g. 'pull_request.opened', 'push'
-  matched_workspace_id TEXT,                             -- NULL when no workspace matched
-  triggered_run_id     TEXT,                             -- NULL when no run was queued
-  status               TEXT NOT NULL CHECK (status IN ('queued', 'ignored', 'rejected', 'error')),
-  latency_ms           INTEGER NOT NULL
-) STRICT;
-
-CREATE INDEX idx_webhook_log_time ON webhook_delivery_log(received_at_ms DESC);
-
--- Branch / Working-Dir / Path-Filter -> Target WorkspaceDO Routing Table
-CREATE TABLE workspace_routes (
-  workspace_id          TEXT PRIMARY KEY,
-  branch                TEXT NOT NULL,                   -- Empty string = repo default branch
-  working_directory     TEXT NOT NULL DEFAULT '',
-  trigger_prefixes_json TEXT NOT NULL DEFAULT '[]',
-  file_triggers_enabled INTEGER NOT NULL DEFAULT 1,
-  speculative_enabled   INTEGER NOT NULL DEFAULT 1,
-  auto_apply            INTEGER NOT NULL DEFAULT 0,
-  updated_at            TEXT NOT NULL
-) STRICT;
-
--- Active PR Speculative Run Tracking & PR Summary Comment Upsert State
-CREATE TABLE pr_comments (
-  pr_number         INTEGER PRIMARY KEY,
-  github_comment_id INTEGER NOT NULL,
-  head_sha          TEXT NOT NULL,
-  updated_at        TEXT NOT NULL
-) STRICT;
-
-CREATE TABLE pr_speculative_runs (
-  pr_number    INTEGER NOT NULL,
-  workspace_id TEXT NOT NULL,
-  head_sha     TEXT NOT NULL,
-  run_id       TEXT NOT NULL,
-  status       TEXT NOT NULL,
-  add_count    INTEGER NOT NULL DEFAULT 0,
-  change_count INTEGER NOT NULL DEFAULT 0,
-  destroy_count INTEGER NOT NULL DEFAULT 0,
-  updated_at   TEXT NOT NULL,
-  PRIMARY KEY (pr_number, workspace_id)
-) STRICT, WITHOUT ROWID;
-
--- Commit Status Deduplication Cache (prevents redundant GitHub API rate-limit burn)
-CREATE TABLE commit_status_cache (
-  sha        TEXT NOT NULL,
-  context    TEXT NOT NULL,                              -- e.g. 'tfclone/plan/payments-prod'
-  digest     TEXT NOT NULL,                              -- SHA-256(state + target_url + description)
-  posted_at  INTEGER NOT NULL,
-  PRIMARY KEY (sha, context)
-) STRICT, WITHOUT ROWID;
-```
+In v1.0, `terroir` eliminates inbound GitHub webhooks, GitHub App private keys, and `RepoDO` entirely in favor of **GitHub Actions + Inbound OIDC Token Exchange** (`POST /api/v1/ci/token-exchange` backed by D1 `github_oidc_trust_rules`, minting 15-minute `tfc_ci_` Bearer tokens for `actions/terroir-auth` and `actions/terroir-run`). See [08-github-actions-and-inbound-oidc.md](./08-github-actions-and-inbound-oidc.md) for the full schema, claim-matching engine, and exchange audit trail. `RepoDO` remains cleanly deferrable post-1.0 if an organization ever needs zero-workflow-file webhook triggers.
 
 ---
 
@@ -1030,7 +935,7 @@ CREATE TABLE variables (
   ciphertext_b64  TEXT,
   envelope_json   TEXT,
   kek_id          TEXT,
-  aad_context     TEXT,                                  -- 'tfclone:varset-var:<varsetId>:<varId>'
+  aad_context     TEXT,                                  -- 'terroir:varset-var:<varsetId>:<varId>'
   created_at      TEXT NOT NULL,
   updated_at      TEXT NOT NULL,
   UNIQUE (key, category)
@@ -1154,10 +1059,10 @@ Terraform state corruption happens when two concurrent writers interleave across
 
 ### 5.1 Option 2 Container State Path (`backend "http"` -> `WorkspaceDO` -> R2 SSE-C)
 
-Inside `RunnerDO`'s ephemeral microVM, stock HashiCorp `terraform >1.17` executes with an injected `tfclone_backend_override.tf` (stripping any `cloud {}` block from the temporary working copy) configured with Terraform's built-in `backend "http"`:
+Inside `RunnerDO`'s ephemeral microVM, stock HashiCorp `terraform >1.17` executes with an injected `terroir_backend_override.tf` (stripping any `cloud {}` block from the temporary working copy) configured with Terraform's built-in `backend "http"`:
 
 ```hcl
-# Generated exclusively inside ephemeral container /work/tfclone_backend_override.tf
+# Generated exclusively inside ephemeral container /work/terroir_backend_override.tf
 terraform {
   backend "http" {
     address        = "https://tf.example.internal/internal/state/ws-01J..."
@@ -1248,7 +1153,7 @@ Because R2 native SSE-C requires the `ssecKey` on every read and external Terraf
 
 ## 6. Cryptography: Unified Hybrid Post-Quantum Encryption (`X-Wing`), Per-Object R2 SSE-C, v1.1 Rotation Readiness & Operator CLI Break-Glass Recovery
 
-All encryption across `tfclone` is standardized on **Hybrid Post-Quantum Key Wrapping (`X-Wing`: `ML-KEM-768 + X25519`, IETF `draft-connolly-cfrg-xwing-kem` / NIST FIPS 203 + RFC 7748)** paired with **256-bit symmetric AEAD (`AES-256-GCM` / R2 AES-256 SSE-C, 128-bit post-quantum security against Grover's algorithm)**, plus Cloudflare Edge TLS 1.3 **`X25519MLKEM768`** in transit.
+All encryption across `terroir` is standardized on **Hybrid Post-Quantum Key Wrapping (`X-Wing`: `ML-KEM-768 + X25519`, IETF `draft-connolly-cfrg-xwing-kem` / NIST FIPS 203 + RFC 7748)** paired with **256-bit symmetric AEAD (`AES-256-GCM` / R2 AES-256 SSE-C, 128-bit post-quantum security against Grover's algorithm)**, plus Cloudflare Edge TLS 1.3 **`X25519MLKEM768`** in transit.
 
 ### 6.1 Hybrid PQ Root Key Hierarchy & Secrets Store Layout (65 KB / 100-Secret Quota)
 
@@ -1277,12 +1182,10 @@ export interface HybridPqWrappedKey {
 }
 ```
 
-- **Context-Bound AAD:** Every wrap binds `AAD = UTF8("tfclone:pq-wrap:" + pqKekId + ":" + context)` so a wrapped key cannot be transplanted across workspaces, state versions, or secret rows:
+- **Context-Bound AAD:** Every wrap binds `AAD = UTF8("terroir:pq-wrap:" + pqKekId + ":" + context)` so a wrapped key cannot be transplanted across workspaces, state versions, or secret rows:
   - R2 state/outputs/plan SSE-C key: `r2-ssec:<workspaceId>:<objectId>`
   - Workspace variable DEK: `var:<workspaceId>:<varId>`
   - Variable Set variable DEK: `varset-var:<varsetId>:<varId>`
-  - OIDC RSA signing key DEK: `oidc-key:<kid>`
-  - Repo webhook secret DEK: `repo-secret:<repoId>`
   - R2 Audit segment SSE-C key: `audit-ssec:<partitionHour>:<flushUlid>`
 
 ### 6.3 Per-Object R2 Native SSE-C (`ssecKey`) Wrapped by Hybrid PQ KEM
@@ -1330,11 +1233,10 @@ export async function putStateWithPqSsec(
 
 ### 6.4 Post-1.0 (v1.1) Deferred: Single-Track Zero-Downtime `KeyRotationWorkflow` (`PQ_KEK_V1` -> `PQ_KEK_V2`)
 
-> **v1.0 Scope Cutline:** Automated Secrets Store KEK / Hybrid PQ key rotation (`KeyRotationWorkflow` and any rotation UI) is **deferred out of v1.0 into Post-1.0 (v1.1)**. In v1.0, `tfclone` operates with the single active `PQ_KEK_PRIV_V1` slot while persisting the `pq_kek_id` column across all D1 and DO SQLite tables (`state_versions`, `refused_state_staging`, `workspace_variables`, `variables`, `oidc_signing_keys`, `repos_directory`, and audit manifests). When `KeyRotationWorkflow` ships in v1.1, enabling rotation requires **zero database schema migrations or breaking changes**:
+> **v1.0 Scope Cutline:** Automated Secrets Store KEK / Hybrid PQ key rotation (`KeyRotationWorkflow` and any rotation UI) is **deferred out of v1.0 into Post-1.0 (v1.1)**. In v1.0, `terroir` operates with the single active `PQ_KEK_PRIV_V1` slot while persisting the `pq_kek_id` column across all D1 and DO SQLite tables (`state_versions`, `refused_state_staging`, `workspace_variables`, `variables`, and audit manifests; zero self-hosted OIDC RSA signing keys exist to rotate). When `KeyRotationWorkflow` ships in v1.1, enabling rotation requires **zero database schema migrations or breaking changes**:
 
-1. **Operator Pre-Step (v1.1):** Generate a new 32-byte X-Wing seed `tfclone-pq-kek-priv-v2` in Secrets Store, insert its 1,216-byte public key into D1 `pq_kek_keyring`, and deploy with `ACTIVE_PQ_KEK_ID = "v2"` (keeping `PQ_KEK_PRIV_V1` and `PQ_KEK_PRIV_V2` both bound). All **new** writes immediately encapsulate under `PQ_KEK_PUB_V2`.
+1. **Operator Pre-Step (v1.1):** Generate a new 32-byte X-Wing seed `terroir-pq-kek-priv-v2` in Secrets Store, insert its 1,216-byte public key into D1 `pq_kek_keyring`, and deploy with `ACTIVE_PQ_KEK_ID = "v2"` (keeping `PQ_KEK_PRIV_V1` and `PQ_KEK_PRIV_V2` both bound). All **new** writes immediately encapsulate under `PQ_KEK_PUB_V2`.
 2. **Unified Re-Encapsulation Fan-Out (`concurrency.limit = 1`, v1.1):**
-   - **D1 Org Secrets:** Decapsulate with `PQ_KEK_PRIV_V1` and re-encapsulate under `PQ_KEK_PUB_V2` for `oidc_signing_keys` and `repos_directory` rows where `pq_kek_id = 'v1'`.
    - **`VariableSetDO`s:** Batches of 25 calling `VariableSetDO.rekeyPqBatch("v1", "v2")` inside `transactionSync()`.
    - **`WorkspaceDO`s:** Batches calling `WorkspaceDO.rekeyPqBatch("v1", "v2", cursor, 100)` inside `transactionSync()` — re-wrapping **both** `workspace_variables` DEKs **and** `state_versions` / `refused_state_staging` 32-byte `ssecKey`s in place without touching a single byte in R2!
    - **Audit Manifests (`AUDIT_BUCKET`):** Re-wraps per-segment `ssecKey` headers in daily `_manifest.json` indexes where `pq_kek_id = 'v1'`.
@@ -1357,17 +1259,17 @@ Because raw `.tfstate` JSON lives directly in R2 under native SSE-C (`ssecKey`),
 
 ```bash
 # 1. Decapsulate the latest platform-bootstrap 32-byte R2 ssecKey offline using X-Wing (@noble/post-quantum)
-#    (Or run `tfclone recovery pull-state --bucket tfclone-state --workspace-id ... --pq-seed-file ...` in one step)
-SSEC_KEY_B64="$(tfclone recovery unwrap-ssec-key \
-  --bucket tfclone-state \
+#    (Or run `terroir recovery pull-state --bucket terroir-state --workspace-id ... --pq-seed-file ...` in one step)
+SSEC_KEY_B64="$(terroir recovery unwrap-ssec-key \
+  --bucket terroir-state \
   --key "states/${BOOTSTRAP_WORKSPACE_ID}/42-sv-01J....pqkey.json" \
-  --pq-seed-file /Volumes/SecureVault/tfclone-pq-kek-priv-v2.b64)"
+  --pq-seed-file /Volumes/SecureVault/terroir-pq-kek-priv-v2.b64)"
 SSEC_KEY_MD5="$(printf '%s' "$SSEC_KEY_B64" | base64 -d | openssl dgst -md5 -binary | base64)"
 
 # 2. Download raw plaintext terraform.tfstate directly from R2 via standard S3 SSE-C headers
 aws s3api get-object \
   --endpoint-url "https://${CLOUDFLARE_ACCOUNT_ID}.r2.cloudflarestorage.com" \
-  --bucket "tfclone-state" \
+  --bucket "terroir-state" \
   --key "states/${BOOTSTRAP_WORKSPACE_ID}/42-sv-01J....tfstate" \
   --sse-customer-algorithm AES256 \
   --sse-customer-key "$SSEC_KEY_B64" \
@@ -1386,15 +1288,14 @@ Operators can equally pass the decapsulated `$SSEC_KEY_B64` directly into stock 
 
 | Dataset | Growth Profile | Authoritative Store | Key / Layout & Encryption |
 | :--- | :--- | :--- | :--- |
-| Users, Teams, RBAC, Tokens, OIDC Keys, Directory | **Bounded** (<50 MB) | **D1** (Read Replication) | Relational; small secrets AES-256-GCM envelope-encrypted (`KEK_V*`) |
+| Users, Teams, RBAC, Tokens, Outbound OIDC Configs, Directory | **Bounded** (<50 MB) | **D1** (Read Replication) | Relational; zero self-hosted OIDC signing keys; small secrets AES-256-GCM envelope-encrypted (`KEK_V*`) |
 | Active Locks, Queues, State Index, Hot Run Logs | **Bounded per Noun** | **Noun DO SQLite** | Sensitive vars envelope-encrypted (`KEK_V*`); hot logs purged post-flush |
 | **State Blobs & Parsed Outputs** | **Unbounded (TB+)** | **R2 (`STATE_BUCKET`)** | `states/<wsId>/<serial>-<svId>.tfstate` + `.outputs.json` (**R2 native SSE-C**, write-once) |
 | **Refused-State Quarantine Blobs** | **Bounded / Ephemeral** | **R2 (`STATE_BUCKET`)** | `recovery/<wsId>/<stagingId>.tfstate` (**R2 native SSE-C**) |
 | **Audit Logs** | **Unbounded (TB+)** | **R2 (`AUDIT_BUCKET`)** | `audit/YYYY/MM/DD/HH/<ulid>.jsonl.gz` (immutable WORM, optional SSE-C) |
 | **Historical Run Logs + Line Indexes** | **Unbounded (TB+)** | **R2 (`ARTIFACTS_BUCKET`)** | `logs/<runId>/<phase>.log.gz` + `.lines.idx` (Range-fetched by UI) |
 | **Plan Binaries & Plan JSON** | **Unbounded (TB+)** | **R2 (`ARTIFACTS_BUCKET`)** | `plans/<runId>.tfplan` + `plans/<runId>.json` (**R2 native SSE-C**, 90d TTL) |
-| **Config Tarballs** | **Unbounded (TB+)** | **R2 (`ARTIFACTS_BUCKET`)** | `configs/<cvId>.tar.gz` (**R2 native SSE-C**, 90d TTL) |
-| **Webhook Delivery Archives** | **Unbounded** | **R2 (`ARTIFACTS_BUCKET`)** | `webhooks/<repoId>/YYYY/MM/DD/<deliveryId>.json.gz` (optional, 30d TTL) |
+| **Config Tarballs** | **Unbounded (TB+)** | **R2 (`ARTIFACTS_BUCKET`)** | `configs/<cvId>.tar.gz` (**R2 native SSE-C**, 90d TTL; latest committed tarball retained for `DriftWorkflow`) |
 
 ### 7.2 Async Buffered Audit Log Pipeline (`AuditSinkDO` -> R2 `AUDIT_BUCKET`)
 
@@ -1404,7 +1305,7 @@ Every security-relevant action (login, token creation/revocation, RBAC change, l
 export interface AuditEvent {
   readonly event_id: string;        // ULID (monotonic time-ordered)
   readonly timestamp: string;       // ISO-8601 UTC
-  readonly actor_type: "user" | "team_token" | "org_token" | "ephemeral_run" | "system";
+  readonly actor_type: "user" | "team_token" | "org_token" | "ci_oidc_token" | "ephemeral_run" | "system";
   readonly actor_id: string;
   readonly actor_ip_hash: string;   // SHA-256(orgSalt + clientIp)
   readonly action: string;          // e.g. "workspace.state.rollback", "token.revoked"

@@ -33,7 +33,7 @@ The official Cloudflare CLI (`cf`, currently `v1.1.0` beta, providing both `cf` 
 * **Dynamic environments via `--mode`:** Instead of Wrangler's `[env.<name>]` blocks, `defineConfig()` accepts a callback `({ mode, isPreview }) => ({ ... })`. Pass `--mode staging` to `cf dev` or `cf deploy`. Entries in `worker.env` set to `false | null | undefined` are omitted cleanly (and `InferEnv` types conditionally omitted bindings as optional).
 * **`ctx.exports` loopback bindings (compatibility date `>= 2025-11-17`):** Any `DurableObject`, `WorkflowEntrypoint`, or `WorkerEntrypoint` declared in `worker.exports` is automatically exposed on `ctx.exports.<ClassName>` inside the same Worker — eliminating redundant self-referential `env` bindings and improving Preview isolation. Cross-Worker bindings still use `bindings.durableObject(...)` / `bindings.workflow(...)` / `bindings.worker(...)`.
 
-### 1.2 Complete `cloudflare.config.ts` Reference for `tfclone`
+### 1.2 Complete `cloudflare.config.ts` Reference for `terroir`
 
 Verified directly against `@cloudflare/config@1.2.0` (`dist/public-CnunlaSu.d.mts`):
 
@@ -50,7 +50,7 @@ import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
 
 // Multi-image Terraform runner container managed dynamically by RunnerDO
 const tfRunner = defineContainer({
-  name: "tfclone-runner",
+  name: "terroir-runner",
   schedulingPolicy: "durable-object",
   observability: { enabled: true },
   images: {
@@ -67,7 +67,7 @@ export default defineConfig(({ mode, isPreview }) => {
     // accountId: optional; CLOUDFLARE_ACCOUNT_ID env var takes precedence
     containers: [tfRunner],
     worker: {
-      name: `tfclone-control-plane${suffix}`,
+      name: `terroir-control-plane${suffix}`,
       entrypoint,
       compatibilityDate: "2026-12-16",
       compatibilityFlags: ["nodejs_compat"],
@@ -117,7 +117,7 @@ export default defineConfig(({ mode, isPreview }) => {
           container: tfRunner,
         }),
         TerraformRunWorkflow: exports.workflow({
-          name: `tfclone-run${suffix}`,
+          name: `terroir-run${suffix}`,
           limits: { steps: 1000 },
           concurrency: { limit: 100 },
           defaultRetention: {
@@ -126,7 +126,7 @@ export default defineConfig(({ mode, isPreview }) => {
           },
         }),
         DriftDetectionWorkflow: exports.workflow({
-          name: `tfclone-drift${suffix}`,
+          name: `terroir-drift${suffix}`,
           // Native cron schedules directly on Workflow exports!
           schedules: isProd ? ["0 */6 * * *"] : undefined,
         }),
@@ -136,17 +136,17 @@ export default defineConfig(({ mode, isPreview }) => {
         APP_ORIGIN: bindings.text(
           isProd ? "https://tf.example.com" : "http://localhost:8787"
         ),
-        DB: bindings.d1({ name: `tfclone-db${suffix}` }),
-        ARTIFACTS_BUCKET: bindings.r2({ name: `tfclone-artifacts${suffix}` }),
+        DB: bindings.d1({ name: `terroir-db${suffix}` }),
+        ARTIFACTS_BUCKET: bindings.r2({ name: `terroir-artifacts${suffix}` }),
 
         // Secrets Store KEK slots for envelope encryption (256-bit keys, 44B base64)
         KEK_V1: bindings.secretsStoreSecret({
           storeId: process.env.CF_SECRETS_STORE_ID ?? "local-store",
-          secretName: "tfclone-kek-v1",
+          secretName: "terroir-kek-v1",
         }),
         KEK_V2: bindings.secretsStoreSecret({
           storeId: process.env.CF_SECRETS_STORE_ID ?? "local-store",
-          secretName: "tfclone-kek-v2",
+          secretName: "terroir-kek-v2",
         }),
 
         // Optional Worker-level secrets (e.g., GitHub App webhook secret)
@@ -180,7 +180,7 @@ export default defineConfig(({ mode, isPreview }) => {
 | **Command Discovery** | `cf cli search "<task>"`, `cf schema <cmd>`, `cf docs search "<q>"` | Results emit clean JSON to `stdout`, status/errors to `stderr`. |
 | **Local Dev (`workerd`)** | `cf dev --mode development` | Runs framework dev server (e.g. Vite + `@cloudflare/vite-plugin`) or falls back to local `workerd` (`miniflare@5`). Local state persists in `.cloudflare/state` (override via `--persist-to`). Auto-generates `.cloudflare/types/index.d.ts`. |
 | **Dry-run & Deploy** | `cf deploy --dry-run` / `cf deploy --mode production` | `--dry-run` needs **no credentials**. `--provision` (default `true`) auto-provisions declared resources. Upload Worker secrets atomically with `--secrets-file <path>` (JSON or `.env`). |
-| **Safe DO & Container Rollouts** | `cf deploy --durable-objects-code-update-mode deferred --durable-objects-code-update-max-delay 3600 --containers-rollout gradual` | **Critical for `tfclone`:** `deferred` lets active `WorkspaceDO`/`RunnerDO` instances finish streaming in-flight Terraform runs (up to `86400s` max delay) before resetting on new code! |
+| **Safe DO & Container Rollouts** | `cf deploy --durable-objects-code-update-mode deferred --durable-objects-code-update-max-delay 3600 --containers-rollout gradual` | **Critical for `terroir`:** `deferred` lets active `WorkspaceDO`/`RunnerDO` instances finish streaming in-flight Terraform runs (up to `86400s` max delay) before resetting on new code! |
 | **Missing `cf` Commands** | `npx wrangler tail <WORKER_NAME>` / `npx wrangler secret put <KEY> --name <WORKER_NAME>` | Wrangler ignores `cloudflare.config.ts`, so always pass `--name`. Never add a `wrangler.jsonc` to a `cf` project. |
 | **Non-interactive Deletes** | `cf <resource> delete ... --force` | Without `--force`, non-interactive delete commands print `Aborted.` to `stderr` and **exit `0`**! Always verify exit semantics and inspect `--force` (some APIs overload `--force` for cascading deletes). |
 
@@ -238,7 +238,7 @@ A higher-level proxy binding where Cloudflare's runtime exchanges the Worker's O
   env: {
     KMS_AWS: bindings.federatedCredential({
       provider: "aws",
-      roleArn: "arn:aws:iam::123456789012:role/tfclone-control-plane-kms",
+      roleArn: "arn:aws:iam::123456789012:role/terroir-control-plane-kms",
       region: "us-east-1",
       dev: { remote: true },
     }),
@@ -277,7 +277,7 @@ Cloudflare Workflows provide durable, replay-safe, step-based execution built on
 
 ### 3.1 Verified Limits & Configuration (`2026`)
 
-| Limit / Property | Workers Free | Workers Paid | Implications for `tfclone` |
+| Limit / Property | Workers Free | Workers Paid | Implications for `terroir` |
 | :--- | :--- | :--- | :--- |
 | **Max steps per instance** | 1,024 | 10,000 default (configurable up to **25,000** via `limits.steps`) | A Terraform run uses ~8–15 steps — huge headroom. Note: `step.sleep` / `step.sleepUntil` do **not** count toward step limits. |
 | **Wall-clock time per `step.do`** | Unlimited | Unlimited | A single `step.do("execute-apply", ...)` can wait on a 45-minute Terraform apply in a Container without timing out on wall time. |
@@ -469,7 +469,7 @@ Cloudflare Containers run OCI Linux images inside isolated microVMs co-located w
 
 ### 4.1 Instance Types, Limits & Pricing
 
-| Instance Type | vCPU | Memory | Ephemeral Disk | Recommended `tfclone` Use Case |
+| Instance Type | vCPU | Memory | Ephemeral Disk | Recommended `terroir` Use Case |
 | :--- | :--- | :--- | :--- | :--- |
 | **`lite`** (default) | 1/16 (`0.0625`) | 256 MiB | 2 GB | Too small for most Terraform providers (AWS provider alone >300 MiB). |
 | **`basic`** | 1/4 (`0.25`) | 1 GiB | 4 GB | Small workspaces (Cloudflare/DNS/GitHub providers only). |
@@ -628,7 +628,7 @@ Cloudflare Secrets Store provides centralized, account-level secrets shared acro
   env: {
     KEK_V1: bindings.secretsStoreSecret({
       storeId: "<STORE_ID>", // find via `cf secrets-store stores list`
-      secretName: "tfclone-kek-v1",
+      secretName: "terroir-kek-v1",
     }),
   }
   ```
@@ -646,7 +646,7 @@ Cloudflare Secrets Store provides centralized, account-level secrets shared acro
 
 ### 5.2 Envelope Encryption Architecture (Rotatable KEK + Per-Object DEKs)
 
-Every sensitive artifact in `tfclone` — **R2 state files**, **R2 plan binaries**, **R2 config tarballs**, **sensitive workspace/variable-set values in D1**, and the **OIDC RSA signing key in D1** — uses standardized **2-tier WebCrypto AES-256-GCM envelope encryption**:
+Every sensitive artifact in `terroir` — **R2 state files**, **R2 plan binaries**, **R2 config tarballs**, **sensitive workspace/variable-set values in D1**, and the **OIDC RSA signing key in D1** — uses standardized **2-tier WebCrypto AES-256-GCM envelope encryption**:
 
 ```
 ┌───────────────────────────────────────────────────────────────────────────┐
@@ -663,7 +663,7 @@ Every sensitive artifact in `tfclone` — **R2 state files**, **R2 plan binaries
 │     dataIv: "<base64(iv12)>" }                                            │
 └───────────────────────────────┬───────────────────────────────────────────┘
                                 │ decrypts with per-object 256-bit DEK
-                                │ + AAD = "tfclone:<type>:<wsId>:<objId>"
+                                │ + AAD = "terroir:<type>:<wsId>:<objId>"
                                 ▼
 ┌───────────────────────────────────────────────────────────────────────────┐
 │ Ciphertext Payload (R2 object body or D1 BLOB/TEXT)                       │
@@ -675,10 +675,10 @@ Every sensitive artifact in `tfclone` — **R2 state files**, **R2 plan binaries
 1. **Per-object random DEK & 96-bit IV:** Generate a fresh 256-bit DEK (`crypto.getRandomValues(new Uint8Array(32))`) and fresh 96-bit IV (`12 bytes`) for every single write. Never reuse a `(key, iv)` pair under AES-GCM!
 2. **Mandatory AAD (`additionalData`):** Bind ciphertext cryptographically to its context (e.g., `new TextEncoder().encode("state:" + workspaceId + ":" + stateVersionId)` or `"var:" + workspaceId + ":" + varId`). This prevents an attacker with DB/R2 write access from transplanting a ciphertext from Workspace A into Workspace B to exfiltrate secrets!
 3. **Zero-Downtime Key Rotation Workflow:**
-   1. Create `tfclone-kek-v2` in Secrets Store and bind `KEK_V2` alongside `KEK_V1` in `cloudflare.config.ts`.
+   1. Create `terroir-kek-v2` in Secrets Store and bind `KEK_V2` alongside `KEK_V1` in `cloudflare.config.ts`.
    2. Flip `ACTIVE_KEK_ID = "v2"`: all **new writes** wrap DEKs with `KEK_V2`; **reads** inspect `envelope.kekId` and unwrap with `KEK_V1` or `KEK_V2`.
    3. Trigger a **Cloudflare Workflow** (`KeyRotationWorkflow`) that scans rows/objects where `kek_id = 'v1'`, unwraps the 32-byte DEK with `KEK_V1`, re-wraps ONLY the 32-byte DEK with `KEK_V2`, and updates metadata atomically — **zero re-encryption of multi-MB R2 state blobs required!**
-   4. Once `COUNT(*) WHERE kek_id = 'v1'` reaches `0` across D1 & R2 metadata, remove `KEK_V1` from `cloudflare.config.ts` and delete `tfclone-kek-v1` from Secrets Store.
+   4. Once `COUNT(*) WHERE kek_id = 'v1'` reaches `0` across D1 & R2 metadata, remove `KEK_V1` from `cloudflare.config.ts` and delete `terroir-kek-v1` from Secrets Store.
 4. **No long-lived isolate caching of revoked secrets:** Retrieve `KEK` via `await env.KEK_V2.get()` per request/operation (or cache `CryptoKey` strictly for the duration of a single batch) so revocations take effect promptly.
 5. **Constant-time token comparison:** Never compare API tokens or webhook HMACs with `===`. Use `crypto.subtle.timingSafeEqual(a, b)` (supported natively in `workerd`) or HMAC verification via `crypto.subtle.verify()`.
 
@@ -698,7 +698,7 @@ Cloudflare Access provides two authentication signals to Workers:
 
 1. **Native `ctx.access` (`ctx.access.aud`, `await ctx.access.getIdentity()`):**
    * Edge-validated automatically; zero JWT parsing boilerplate; supports local dev mocking via `worker.access.dev` in `cloudflare.config.ts`.
-   * **CRITICAL GOTCHA FOR `tfclone`:** `ctx.access` is **`undefined`** whenever a Worker uses **Workers Static Assets** (because Cloudflare's internal asset router sits in front of the user Worker and does not propagate `ctx.access`), and it is **not propagated across Service Bindings or RPC calls**!
+   * **CRITICAL GOTCHA FOR `terroir`:** `ctx.access` is **`undefined`** whenever a Worker uses **Workers Static Assets** (because Cloudflare's internal asset router sits in front of the user Worker and does not propagate `ctx.access`), and it is **not propagated across Service Bindings or RPC calls**!
 2. **Manual `Cf-Access-Jwt-Assertion` Header Verification (Mandatory for Static-Asset Full-Stack Workers):**
    * Access always injects the signed RS256 JWT into the **`Cf-Access-Jwt-Assertion`** request header (prefer this header over the `CF_Authorization` cookie, which is not guaranteed on all requests).
    * Verify cryptographically inside Worker middleware:
@@ -775,7 +775,7 @@ A single-organization Terraform Cloud service has three distinct consistency, ca
 | **Scheduling** | External Cron Triggers | **1 alarm per DO** (`setAlarm`, replaces previous) | Bucket lifecycle expiration rules |
 | **Presigned URLs** | N/A | N/A | **Not on native R2 binding** — sign via S3 API using `aws4fetch` or AWS SDK v3 (`nodejs_compat`), max **7 days** (`GET`/`HEAD`/`PUT`/`DELETE` only; no S3 POST) |
 
-### 7.2 Recommended Ownership Matrix for `tfclone`
+### 7.2 Recommended Ownership Matrix for `terroir`
 
 ```
 ┌────────────────────────────────────────────────────────────────────────────┐

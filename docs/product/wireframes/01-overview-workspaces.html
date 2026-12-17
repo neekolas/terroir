@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Workspaces · acme-infra — tfclone</title>
+  <title>Workspaces · acme-infra — terroir</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="./shared.css" />
   <script src="./shared.js"></script>
@@ -598,11 +598,11 @@
       },
       {
         project: 'platform-bootstrap',
-        name: 'tfclone-control-plane',
+        name: 'terroir-control-plane',
         tags: ['prod', 'bootstrap'],
         tf: '1.17.2',
         mode: 'remote',
-        repo: 'acme/tfclone-bootstrap',
+        repo: 'acme/terroir-bootstrap',
         branch: 'main',
         drift: 'healthy',
         driftCount: 0,

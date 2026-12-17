@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>tfclone v1.0 — Wireframe Gallery &amp; Flow Navigator</title>
+  <title>terroir v1.0 — Wireframe Gallery &amp; Flow Navigator</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="./shared.css" />
   <script src="./shared.js"></script>
@@ -53,7 +53,7 @@
       <div class="flex items-center gap-3 min-w-0">
         <a href="./index.html" class="flex items-center gap-2 no-underline text-primary">
           <span class="w-5 h-5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center font-mono text-[11px] font-semibold">T</span>
-          <span class="font-semibold text-[13px] tracking-tight">tfclone</span>
+          <span class="font-semibold text-[13px] tracking-tight">terroir</span>
         </a>
         <span class="text-muted">/</span>
         <span class="text-[12.5px] text-secondary truncate">Wireframe Gallery &amp; Flow Navigator</span>
@@ -186,8 +186,8 @@
           </thead>
           <tbody class="divide-y divide-[var(--border-subtle)] text-[12.5px]">
             <tr class="row-hover">
-              <td class="py-2.5 px-4 font-medium text-primary whitespace-nowrap">Flow 1 · Bootstrap &amp; GitHub Setup</td>
-              <td class="py-2.5 px-4 text-secondary">Organization defaults -&gt; GitHub App &amp; webhooks -&gt; <code class="font-mono text-[11.5px]">cloud {}</code> workspace cutover</td>
+              <td class="py-2.5 px-4 font-medium text-primary whitespace-nowrap">Flow 1 · Bootstrap &amp; GitHub Actions</td>
+              <td class="py-2.5 px-4 text-secondary">Organization defaults -&gt; GitHub Actions OIDC trust rules -&gt; <code class="font-mono text-[11.5px]">cloud {}</code> workspace cutover</td>
               <td class="py-2.5 px-4 font-mono text-[11.5px] text-muted">11, 09, 01, 02</td>
               <td class="py-2.5 px-4 text-right"><a href="./11-org-general.html" class="text-primary hover:underline font-mono text-[12px]">Open #11 -&gt;</a></td>
             </tr>
@@ -199,8 +199,8 @@
             </tr>
             <tr class="row-hover">
               <td class="py-2.5 px-4 font-medium text-primary whitespace-nowrap">Flow 3 · GitOps PR to Apply</td>
-              <td class="py-2.5 px-4 text-secondary">PR speculative plan -&gt; Merge FIFO queue -&gt; Live console stream -&gt; Approval gate -&gt; Run Triggers</td>
-              <td class="py-2.5 px-4 font-mono text-[11.5px] text-muted">01, 02, 03</td>
+              <td class="py-2.5 px-4 text-secondary">GitHub Actions &amp; OIDC trust rules -&gt; PR speculative plan -&gt; Merge FIFO queue -&gt; Live console stream -&gt; Approval gate -&gt; Run Triggers</td>
+              <td class="py-2.5 px-4 font-mono text-[11.5px] text-muted">09, 01, 02, 03</td>
               <td class="py-2.5 px-4 text-right"><a href="./03-run-detail-streaming.html" class="text-primary hover:underline font-mono text-[12px]">Open #03 -&gt;</a></td>
             </tr>
             <tr class="row-hover">
@@ -224,7 +224,7 @@
 
   <footer class="border-t border-subtle py-4 px-5">
     <div class="max-w-[1160px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-[11.5px] text-muted">
-      <span>tfclone v1.0 Product Wireframes · Interactive HTML prototype</span>
+      <span>terroir v1.0 Product Wireframes · Interactive HTML prototype</span>
       <div class="flex items-center gap-3">
         <span>Press <span class="kbd">⌘K</span> on any screen to jump between wireframes</span>
         <span>·</span>
@@ -317,8 +317,8 @@
         id: 'organization',
         tag: 'Organization Settings',
         title: 'Organization, Permissions, Identity & Integrations',
-        description: 'Organization defaults and bootstrap health, projects and 3-tier team permissions, OIDC workload identity, scoped API tokens, immutable audit logs, and GitHub App repository integration.',
-        steps: ['General & Projects', 'OIDC & API Tokens', 'Audit Log & GitHub'],
+        description: 'Organization defaults and bootstrap health, projects and 3-tier team permissions, OIDC workload identity, scoped API tokens, immutable audit logs, and GitHub Actions OIDC trust rules.',
+        steps: ['General & Projects', 'OIDC & API Tokens', 'Audit Log & GitHub Actions'],
         screens: [
           {
             num: '11',
@@ -347,8 +347,8 @@
             route: '/organization/oidc',
             status: 'Security',
             statusTone: 'green',
-            summary: 'TFC-compatible OIDC issuer & JWKS configuration with ready-to-use workload identity claim templates for AWS, GCP, Cloudflare, and Anthropic.',
-            highlights: ['OIDC Issuer & JWKS', 'AWS / GCP / CF', 'Claim Templates']
+            summary: 'Cloudflare-managed OIDC authority with per-workspace and per-phase audience isolation, credential gateway mappings, and copyable AWS/GCP IAM trust policies.',
+            highlights: ['Managed Authority', 'Per-Phase aud', 'IAM Trust Policy']
           },
           {
             num: '12',
@@ -372,13 +372,13 @@
           },
           {
             num: '09',
-            title: 'GitHub',
+            title: 'GitHub Actions',
             href: './09-github-vcs-and-bootstrap.html',
-            route: '/organization/github',
-            status: 'Flow 1',
+            route: '/organization/github-actions',
+            status: 'Flow 1 & 3',
             statusTone: 'neutral',
-            summary: 'Connected GitHub App installation, repository mappings, PR commit status configuration, and verified webhook delivery diagnostics.',
-            highlights: ['Connected Repos', 'Webhook Inspector', 'PR Status Checks']
+            summary: 'Inbound GitHub Actions OIDC trust rules, workflow & ref filters, copyable workflow snippets, and recent CI run activity with zero static secrets.',
+            highlights: ['OIDC Trust Rules', 'Workflow Snippet', 'Recent CI Runs']
           }
         ]
       },

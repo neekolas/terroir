@@ -1,6 +1,6 @@
 # 01 — Monorepo Architecture, Module Boundaries & Cloudflare Configuration
 
-*Engineering Design Document · `tfclone` v1.0*  
+*Engineering Design Document · `terroir` v1.0*  
 *Last Updated: December 16, 2026*  
 *Target Runtime: Cloudflare Workers (`workerd` `>= 1.20261210`), `cf` CLI `v1.1.0`, `@cloudflare/config` `v1.2.0`, Node.js `>= 22.23`*
 
@@ -8,14 +8,14 @@
 
 ## 1. Architectural Principles & Boundary Invariants
 
-`tfclone` is a self-hosted, single-organization Terraform Cloud alternative (`tfe.v2`, `tfe.v2.1`, `tfe.v2.2`, `state.v2`, `login.v1`) built end-to-end in strict TypeScript on Cloudflare's serverless platform.
+`terroir` is a self-hosted, single-organization Terraform Cloud alternative (`tfe.v2`, `tfe.v2.1`, `tfe.v2.2`, `state.v2`, `login.v1`) built end-to-end in strict TypeScript on Cloudflare's serverless platform.
 
 To keep domain invariants fast to test, portable across `workerd` and offline CLI tooling (e.g., break-glass R2 state recovery), and extensible to future external runner pools, the monorepo enforces four non-negotiable architectural boundaries:
 
 1. **Pure-TypeScript Domain Core (Zero Platform Coupling):**  
    The six core packages — `packages/domain`, `packages/crypto`, `packages/tfe-protocol`, `packages/rbac`, `packages/oidc`, and `packages/runner-port` — MUST contain **zero** imports from `cloudflare:*`, `@cloudflare/*`, `cf/config`, `wrangler`, `miniflare`, or `node:*` built-ins. They rely exclusively on standard ECMAScript, Web Crypto (`globalThis.crypto.subtle`), and WHATWG Web Streams (`ReadableStream`, `TransformStream`). This rule is statically enforced by `oxlint` and fails CI on violation.
 2. **Ports & Adapters at the Runtime Shell:**  
-   All Cloudflare runtime bindings (D1, Durable Objects, R2, Workflows, Containers, Secrets Store, Static Assets) live exclusively inside `apps/control-plane` (and local tooling adapters in `apps/cli`). Every Durable Object and Workflow entrypoint is a thin shell translating storage/RPC calls into pure core functions.
+   All Cloudflare runtime bindings (D1, Durable Objects, R2, Workflows, Containers, Secrets Store, Static Assets) live exclusively inside `apps/control-plane` (and local tooling adapters in `apps/cli`), while **outbound Cloudflare Managed OIDC bindings (`oidc_tokens` / `federated_credentials`) live exclusively inside the isolated `apps/oidc-gateway` Worker** (`workersDev: false`, zero public routes, reachable only via private Workers RPC `env.OIDC_GATEWAY`). Every Durable Object and Workflow entrypoint is a thin shell translating storage/RPC calls into pure core functions.
 3. **End-to-End Type Safety Across Worker, Runner Container, and Web UI:**  
    - `apps/control-plane` and `apps/runner-daemon` share `packages/runner-port` wire contracts.
    - `apps/control-plane` and `apps/web` share `packages/domain` projection DTOs and WebSocket delta schemas.
@@ -28,7 +28,7 @@ To keep domain invariants fast to test, portable across `workerd` and offline CL
 ## 2. Monorepo Directory Layout
 
 ```text
-tfclone/
+terroir/
 ├── .github/
 │   └── workflows/
 │       ├── ci.yml                      # lint, format, typecheck, Tier 1 workerd tests, Tier 2 TF E2E
@@ -41,7 +41,7 @@ tfclone/
 ├── tsconfig.json                       # Root TypeScript project references
 │
 ├── packages/                           # PURE TYPESCRIPT CORE (ZERO @cloudflare/* OR node:* IMPORTS)
-│   ├── domain/                         # @tfclone/domain
+│   ├── domain/                         # @terroir/domain
 │   │   ├── src/
 │   │   │   ├── ids.ts                  # Branded ULID IDs (ws-*, prj-*, run-*, sv-*, cv-*, var-*, etc.)
 │   │   │   ├── run-state-machine.ts    # TFC run/plan/apply transitions & terminal invariants
@@ -55,7 +55,7 @@ tfclone/
 │   │   │   └── sync-protocol.ts        # OrgHubDO <-> TanStack DB delta frames & cursor types
 │   │   └── test/                       # Pure millisecond Vitest unit tests
 │   │
-│   ├── crypto/                         # @tfclone/crypto (WebCrypto ONLY — small-secret envelopes & hashing)
+│   ├── crypto/                         # @terroir/crypto (WebCrypto ONLY — small-secret envelopes & hashing)
 │   │   ├── src/
 │   │   │   ├── keyring.ts              # Keyring port interface (resolve(keyId), activeKeyId())
 │   │   │   ├── envelope.ts             # WebCrypto AES-256-GCM envelope wrap/unwrap + AAD (DO SQLite/D1 secrets)
@@ -63,7 +63,7 @@ tfclone/
 │   │   │   └── hash.ts                 # SHA-256 hex/base64url helpers & timingSafeEqual
 │   │   └── test/                       # Envelope tamper, AAD mismatch, & DEK re-wrap rotation tests
 │   │
-│   ├── tfe-protocol/                   # @tfclone/tfe-protocol
+│   ├── tfe-protocol/                   # @terroir/tfe-protocol
 │   │   ├── src/
 │   │   │   ├── discovery.ts            # /.well-known/terraform.json (tfe.v2*, state.v2, login.v1)
 │   │   │   ├── headers.ts              # TFP-API-Version: 2.6, X-RateLimit-*, Content-Type constants
@@ -75,7 +75,7 @@ tfclone/
 │   │   │   └── schemas/                # Zod/Standard-Schema request/response contracts per resource
 │   │   └── test/
 │   │
-│   ├── rbac/                           # @tfclone/rbac
+│   ├── rbac/                           # @terroir/rbac
 │   │   ├── src/
 │   │   │   ├── roles.ts                # OrgRole, ProjectPreset, granular PermissionFlag bitmask/set
 │   │   │   ├── authorizer.ts           # Centralized 3-tier Authorizer (Org -> Team -> Project -> WS)
@@ -83,15 +83,16 @@ tfclone/
 │   │   │   └── refusal.ts              # Strict 401 vs 403 refusal policy (never 404/204 on state auth)
 │   │   └── test/                       # Exhaustive RBAC & 401/403 refusal matrix tests
 │   │
-│   ├── oidc/                           # @tfclone/oidc
+│   ├── oidc/                           # @terroir/oidc
 │   │   ├── src/
-│   │   │   ├── issuer.ts               # /.well-known/openid-configuration & /.well-known/jwks.json
-│   │   │   ├── workload-jwt.ts         # RS256 TFC_WORKLOAD_IDENTITY_TOKEN minter (explicit kid)
-│   │   │   ├── provider-templates.ts   # AWS STS, GCP WIF, Anthropic, OpenAI, Custom claim templates
-│   │   │   └── access-verifier.ts      # Cf-Access-Jwt-Assertion RS256 JWKS verifier (iss/aud/exp)
-│   │   └── test/
+│   │   │   ├── audience.ts             # Per-workspace+phase & per-project+phase audience/bindingKey resolver
+│   │   │   ├── sts-exchange.ts         # AWS STS AssumeRoleWithWebIdentity, GCP STS+IAM & RFC 8693 codecs
+│   │   │   ├── provider-templates.ts   # AWS STS, GCP WIF, Anthropic, OpenAI, Custom loopback cred templates
+│   │   │   ├── access-verifier.ts      # Cf-Access-Jwt-Assertion RS256 JWKS verifier (iss/aud/exp)
+│   │   │   └── github-oidc-verifier.ts # GitHub Actions RS256 OIDC JWKS verifier & trust-rule matcher
+│   │   └── test/                       # Offline STS exchange & JWKS verification tests (fake getToken())
 │   │
-│   └── runner-port/                    # @tfclone/runner-port
+│   └── runner-port/                    # @terroir/runner-port
 │       ├── src/
 │       │   ├── provider.ts             # RunnerProvider port (startPhase, streamLogs, cancel, health)
 │       │   ├── wire-protocol.ts        # DO <-> RunnerDaemon /execute, /cancel, NDJSON log frames
@@ -99,7 +100,7 @@ tfclone/
 │       └── test/
 │
 ├── apps/                               # RUNTIME ADAPTERS & DEPLOYABLE APPLICATIONS
-│   ├── control-plane/                  # @tfclone/control-plane (Main Cloudflare Worker + DOs + Workflows)
+│   ├── control-plane/                  # @terroir/control-plane (Main Cloudflare Worker + DOs + Workflows)
 │   │   ├── cloudflare.config.ts        # Typed cf/config declaring all DOs, Workflows, Containers, R2, D1
 │   │   ├── migrations/                 # Bounded D1 SQL migrations (0001_initial.sql, ...)
 │   │   ├── containers/
@@ -107,17 +108,16 @@ tfclone/
 │   │   ├── src/
 │   │   │   ├── index.ts                # Worker fetch/scheduled entrypoint + DO & Workflow re-exports
 │   │   │   ├── http/
-│   │   │   │   ├── app.ts              # Hono router mounting /api/v2/*, /oauth/*, /.well-known/*, /ws/*
+│   │   │   │   ├── app.ts              # Hono router mounting /api/v2/*, /oauth/*, /.well-known/terraform.json, /ws/*, /internal/*
 │   │   │   │   ├── middleware/
-│   │   │   │   │   ├── d1-session.ts   # D1 withSession() + X-TFClone-D1-Bookmark / Cookie middleware
+│   │   │   │   │   ├── d1-session.ts   # D1 withSession() + X-Terroir-D1-Bookmark / Cookie middleware
 │   │   │   │   │   ├── auth.ts         # Cf-Access-Jwt-Assertion + Bearer SHA-256 token auth
 │   │   │   │   │   ├── rbac.ts         # Authorizer wiring + defense-in-depth context propagation
 │   │   │   │   │   └── audit.ts        # Async AuditSinkDO event emission helper
-│   │   │   │   └── routes/             # tfe.v2, state.v2, login.v1, oidc, webhooks/github, ui-api
-│   │   │   ├── actors/                 # Noun-per-DO SQLite Durable Objects
+│   │   │   │   └── routes/             # tfe.v2, state.v2, login.v1, ci/token-exchange, internal/tf-credentials, ui-api
+│   │   │   ├── actors/                 # 7 Noun-per-DO SQLite Durable Objects (v1.0; RepoDO deferred post-1.0)
 │   │   │   │   ├── project-do.ts       # ProjectDO
 │   │   │   │   ├── workspace-do.ts     # WorkspaceDO (locks, CAS state, FIFO queue, vars, drift)
-│   │   │   │   ├── repo-do.ts          # RepoDO (webhooks, routing, PR runs, comment upsert)
 │   │   │   │   ├── run-do.ts           # RunDO (run state machine + hot streaming logs -> R2)
 │   │   │   │   ├── variable-set-do.ts  # VariableSetDO
 │   │   │   │   ├── runner-do.ts        # RunnerDO (@cloudflare/containers Container subclass)
@@ -134,23 +134,38 @@ tfclone/
 │   │   │       └── cf-container-runner.ts   # CloudflareContainerRunner implementing RunnerProvider
 │   │   └── test/                       # Tier 1 @cloudflare/vitest-pool-workers integration tests
 │   │
-│   ├── web/                            # @tfclone/web (TanStack Start + TanStack DB + React 19 SPA)
+│   ├── oidc-gateway/                   # @terroir/oidc-gateway (Isolated Outbound OIDC Gateway Worker)
+│   │   ├── cloudflare.config.ts        # workersDev: false, NO public routes; static oidcToken / federatedCredential bindings
+│   │   ├── src/
+│   │   │   ├── index.ts                # WorkerEntrypoint RPC: mintRunCredentials() -> AWS/GCP STS & RFC 8693 exchange
+│   │   │   └── sts-clients.ts          # Exchanges 5-min Cloudflare OIDC JWT -> short-lived cloud session credentials
+│   │   └── test/                       # Offline Vitest unit tests injecting fake getToken()
+│   │
+│   ├── web/                            # @terroir/web (TanStack Start + TanStack DB + React 19 SPA)
 │   │   ├── vite.config.ts              # Vite + TanStack Start + Tailwind v4 build -> static assets
 │   │   └── src/
 │   │       ├── sync/                   # OrgHubDO WebSocket transport + TanStack DB collections
 │   │       ├── routes/                 # Projects, Workspaces, Runs, State Explorer, Drift, Settings
 │   │       └── components/             # Command palette (⌘K), virtualized RunLogViewer, DiffViewer
 │   │
-│   ├── runner-daemon/                  # @tfclone/runner-daemon (HTTP daemon inside Container microVM)
+│   ├── runner-daemon/                  # @terroir/runner-daemon (HTTP daemon inside Container microVM)
 │   │   └── src/
 │   │       ├── server.ts               # Loopback :8080 /execute & /cancel server (esbuild bundled)
-│   │       ├── executor.ts             # Injects backend "http" (tfc_exec_ token), writes /dev/shm OIDC (0600)
+│   │       ├── executor.ts             # Injects backend "http" (tfc_exec_) + gateway STS creds & loopback refresh URI (no raw OIDC JWT)
 │   │       └── relay.ts                # Streams NDJSON logs to RunDO (zero R2 creds / zero keys in container)
 │   │
-│   └── cli/                            # @tfclone/cli (Operator Bootstrap & Break-Glass Recovery CLI)
+│   └── cli/                            # @terroir/cli (Operator Bootstrap & Break-Glass Recovery CLI)
 │       └── src/
-│           ├── index.ts                # `tfclone bootstrap`, `tfclone recovery pull-state` (v1.1: `tfclone rotate`)
+│           ├── index.ts                # `terroir bootstrap`, `terroir recovery pull-state` (v1.1: `terroir rotate`)
 │           └── r2-s3-ssec-client.ts    # Thin S3 SSE-C wrapper (or use stock `aws s3api` / TF `backend "s3"`)
+│
+├── actions/                            # FIRST-PARTY REUSABLE GITHUB ACTIONS (Inbound OIDC CI)
+│   ├── terroir-auth/                   # Exchanges GitHub OIDC JWT -> 15-min `tfc_ci_` Bearer token
+│   │   ├── action.yml
+│   │   └── src/index.ts
+│   └── terroir-run/                    # Uploads Config Version, runs plan/apply, posts PR comment & Check Run
+│       ├── action.yml
+│       └── src/index.ts
 │
 ├── infra/
 │   └── bootstrap/                      # Self-hosting Day-0 -> Day-2 Terraform configuration
@@ -178,7 +193,8 @@ Dependencies strictly flow **downward**. Pure domain packages may depend only on
 ```mermaid
 flowchart TD
     subgraph Apps["Runtime Shells & Deployable Apps"]
-        CP["apps/control-plane<br/>(Worker, 8 Noun DOs, 3 v1.0 Workflows)"]
+        CP["apps/control-plane<br/>(Worker, 7 Noun DOs, 3 v1.0 Workflows)<br/>Zero oidc_tokens bindings"]
+        OGW["apps/oidc-gateway<br/>(Isolated Worker · workersDev: false<br/>Cloudflare Managed OIDC -> STS Exchange)"]
         WEB["apps/web<br/>(TanStack Start + TanStack DB)"]
         RD["apps/runner-daemon<br/>(Container MicroVM Daemon)"]
         CLI["apps/cli<br/>(Bootstrap & Break-Glass CLI)"]
@@ -187,16 +203,17 @@ flowchart TD
     subgraph Core["Pure TypeScript Core (Zero @cloudflare/* or node:* Imports)"]
         TFE["packages/tfe-protocol<br/>(JSON:API, STX/ETX, PKCE, Signed URLs)"]
         RBAC["packages/rbac<br/>(3-Tier Authorizer, 401/403 Refusal)"]
-        OIDC["packages/oidc<br/>(TFC OIDC Issuer, Access JWKS)"]
+        OIDC["packages/oidc<br/>(STS Exchange, Audience, Access & GitHub JWKS)"]
         RPORT["packages/runner-port<br/>(RunnerProvider Port, Wire NDJSON)"]
         DOM["packages/domain<br/>(State Machines, CAS, Diffs, DAG, Glob)"]
         CRY["packages/crypto<br/>(AES-256-GCM Envelopes, MD5, SHA-256)"]
     end
 
     subgraph Platform["Cloudflare Platform Primitives"]
-        CF["workerd / D1 Read Replication / DO SQLite<br/>R2 / Workflows / Containers / Secrets Store"]
+        CF["workerd / D1 Read Replication / DO SQLite<br/>R2 / Workflows / Containers / Secrets Store<br/>Cloudflare Managed OIDC (oidc.cloudflare.com)"]
     end
 
+    CP -.->|"Private RPC<br/>env.OIDC_GATEWAY"| OGW
     CP --> TFE
     CP --> RBAC
     CP --> OIDC
@@ -204,6 +221,10 @@ flowchart TD
     CP --> DOM
     CP --> CRY
     CP --> CF
+
+    OGW --> OIDC
+    OGW --> DOM
+    OGW --> CF
 
     WEB --> DOM
     WEB --> TFE
@@ -226,16 +247,17 @@ flowchart TD
 
 | Package | Allowed Internal Workspace Deps | Allowed External / Runtime APIs | Explicitly Forbidden |
 | :--- | :--- | :--- | :--- |
-| `@tfclone/domain` | *(none)* | ES2024 stdlib, `zod` | `cloudflare:*`, `@cloudflare/*`, `node:*`, DOM |
-| `@tfclone/crypto` | `@tfclone/domain` | WebCrypto (`crypto.subtle`) | `cloudflare:*`, `@cloudflare/*`, `node:*` |
-| `@tfclone/rbac` | `@tfclone/domain` | ES2024 stdlib | `cloudflare:*`, `@cloudflare/*`, `node:*` |
-| `@tfclone/oidc` | `@tfclone/domain`, `@tfclone/crypto` | WebCrypto (`crypto.subtle`) | `cloudflare:*`, `@cloudflare/*`, `node:*` |
-| `@tfclone/tfe-protocol` | `@tfclone/domain`, `@tfclone/crypto` | ES2024 stdlib, `zod`, WebCrypto | `cloudflare:*`, `@cloudflare/*`, `node:*` |
-| `@tfclone/runner-port` | `@tfclone/domain` | Web Streams (`TransformStream`) | `cloudflare:*`, `@cloudflare/*`, `node:*` |
-| `@tfclone/control-plane` | All `@tfclone/*` packages | `cloudflare:workers`, `@cloudflare/containers`, `cf/config`, `hono` | `wrangler` runtime imports, `apps/cli` |
-| `@tfclone/web` | `@tfclone/domain`, `@tfclone/tfe-protocol` | React 19, `@tanstack/react-db`, `@tanstack/react-start` | `cloudflare:*`, `@cloudflare/*`, `packages/crypto` secret unwrapping |
-| `@tfclone/runner-daemon` | `@tfclone/runner-port`, `@tfclone/crypto` | Node.js `>= 22` (`node:child_process`, `node:http`, `node:fs`) | `cloudflare:*`, `@cloudflare/*`, `packages/rbac` |
-| `@tfclone/cli` | `@tfclone/crypto`, `@tfclone/domain` | Node.js `>= 22`, `aws4fetch` | `cloudflare:workers`, `@cloudflare/containers` |
+| `@terroir/domain` | *(none)* | ES2024 stdlib, `zod` | `cloudflare:*`, `@cloudflare/*`, `node:*`, DOM |
+| `@terroir/crypto` | `@terroir/domain` | WebCrypto (`crypto.subtle`) | `cloudflare:*`, `@cloudflare/*`, `node:*` |
+| `@terroir/rbac` | `@terroir/domain` | ES2024 stdlib | `cloudflare:*`, `@cloudflare/*`, `node:*` |
+| `@terroir/oidc` | `@terroir/domain`, `@terroir/crypto` | WebCrypto (`crypto.subtle`) | `cloudflare:*`, `@cloudflare/*`, `node:*` |
+| `@terroir/tfe-protocol` | `@terroir/domain`, `@terroir/crypto` | ES2024 stdlib, `zod`, WebCrypto | `cloudflare:*`, `@cloudflare/*`, `node:*` |
+| `@terroir/runner-port` | `@terroir/domain` | Web Streams (`TransformStream`) | `cloudflare:*`, `@cloudflare/*`, `node:*` |
+| `@terroir/control-plane` | All `@terroir/*` packages | `cloudflare:workers`, `@cloudflare/containers`, `cf/config`, `hono` | `wrangler` runtime imports, `apps/cli`, direct `oidc_tokens` bindings (must call `env.OIDC_GATEWAY` RPC) |
+| `@terroir/oidc-gateway` | `@terroir/oidc`, `@terroir/domain` | `cloudflare:workers`, `cf/config` (`bindings.oidcToken`, `bindings.federatedCredential`) | `wrangler`, `apps/control-plane`, D1/R2/Secrets Store bindings, public HTTP routes |
+| `@terroir/web` | `@terroir/domain`, `@terroir/tfe-protocol` | React 19, `@tanstack/react-db`, `@tanstack/react-start` | `cloudflare:*`, `@cloudflare/*`, `packages/crypto` secret unwrapping |
+| `@terroir/runner-daemon` | `@terroir/runner-port`, `@terroir/crypto` | Node.js `>= 22` (`node:child_process`, `node:http`, `node:fs`) | `cloudflare:*`, `@cloudflare/*`, `packages/rbac` |
+| `@terroir/cli` | `@terroir/crypto`, `@terroir/domain` | Node.js `>= 22`, `aws4fetch` | `cloudflare:workers`, `@cloudflare/containers` |
 
 ---
 
@@ -250,6 +272,7 @@ Centralizes dependency versions via pnpm catalogs so every workspace package use
 packages:
   - "packages/*"
   - "apps/*"
+  - "actions/*"
   - "tests/*"
 
 catalog:
@@ -290,7 +313,7 @@ onlyBuiltDependencies:
 
 ```json
 {
-  "name": "tfclone-monorepo",
+  "name": "terroir-monorepo",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@10.12.1",
@@ -298,15 +321,15 @@ onlyBuiltDependencies:
     "node": ">=22.23.0"
   },
   "scripts": {
-    "dev": "pnpm --filter @tfclone/control-plane dev",
+    "dev": "pnpm --filter @terroir/control-plane dev",
     "build": "pnpm -r --workspace-concurrency=4 build",
     "typecheck": "tsc --build --noEmit",
     "lint": "oxlint --config .oxlintrc.json --deny-warnings",
     "format": "oxfmt --config .oxfmtrc.json --write .",
     "format:check": "oxfmt --config .oxfmtrc.json --check .",
     "test:unit": "pnpm --filter './packages/*' test",
-    "test:worker": "pnpm --filter @tfclone/control-plane test",
-    "test:e2e": "pnpm --filter @tfclone/e2e test",
+    "test:worker": "pnpm --filter @terroir/control-plane test",
+    "test:e2e": "pnpm --filter @terroir/e2e test",
     "verify": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test:unit && pnpm test:worker"
   }
 }
@@ -395,7 +418,7 @@ Enforces strict correctness, security rules, and **compile-time architectural bo
         "patterns": [
           {
             "group": ["wrangler", "wrangler/*"],
-            "message": "tfclone uses typed cloudflare.config.ts and cf CLI — never import wrangler."
+            "message": "terroir uses typed cloudflare.config.ts and cf CLI — never import wrangler."
           }
         ]
       }
@@ -425,7 +448,7 @@ Enforces strict correctness, security rules, and **compile-time architectural bo
                 "message": "Pure core packages MUST use standard Web APIs (WebCrypto, WHATWG Streams) rather than Node.js built-ins."
               },
               {
-                "group": ["@tfclone/control-plane", "@tfclone/web", "@tfclone/runner-daemon", "@tfclone/cli"],
+                "group": ["@terroir/control-plane", "@terroir/oidc-gateway", "@terroir/web", "@terroir/runner-daemon", "@terroir/cli"],
                 "message": "Pure core packages MUST NOT depend on application shells."
               }
             ]
@@ -464,7 +487,7 @@ Enforces strict correctness, security rules, and **compile-time architectural bo
           {
             "patterns": [
               {
-                "group": ["@tfclone/crypto", "@tfclone/oidc", "@tfclone/runner-port"],
+                "group": ["@terroir/crypto", "@terroir/oidc", "@terroir/runner-port"],
                 "message": "Browser code must never import server-side cryptography, OIDC signing, or runner control packages."
               }
             ]
@@ -513,7 +536,7 @@ Enforces strict correctness, security rules, and **compile-time architectural bo
       ["parent", "sibling", "index"],
       ["type"]
     ],
-    "internalPattern": ["^@tfclone/"],
+    "internalPattern": ["^@terroir/"],
     "newlinesBetween": true
   },
   "ignorePatterns": [
@@ -529,7 +552,7 @@ Enforces strict correctness, security rules, and **compile-time architectural bo
 
 ## 6. Concrete `cloudflare.config.ts` (`cf/config`)
 
-All eight Noun Durable Objects, three v1.0 Cloudflare Workflows (`KeyRotationWorkflow` deferred to v1.1), single lean ephemeral Terraform Runner Container (`containers/tf-runner/Dockerfile` with `schedulingPolicy: "durable-object"`), D1 database (with Global Read Replication enabled on the D1 resource), separated R2 buckets (`STATE_BUCKET`, `ARTIFACTS_BUCKET`, and immutable `AUDIT_BUCKET`), and the single active Secrets Store Hybrid PQ root key slot (`PQ_KEK_PRIV_V1`; `pq_kek_id` column retained for zero-migration v1.1 rotation) live in `apps/control-plane/cloudflare.config.ts`.
+All seven v1.0 Noun Durable Objects (`RepoDO` for GitHub App inbound webhooks is deferred post-1.0), three v1.0 Cloudflare Workflows (`KeyRotationWorkflow` deferred to v1.1), single lean ephemeral Terraform Runner Container (`containers/tf-runner/Dockerfile` with `schedulingPolicy: "durable-object"`), D1 database (with Global Read Replication enabled on the D1 resource), separated R2 buckets (`STATE_BUCKET`, `ARTIFACTS_BUCKET`, and immutable `AUDIT_BUCKET`), and the single active Secrets Store Hybrid PQ root key slot (`PQ_KEK_PRIV_V1`; `pq_kek_id` column retained for zero-migration v1.1 rotation) live in `apps/control-plane/cloudflare.config.ts`.
 
 > **Loopback Bindings via `ctx.exports`:** With `compatibilityDate: "2026-12-16"` (`>= 2025-11-17`), every class declared under `worker.exports` is automatically exposed on `ctx.exports.<ClassName>` inside the Worker, Durable Objects, and Workflows — eliminating redundant self-bindings in `env` and guaranteeing clean Preview environment isolation.
 
@@ -554,7 +577,7 @@ import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
  * or `cf deploy` for new Terraform releases (~1–3s cold-start tradeoff, mitigated by R2 cache).
  */
 const tfRunner = defineContainer({
-  name: "tfclone-runner",
+  name: "terroir-runner",
   schedulingPolicy: "durable-object",
   observability: { enabled: true },
   dockerfile: "./containers/tf-runner/Dockerfile",
@@ -564,13 +587,13 @@ export default defineConfig(({ mode, isPreview }) => {
   const isProd = mode === "production" && !isPreview;
   const suffix = isProd ? "" : `-${mode ?? "dev"}`;
   const secretsStoreId = process.env.CF_SECRETS_STORE_ID ?? "local-secrets-store";
-  const hostname = process.env.TFCLONE_HOSTNAME ?? "tf.example.internal";
+  const hostname = process.env.TERROIR_HOSTNAME ?? "tf.example.internal";
 
   return {
     containers: [tfRunner],
 
     worker: {
-      name: `tfclone-control-plane${suffix}`,
+      name: `terroir-control-plane${suffix}`,
       entrypoint,
       compatibilityDate: "2026-12-16",
       // `webcrypto_modern_algorithms` enables native C++ ML-KEM-768/1024 & ML-DSA in `crypto.subtle`
@@ -587,10 +610,10 @@ export default defineConfig(({ mode, isPreview }) => {
         directory: "../web/dist/client",
         notFoundHandling: "single-page-application",
         runWorkerFirst: [
-          "/api/*",
+          "/api/*", // Covers /api/v2/* TFC API and /api/v1/ci/token-exchange (GitHub Actions OIDC)
           "/oauth/*",
           "/.well-known/*",
-          "/webhooks/*",
+          "/signed/*",
           "/ws/*",
           "/internal/*",
         ],
@@ -621,7 +644,7 @@ export default defineConfig(({ mode, isPreview }) => {
                 email: "platform-admin@example.internal",
                 name: "Local Platform Admin",
                 sub: "dev-user-00000000-0000-0000-0000-000000000001",
-                groups: ["tfclone-owners", "platform-engineering"],
+                groups: ["terroir-owners", "platform-engineering"],
               },
             },
           }
@@ -632,10 +655,9 @@ export default defineConfig(({ mode, isPreview }) => {
        * Accessed in-Worker via strongly typed `ctx.exports.<Name>`.
        */
       exports: {
-        // --- 8 Noun Durable Objects ---
+        // --- 7 Noun Durable Objects (v1.0; RepoDO for GitHub App webhooks deferred post-1.0) ---
         ProjectDO: exports.durableObject({ storage: "sqlite" }),
         WorkspaceDO: exports.durableObject({ storage: "sqlite" }),
-        RepoDO: exports.durableObject({ storage: "sqlite" }),
         RunDO: exports.durableObject({ storage: "sqlite" }),
         VariableSetDO: exports.durableObject({ storage: "sqlite" }),
         RunnerDO: exports.durableObject({
@@ -649,7 +671,7 @@ export default defineConfig(({ mode, isPreview }) => {
         // Note: `KeyRotationWorkflow` is deferred to Post-1.0 (v1.1); all schemas retain `pq_kek_id`
         // so adding automated rotation in v1.1 requires zero database schema migrations.
         TerraformRunWorkflow: exports.workflow({
-          name: `tfclone-run${suffix}`,
+          name: `terroir-run${suffix}`,
           limits: { steps: 1000 },
           concurrency: { limit: 100 },
           defaultRetention: {
@@ -659,7 +681,7 @@ export default defineConfig(({ mode, isPreview }) => {
         }),
 
         DriftDetectionWorkflow: exports.workflow({
-          name: `tfclone-drift${suffix}`,
+          name: `terroir-drift${suffix}`,
           limits: { steps: 500 },
           concurrency: { limit: 50 },
           // Evaluates due workspace cron schedules every 15 minutes
@@ -671,7 +693,7 @@ export default defineConfig(({ mode, isPreview }) => {
         }),
 
         OrphanSweepWorkflow: exports.workflow({
-          name: `tfclone-orphan-sweep${suffix}`,
+          name: `terroir-orphan-sweep${suffix}`,
           limits: { steps: 1000 },
           concurrency: { limit: 1 },
           // Hourly sweep of failed-CAS R2 state orphans & expired PKCE codes
@@ -688,26 +710,26 @@ export default defineConfig(({ mode, isPreview }) => {
         APP_ORIGIN: bindings.text(
           isProd ? `https://${hostname}` : "http://localhost:8787",
         ),
-        ORG_NAME: bindings.text(process.env.TFCLONE_ORG_NAME ?? "acme"),
+        ORG_NAME: bindings.text(process.env.TERROIR_ORG_NAME ?? "acme"),
         ACCESS_TEAM_DOMAIN: bindings.text(
           process.env.CF_ACCESS_TEAM_DOMAIN ?? "acme.cloudflareaccess.com",
         ),
         ACCESS_AUD: bindings.text(process.env.CF_ACCESS_AUD ?? "local-dev-access-aud"),
-        ACTIVE_PQ_KEK_ID: bindings.text(process.env.TFCLONE_ACTIVE_PQ_KEK_ID ?? "v1"),
+        ACTIVE_PQ_KEK_ID: bindings.text(process.env.TERROIR_ACTIVE_PQ_KEK_ID ?? "v1"),
 
         // --- Bounded Org Relational DB (D1 with Global Read Replication) ---
         // Read replication (`read_replication.mode = "auto"`) is provisioned on the D1
         // database via infra/bootstrap Terraform (`cloudflare_d1_database`) or
         // `cf d1 update <db> --read-replication-mode auto` and consumed via `env.DB.withSession()`.
-        DB: bindings.d1({ name: `tfclone-org-db${suffix}` }),
+        DB: bindings.d1({ name: `terroir-org-db${suffix}` }),
 
         // --- Unbounded Object Storage (R2) ---
         // 1) Raw Terraform `.tfstate` JSON & outputs encrypted via R2 native SSE-C (`ssecKey`)
-        STATE_BUCKET: bindings.r2({ name: `tfclone-state${suffix}` }),
+        STATE_BUCKET: bindings.r2({ name: `terroir-state${suffix}` }),
         // 2) Plan binaries, plan JSON, config tarballs, archived run logs & line indexes (SSE-C)
-        ARTIFACTS_BUCKET: bindings.r2({ name: `tfclone-artifacts${suffix}` }),
+        ARTIFACTS_BUCKET: bindings.r2({ name: `terroir-artifacts${suffix}` }),
         // 3) Dedicated immutable bucket for time-partitioned Audit Logs (supports WORM/retention locks)
-        AUDIT_BUCKET: bindings.r2({ name: `tfclone-audit${suffix}` }),
+        AUDIT_BUCKET: bindings.r2({ name: `terroir-audit${suffix}` }),
 
         // --- Cloudflare Secrets Store: Unified Hybrid Post-Quantum Root Key Slot (X-Wing: ML-KEM-768 + X25519) ---
         // Stores only the 32-byte X-Wing master decapsulation seed (44B base64; 65 KB limit / 100-secret quota).
@@ -717,14 +739,18 @@ export default defineConfig(({ mode, isPreview }) => {
         // cleanly in Post-1.0 (v1.1) using the existing `pq_kek_id` column with zero schema migrations.
         PQ_KEK_PRIV_V1: bindings.secretsStoreSecret({
           storeId: secretsStoreId,
-          secretName: `tfclone-pq-kek-priv-v1${suffix}`,
+          secretName: `terroir-pq-kek-priv-v1${suffix}`,
         }),
+
+        // --- Private Service Binding to Isolated Outbound OIDC Gateway Worker ---
+        // terroir-control-plane itself holds ZERO `oidc_tokens` bindings!
+        // All outbound cloud STS / RFC 8693 token exchanges flow strictly over private Workers RPC.
+        OIDC_GATEWAY: bindings.worker({ worker: `terroir-oidc-gateway${suffix}` }),
 
         // --- Worker-Scoped Secrets ---
         // Dedicated HMAC signing secret for /signed/* CLI state/config/log download & upload URLs (32B base64)
+        // (Zero GitHub App private keys, zero GITHUB_WEBHOOK_SECRET, and zero self-hosted OIDC RSA signing keys in v1.0)
         SIGNED_URL_HMAC_SECRET: bindings.secret(),
-        // Fallback org-level GitHub App webhook secret (per-repo secrets live envelope-encrypted in D1)
-        GITHUB_WEBHOOK_SECRET: bindings.secret(),
       },
 
       triggers: [
@@ -736,7 +762,70 @@ export default defineConfig(({ mode, isPreview }) => {
 });
 ```
 
-### 6.1 Worker Entrypoint Re-Export Contract (`apps/control-plane/src/index.ts`)
+### 6.1 Isolated Outbound OIDC Gateway Config (`apps/oidc-gateway/cloudflare.config.ts`)
+
+Following Cloudflare's official Custom Provider Gateway pattern (`https://developers.cloudflare.com/workers/configuration/federated-credentials/custom-provider-gateways/`), `terroir-oidc-gateway` is deployed as a **separate, private Worker** with `workersDev: false` and **zero public routes or custom domains**. It is reachable exclusively via the private `env.OIDC_GATEWAY` Workers RPC Service Binding from `terroir-control-plane`.
+
+- **Zero Self-Hosted Signing Keys or JWKS:** 100% of outbound OIDC cryptographic authority is provided by Cloudflare's Managed OIDC Issuer (`https://oidc.cloudflare.com/accounts/<ACCOUNT_ID>`, and `/federated` for built-in `federatedCredential` bindings).
+- **Audience Scaling Rule:** Declare static per-workspace + phase audiences (`terroir:<org>:<project>:<workspace>:<plan|apply>`) for small-to-medium orgs, or switch to per-project + phase audiences (`terroir:<org>:<project>:<plan|apply>`) at **>40 workspaces** to stay comfortably under AWS IAM's **100 `client_id_list` audiences/provider** limit and GCP WIF's **50 `allowed_audiences`/provider** limit.
+- **Declarative Sync with `bootstrap` Terraform:** `infra/bootstrap` manages these static `oidcToken` bindings alongside the matching AWS/GCP trust policies in a single unified apply (see [Doc 07](./07-bootstrap-and-terraform-module.md)).
+
+```typescript
+// apps/oidc-gateway/cloudflare.config.ts
+import { bindings, defineConfig } from "cf/config";
+import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
+
+export default defineConfig(({ mode, isPreview }) => {
+  const isProd = mode === "production" && !isPreview;
+  const suffix = isProd ? "" : `-${mode ?? "dev"}`;
+
+  return {
+    worker: {
+      name: `terroir-oidc-gateway${suffix}`,
+      entrypoint,
+      compatibilityDate: "2026-12-16",
+      // CRITICAL: Strictly private — zero public routes, zero workers.dev exposure.
+      // Reachable ONLY via private Workers RPC Service Binding `env.OIDC_GATEWAY` from terroir-control-plane.
+      workersDev: false,
+
+      observability: {
+        enabled: true,
+        redactQueryString: true,
+        logs: { enabled: true, headSamplingRate: 1, invocationLogs: true },
+        traces: { enabled: true, headSamplingRate: isProd ? 0.1 : 1 },
+      },
+
+      env: {
+        // Static per-workspace + phase (or per-project + phase at >40 workspaces) Managed OIDC bindings.
+        // Cloudflare signs each JWT with `iss = https://oidc.cloudflare.com/accounts/<ACCOUNT_ID>`,
+        // `sub = worker:<GATEWAY_WORKER_ID>` (`:dev` in remote local dev), and `exp = iat + 300` (5 min).
+        // `terroir-oidc-gateway` exchanges the 5-min JWT immediately with AWS/GCP STS or RFC 8693
+        // and NEVER returns the raw OIDC JWT to callers or runner containers!
+        OIDC_CORE_NET_PROD_PLAN: bindings.oidcToken({
+          audience: "terroir:acme:core-networking:prod-us-east-1:plan",
+          alg: "RS256",
+          dev: { remote: true },
+        }),
+        OIDC_CORE_NET_PROD_APPLY: bindings.oidcToken({
+          audience: "terroir:acme:core-networking:prod-us-east-1:apply",
+          alg: "RS256",
+          dev: { remote: true },
+        }),
+
+        // Optional built-in federatedCredential bindings (uses `/federated` issuer) for Anthropic/OpenAI/direct calls
+        // FED_ANTHROPIC_OPS: bindings.federatedCredential({
+        //   provider: "anthropic",
+        //   organizationId: process.env.ANTHROPIC_ORG_ID!,
+        //   federationRuleId: process.env.ANTHROPIC_FEDERATION_RULE_ID!,
+        //   dev: { remote: true },
+        // }),
+      },
+    },
+  };
+});
+```
+
+### 6.2 Worker Entrypoint Re-Export Contract (`apps/control-plane/src/index.ts`)
 
 `cf/config` resolves every class declared in `worker.exports` directly from the ES module exports of `src/index.ts`:
 
@@ -744,12 +833,12 @@ export default defineConfig(({ mode, isPreview }) => {
 // apps/control-plane/src/index.ts
 export { ProjectDO } from "./actors/project-do.ts";
 export { WorkspaceDO } from "./actors/workspace-do.ts";
-export { RepoDO } from "./actors/repo-do.ts";
 export { RunDO } from "./actors/run-do.ts";
 export { VariableSetDO } from "./actors/variable-set-do.ts";
 export { RunnerDO } from "./actors/runner-do.ts";
 export { OrgHubDO } from "./actors/org-hub-do.ts";
 export { AuditSinkDO } from "./actors/audit-sink-do.ts";
+// Post-1.0 (optional zero-workflow-file GitHub App webhooks): export { RepoDO } from "./actors/repo-do.ts";
 
 export { TerraformRunWorkflow } from "./workflows/terraform-run.ts";
 export { DriftDetectionWorkflow } from "./workflows/drift-detection.ts";
@@ -766,7 +855,7 @@ export default {
 } satisfies ExportedHandler<Env>;
 ```
 
-### 6.2 Safe Production Deployment & Rollout Flags
+### 6.3 Safe Production Deployment & Rollout Flags
 
 In-flight Terraform applies running inside `RunnerDO` containers and streaming logs through `RunDO` MUST NOT be forcefully reset during code deployments. All production deployments execute:
 
