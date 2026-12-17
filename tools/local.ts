@@ -85,6 +85,12 @@ const worker = {
   TERROIR_INSPECTOR_PORT: process.env.TERROIR_INSPECTOR_PORT,
   D1_DATABASE_ID: "00000000-0000-4000-8000-000000000001",
   ACCESS_TEAM_DOMAIN: issuer,
+  // Do not inherit another lane's mock identity provider. Only a test driver
+  // can opt into mock GitHub signing keys. The Access fixture returns 404.
+  GITHUB_OIDC_JWKS_URL:
+    process.argv[2] && process.env.TERROIR_TEST_GITHUB === "1"
+      ? "http://" + ip + ":" + process.env.TERROIR_MOCK_PORT + "/github"
+      : issuer + "/github",
   ACCESS_AUD: audience,
   OWNER_EMAIL: email,
   ORG_NAME: org,
@@ -231,6 +237,7 @@ try {
     );
     const child = launch(command, args, {
       ...base,
+      TERROIR_MOCK_PORT: process.env.TERROIR_MOCK_PORT,
       TERROIR_ACCESS_JWT: assertion,
       TERROIR_TOKEN: token.data.attributes.token,
       TERROIR_BOOT_TOKEN: boot,
