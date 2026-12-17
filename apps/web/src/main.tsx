@@ -46,6 +46,7 @@ import {
   useOrg,
   useRead,
   useSync,
+  ws,
   type Session,
 } from "./api";
 import { Badge, Data, Empty, Modal, SearchBox } from "./ui";
@@ -173,7 +174,7 @@ function Page({
     case "projects":
       return <Workspaces project={id} />;
     case "runs":
-      return <RunList />;
+      return id ? <RunAlias id={id} /> : <RunList />;
     case "drift":
       return <DriftPage />;
     case "variables":
@@ -191,34 +192,73 @@ function Page({
     case "oidc":
       return <Gateway />;
     default:
-      return (
-        <Empty title="Page unavailable">
-          <Link to="/workspaces">Back to workspaces</Link>
-        </Empty>
-      );
+      return <Unavailable />;
   }
 }
-// The provider links to /app/:org/workspaces/:name. Terraform prints
-// /app/:org/:name/runs/:id. Resolve names through the authenticated API;
-// a directory snapshot may be absent, stale or only partially visible.
+function Unavailable() {
+  return (
+    <Empty title="Page unavailable">
+      <Link to="/workspaces">Back to workspaces</Link>
+    </Empty>
+  );
+}
+
+function RunAlias({ id }: { id: string }) {
+  const target = useRead("/v2/runs/" + id);
+  if (target.status === 403 || target.status === 404) return <Unavailable />;
+  return (
+    <Data result={target}>
+      {({ data }) => {
+        const workspace = rel(data, "workspace");
+        return workspace ? (
+          <Navigate replace to={"/workspaces/" + workspace + "/runs/" + id} />
+        ) : (
+          <Unavailable />
+        );
+      }}
+    </Data>
+  );
+}
+
+// The provider and CLI use workspace names. The project links in the UI can
+// also use IDs. Check the current workspace and project before redirecting.
+const workspaceId = /^ws-[a-zA-Z0-9]{16}$/;
 function WorkspaceAlias({ pathname }: { pathname: string }) {
-  const { session } = useOrg();
+  const { session, projects, loading } = useOrg();
+  const app = pathname.startsWith("/app/");
   const prefix = "/app/" + encodeURIComponent(session.organization) + "/";
-  const suffix = pathname.startsWith(prefix) ? pathname.slice(prefix.length) : "";
+  const project = /^\/projects\/([\w -]+)\/(workspaces\/.+)$/.exec(pathname.replaceAll("%20", " "));
+  const suffix = app
+    ? pathname.startsWith(prefix)
+      ? pathname.slice(prefix.length)
+      : ""
+    : (project?.[2] ?? pathname.slice(1));
   const match =
     /^workspaces\/([\w-]+)(\/(?:runs(?:\/run-[\w-]+)?|state|variables|settings))?\/?$/.exec(
       suffix,
-    ) ?? /^([\w-]+)(\/runs\/run-[\w-]+)\/?$/.exec(suffix);
-  const target = useRead(match ? org(session) + "/workspaces/" + match[1] : "");
-  if (!match || target.status === 403 || target.status === 404)
-    return (
-      <Empty title="Page unavailable">
-        <Link to="/workspaces">Back to workspaces</Link>
-      </Empty>
-    );
+    ) ??
+    (app && /^([\w-]+)(\/runs\/run-[\w-]+)\/?$/.exec(suffix));
+  const target = useRead(
+    !match
+      ? ""
+      : !app && workspaceId.test(match[1])
+        ? ws(match[1])
+        : org(session) + "/workspaces/" + match[1],
+  );
+  if (!match || target.status === 403 || target.status === 404) return <Unavailable />;
   return (
     <Data result={target}>
-      {({ data }) => <Navigate replace to={"/workspaces/" + data.id + (match[2] ?? "")} />}
+      {({ data }) => {
+        const projectId = rel(data, "project");
+        if (
+          project &&
+          projectId !== project[1] &&
+          !projects.some((p) => p.id === projectId && p.attributes.name === project[1])
+        ) {
+          return loading ? <p role="status">Loading…</p> : <Unavailable />;
+        }
+        return <Navigate replace to={"/workspaces/" + data.id + (match[2] ?? "")} />;
+      }}
     </Data>
   );
 }
@@ -231,7 +271,14 @@ function Shell({ session, status }: { session: Session; status: string }) {
   const [menu, open] = useState(false);
   const [palette, show] = useState(false);
   const pathname = useLocation({ select: (l) => l.pathname });
-  const [path = "workspaces", id, tab, child] = pathname.split("/").filter(Boolean);
+  const normalized = pathname
+    .replace(/^\/settings\/(general|permissions|oidc|tokens|audit|github)(?=\/|$)/, "/$1")
+    .replace(/^\/variable-sets(?=\/|$)/, "/variables");
+  const [path = "workspaces", id, tab, child] = normalized.split("/").filter(Boolean);
+  const workspaceAlias =
+    path === "app" ||
+    (path === "projects" && tab === "workspaces") ||
+    (path === "workspaces" && id && !workspaceId.test(id));
   const page = path === "projects" || path === "app" ? "workspaces" : path;
   const title = navigation.find(([key]) => key === page)?.[1] ?? "Page unavailable";
   const detail =
@@ -375,7 +422,7 @@ function Shell({ session, status }: { session: Session; status: string }) {
               <p>{denied}</p>
               <button onClick={refresh}>Refresh access</button>
             </Empty>
-          ) : path === "app" ? (
+          ) : workspaceAlias ? (
             <WorkspaceAlias pathname={pathname} />
           ) : items.some(([key]) => key === page) &&
             [id, tab, child].every((part) => !part || /^[\w-]+$/.test(part)) ? (

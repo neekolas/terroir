@@ -181,9 +181,115 @@ export function RunList({ workspace, recent }: { workspace?: Resource; recent?: 
     </>
   );
 }
-export function RunDetail({ workspace, id }: { workspace: Resource; id: string }) {
+
+function Recovery({
+  workspace,
+  run,
+  recovery,
+}: {
+  workspace: Resource;
+  run: Resource;
+  recovery: NonNullable<Resource["attributes"]["recovery"]>;
+}) {
   const navigate = useNavigate();
-  const { session } = useOrg();
+  const { headId, receiptId, retryId, reconciled, expiresAt } = recovery;
+  const path = "/workspaces/" + workspace.id;
+  const consent = (
+    <>
+      {!recovery.stopped && (
+        <p>
+          This action attempts to stop the previous executor. Recovery can proceed only after the
+          executor has stopped.
+        </p>
+      )}
+      <Reason />
+      <CheckBox
+        name="ack"
+        label="I accept the risk of untracked or duplicate resources and outstanding credentials."
+        required
+      />
+    </>
+  );
+  const request = (form: FormData) => ({
+    reason: text(form, "reason"),
+    acknowledge: form.has("ack"),
+    headId,
+  });
+  return (
+    <Panel title={reconciled ? "Apply reconciled" : "Uncertain apply"}>
+      <div className="stack pad">
+        {reconciled ? (
+          <p>
+            This incident no longer blocks the run queue. Review the latest state and a fresh plan
+            before applying further changes.
+          </p>
+        ) : (
+          <p className="warning">
+            Resources may have changed since the last saved checkpoint. Credentials may still be
+            valid. Check your cloud inventory and inspect staged state before proceeding.
+          </p>
+        )}
+        <code>
+          Attempt {receiptId}
+          <br />
+          Checkpoint {headId ?? "None"}
+        </code>
+        {expiresAt && <p>Last credential expiry · {when(new Date(expiresAt).toISOString())}</p>}
+        <div className="row">
+          <Link to={path + "/state"}>Inspect state</Link>
+          {reconciled ? null : retryId ? (
+            <Link to={path + "/runs/" + retryId}>Open retry</Link>
+          ) : run.attributes.permissions?.["can-recover"] ? (
+            <>
+              <Action
+                label="Retry with fresh plan"
+                title="Retry uncertain apply"
+                danger
+                confirm={workspace.attributes.name}
+                submit={async (form) => {
+                  const { data } = await api(
+                    "/v2/runs/" + run.id + "/actions/retry",
+                    "POST",
+                    request(form),
+                  );
+                  await navigate({ to: path + "/runs/" + data.id });
+                }}
+              >
+                <p>
+                  This queues a fresh plan using the interrupted run’s configuration. Review it
+                  before applying.
+                </p>
+                {consent}
+              </Action>
+              <Action
+                label="Reconcile without retry"
+                title="Reopen the workspace without retrying?"
+                danger
+                confirm={workspace.attributes.name}
+                submit={(form) =>
+                  api(ws(workspace.id) + "/actions/reconcile", "POST", {
+                    ...request(form),
+                    receiptId,
+                  })
+                }
+              >
+                <p className="warning">
+                  This unblocks the run queue immediately. It leaves saved state unchanged and skips
+                  rerunning this configuration. Repair any missing state and review a fresh plan
+                  before applying.
+                </p>
+                {consent}
+              </Action>
+            </>
+          ) : (
+            <p>Only an authorized administrator can resolve this incident.</p>
+          )}
+        </div>
+      </div>
+    </Panel>
+  );
+}
+export function RunDetail({ workspace, id }: { workspace: Resource; id: string }) {
   const result = useRead("/v2/runs/" + id + "?include=plan,apply", false, 4000);
   const [phase, setPhase] = useState<string>();
   return (
@@ -204,9 +310,12 @@ export function RunDetail({ workspace, id }: { workspace: Resource; id: string }
         const source = current === "plan" ? plan : apply;
         const incomplete = source?.attributes["logs-incomplete"] ?? a["logs-incomplete"] ?? false;
         const canApply = a.permissions?.["can-apply"];
+        const deadline = a["decision-deadline"];
+        const expired = deadline && Date.parse(deadline) <= Date.now();
+        const drift = a["drifted-resources"];
+        const driftCount = a["drifted-resource-count"];
+        const commentRequired = a["approval-required-comment"] === true;
         const recovery = a.recovery;
-        const canRetry =
-          session.principal.owner || workspace.attributes.permissions?.["can-destroy"];
         return (
           <>
             <Panel
@@ -250,19 +359,29 @@ export function RunDetail({ workspace, id }: { workspace: Resource; id: string }
                       <p>This plan can no longer be applied.</p>
                     </Action>
                   )}
-                  {canApply && actions?.["is-confirmable"] && (
+                  {canApply && !expired && actions?.["is-confirmable"] && (
                     <Action
                       label="Confirm & apply"
                       primary
                       title={"Apply changes to " + workspace.attributes.name + "?"}
                       confirm={a["is-destroy"] ? workspace.attributes.name : undefined}
-                      submit={() => api(base + "apply", "POST", {})}
+                      submit={(form) =>
+                        api(base + "apply", "POST", { comment: text(form, "comment") })
+                      }
                     >
                       <code>{id}</code>
                       {plan && <Summary plan={plan} />}
                       <p>
                         Review this plan before approving. Applying changes can destroy resources.
                       </p>
+                      {deadline && <p>Decide by {when(deadline)}.</p>}
+                      <Field
+                        label={commentRequired ? "Approval comment" : "Approval comment (optional)"}
+                        name="comment"
+                        optional={!commentRequired}
+                        maxLength={2048}
+                        pattern=".*\S.*"
+                      />
                     </Action>
                   )}
                 </>
@@ -272,76 +391,40 @@ export function RunDetail({ workspace, id }: { workspace: Resource; id: string }
                 <div>
                   <code>{id}</code>
                   <p>Created {when(a["created-at"])}</p>
+                  {deadline && (
+                    <p className={expired ? "bad" : undefined}>
+                      {expired ? "Decision expired" : "Decide by"} {when(deadline)}
+                    </p>
+                  )}
                 </div>
                 {plan && <Summary plan={plan} />}
               </div>
             </Panel>
-            {recovery && (
-              <Panel title={recovery.reconciled ? "Apply reconciled" : "Uncertain apply"}>
-                <div className="stack pad">
-                  {recovery.reconciled ? (
-                    <p>
-                      A staged checkpoint was adopted. Review the latest state and a fresh plan
-                      before applying further changes.
-                    </p>
-                  ) : (
-                    <p className="warning">
-                      Resources may have changed since the last saved checkpoint. Credentials may
-                      still be valid. Check your cloud inventory and inspect staged state before
-                      proceeding.
-                    </p>
-                  )}
-                  <code>
-                    Attempt {recovery.receiptId}
-                    <br />
-                    Checkpoint {recovery.headId ?? "None"}
-                  </code>
-                  <div className="row">
-                    <Link to={"/workspaces/" + workspace.id + "/state"}>Inspect state</Link>
-                    {recovery.expiresAt && (
-                      <p>
-                        Last credential expiry · {when(new Date(recovery.expiresAt).toISOString())}
+            {recovery && <Recovery workspace={workspace} run={run} recovery={recovery} />}
+            {driftCount !== undefined && driftCount > 0 && (
+              <Panel title={"Resource drift · " + driftCount}>
+                {drift?.length ? (
+                  <>
+                    <Table headers={["Address", "Type", "Changes"]}>
+                      {drift.map((resource) => (
+                        <tr key={resource.address}>
+                          <td>
+                            <code>{resource.address}</code>
+                          </td>
+                          <td>{resource.type}</td>
+                          <td>{resource.actions.join(", ")}</td>
+                        </tr>
+                      ))}
+                    </Table>
+                    {drift.length < driftCount && (
+                      <p className="pad">
+                        Showing {drift.length} of {driftCount} resources.
                       </p>
                     )}
-                    {recovery.reconciled ? null : recovery.retryId ? (
-                      <Link to={"/workspaces/" + workspace.id + "/runs/" + recovery.retryId}>
-                        Open retry
-                      </Link>
-                    ) : canRetry ? (
-                      <Action
-                        label="Retry with fresh plan"
-                        title="Retry uncertain apply"
-                        danger
-                        confirm={workspace.attributes.name}
-                        submit={async (f) => {
-                          const { data } = await api(base + "retry", "POST", {
-                            reason: text(f, "reason"),
-                            acknowledge: true,
-                            headId: recovery.headId,
-                          });
-                          await navigate({
-                            to: "/workspaces/" + workspace.id + "/runs/" + data.id,
-                          });
-                        }}
-                      >
-                        {!recovery.stopped && (
-                          <p>
-                            The executor must be stopped and verified before a new plan starts. This
-                            action will attempt to stop it.
-                          </p>
-                        )}
-                        <Reason />
-                        <CheckBox
-                          name="ack"
-                          label="I accept the risk of untracked or duplicate resources and outstanding credentials."
-                          required
-                        />
-                      </Action>
-                    ) : (
-                      <p>Only an authorized administrator can retry.</p>
-                    )}
-                  </div>
-                </div>
+                  </>
+                ) : (
+                  <p className="pad">Details unavailable.</p>
+                )}
               </Panel>
             )}
             <Panel

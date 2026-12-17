@@ -55,6 +55,10 @@ export type Resource = {
     "log-read-url"?: string;
     "plan-only"?: boolean;
     "is-destroy"?: boolean;
+    "approval-required-comment"?: boolean;
+    "decision-deadline"?: string;
+    "drifted-resource-count"?: number;
+    "drifted-resources"?: { address: string; type: string; actions: string[] }[];
     recovery?: {
       receiptId: string;
       headId: string | null;
