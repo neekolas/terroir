@@ -1,0 +1,82 @@
+---
+title: Migrate bootstrap state
+description: Move the first local state into platform-bootstrap, prove the copy and verify a zero-change remote run before enabling GitHub.
+---
+
+Use this once, after [installing on Cloudflare](/start/install/). The destination is the original, empty `platform-bootstrap` workspace. For an installation that already has cloud state, follow [recovery](/operations/recovery/) or [upgrade](/operations/upgrade/).
+
+## 1. Stop other writers
+
+Keep jobs, schedules and other operators out of the workspace through verification. Work from the trusted Terroir checkout on the original operator machine. Adjust `platform` if you chose another location.
+
+```sh
+umask 077
+platform="$HOME/platform-infra"
+bootstrap="$PWD/tools/bootstrap/index.ts"
+unset CLOUDFLARE_API_TOKEN TF_CLI_CONFIG_FILE TF_WORKSPACE TF_DATA_DIR
+node "$bootstrap" status "$platform"
+```
+
+Expect `applied`. Confirm you revoked the temporary Cloudflare operator token at its issuer. Keep the original state and all private receipts intact.
+
+## 2. Move the state once
+
+```sh
+node "$bootstrap" cutover "$platform"
+```
+
+Sign in through Access as the organization owner when Terraform prompts. The installer keeps this login under `$platform.private`. That directory and its `.terraform.d` directory must have mode `0700`. The credentials file must have mode `0600`.
+
+The installer compares local state with `org.sha256`, checks the destination workspace ID and confirms it is unlocked and empty. It revokes setup access again, saves `before.tfstate` and the original `backend.tf` in the private directory, then writes the `cloud` block.
+
+Review Terraform's migration prompt. Accept only the expected local copy into this workspace. Stop if the destination has state or the prompt describes another move. Never force a copy.
+
+## 3. Verify before any other write
+
+Cutover runs verification automatically. Repeat it immediately while the initial copy is still the only version.
+
+```sh
+node "$bootstrap" verify "$platform"
+node "$bootstrap" status "$platform"
+```
+
+Expect `managed`. Terraform 1.17.3 gives the empty destination a new lineage at serial 1. The installer requires one finalized version with its recovery marker published. It compares state contents, allowing the new identity and unordered check maps. The private `migration.json` records both lineages, serials and SHA-256 digests plus the cloud version ID.
+
+Use the cloud identity from now on. The initial lineage change is specific to this first copy. Test [offline recovery](/operations/backup/) against the verified version before retiring any local backup.
+
+:::caution[If cutover was interrupted]
+Keep writers stopped. Compare the local backup, backend configuration and remote history. Never restart installation. If the cloud block is in place and the same migration can safely resume, run the commands below. Stop on any unexpected prompt or conflicting evidence. If `status` already reports `verifying`, run only `verify`.
+
+```sh
+HOME="$platform.private" terraform -chdir="$platform" init -lockfile=readonly
+node "$bootstrap" verify "$platform"
+```
+:::
+
+## 4. Prove the first remote run changes nothing
+
+Review the upload. Include `installation.auto.tfvars`, the cloud `backend.tf`, inline modules, `.terraformignore` and provider lock file. Exclude all state, plans, backups, credentials, logs and the private sibling.
+
+Start a normal remote run. This workspace denies speculative `terraform plan` requests.
+
+```sh
+env -i PATH="$PATH" HOME="$platform.private" CHECKPOINT_DISABLE=1 \
+  terraform -chdir="$platform" apply
+```
+
+Expect zero changes and no approval prompt. Stop if any change appears. Never add `-auto-approve` or supply `TF_VAR_management_token`. The runner supplies a short-lived Terroir token per phase. Plan access to Terroir is read-only. The Cloudflare credential in state still has write access.
+
+Preserve the initialized `$platform/.terraform` locally. Keep independent seed escrow and encrypted copies of `seeded`, the original `backend.tf`, `org.sha256` and `migration.json`. After the head, marker, offline recovery and zero-change run all pass, retire local state copies securely. **Keep `before.tfstate` if an older root lacks `org.sha256`.** Releases require at least one original local proof.
+
+## 5. Enable protected main pushes
+
+1. Commit only the reviewed generated root to a dedicated repository. Protect `main`, workflow changes and the deployment environment. Keep the push job disabled.
+2. Fill in `bootstrap_push` in `org.tf` with the repository, numeric repository and owner IDs, workflow filename and environment. Follow the [GitHub OIDC guide](/runs/github/). Review and merge this change.
+3. From the reviewed revision in the operator root, repeat the remote `apply` above. Expect only the `bootstrap-main` queue grant. Review the linked plan and approve that exact change as the organization owner in Terroir.
+4. Repeat `apply` once more. Require zero changes before enabling the protected push job. Verify its first plan also shows zero changes. Revoke the isolated owner login when done.
+
+The job publishes a plan and run link, then exits. An owner approves changes in Terroir. Keep PR trust, speculative runs, unattended triggers and auto-apply disabled for this workspace.
+
+For later changes to team or organization tokens, the owner must select **Allow this apply to manage team and organization tokens** on that run. Leave it clear for other changes. Treat state as a secret because the provider stores issued tokens there.
+
+Follow the [upgrade procedure](/operations/upgrade/) to deploy new code or activate Worker settings.
