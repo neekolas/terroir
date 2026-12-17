@@ -1,0 +1,58 @@
+---
+title: Projects and permissions
+description: Set workspace defaults, give a team access, and check which rights follow a member or a workspace.
+---
+
+In the [small organization example](https://github.com/neekolas/terroir/blob/main/infra/examples/small-org.tf.example), `acme` has two projects for application and network infrastructure. Its `developers` team starts empty.
+
+| Project | Workspace | Developers |
+| --- | --- | --- |
+| `apps` | `api-dev` | `write` |
+| `apps` | `api-prod` | `read` |
+| `network` | `core-network` | No grant |
+
+:::caution[Production read access includes state]
+The `read` preset includes raw state, which can contain credentials. For a reviewer who only needs to inspect runs, use a separate custom grant. Check that the reviewer has no broader access through another team.
+:::
+
+## Add a teammate
+
+1. Check the [organization setup](/start/organization/). By default, Cloudflare Access admits only the owner's email and requires MFA. Configure the allowed domain or Access policy before onboarding others.
+2. As the owner, open **Permissions → Members → Add member** and enter the email. An invitation alone cannot pass Access. Someone admitted by Access can also join on first sign-in.
+3. Open **Permissions → Teams** and select **Members** beside `developers`. Choose **Add member** for a direct assignment.
+4. For group membership, the owner can instead choose **Edit groups** in that panel. Enter one exact group name per line from the signed `custom.groups` or `groups` claim. Have the member sign in again and check the membership label.
+
+Direct assignments persist. Group access expires with the Access assertion, even if a CLI token lasts longer. **Remove direct membership** leaves group access intact. Check the identity provider and the team mapping. Clearing a mapping affects everyone in that group.
+
+Only the owner can use **Change role** to promote an active member to organization admin. Admins can manage ordinary projects, workspaces and teams and read the audit log. The reserved `platform-bootstrap` workspace stays under owner control.
+
+For offboarding, the owner can choose **Permissions → Members → Remove**. This disables sign-in, removes team memberships and revokes the member's user tokens. Returning users need a new invitation.
+
+## Grant access to runs only
+
+1. In **Permissions → Teams**, create a **New team** named `reviewers`.
+2. In **Permissions → Access**, select the `api-prod` workspace, choose **Grant access** and select `reviewers`.
+3. Choose `custom`. Set **Runs** to `read`, **State** and **Variables** to `none` and leave **Lock workspaces** off. The `read-outputs` state setting would include sensitive outputs.
+4. Review logs for sensitive content, then add members to `reviewers`. Check their other grants before relying on this restriction.
+
+The access list shows grants at the selected target. Rights add up across project grants, workspace grants, organization privileges and teams. **Override this team’s project permissions** drops only this team's inherited project grant on this workspace. **Revoke** removes one grant.
+
+| Preset | What it allows |
+| --- | --- |
+| `read` | View runs, outputs, raw state and readable variables |
+| `plan` (workspace) | Also run speculative plans, whose code can read secrets |
+| `write` | Also queue and apply runs, write state and variables, and lock workspaces |
+| `maintain` (project) | Also change settings and create workspaces |
+| `admin` | Manage access and administer the target |
+
+Configure [GitHub callers](/runs/github/) separately from team membership.
+
+## Create or move a workspace
+
+The organization starts with **Default Project** and remote execution. Create a project in **Permissions → Projects** or use the default. In **Workspaces → New workspace**, choose the project and set the working directory relative to the uploaded root, such as `api/dev`. Execution can inherit from the project, then the organization. Ordinary workspaces allow speculative and destroy plans by default. Automatic applies and output sharing start off.
+
+For a move, open **Settings → Edit settings**, change **Project** and select **Save changes**. The form requires workspace settings access and move rights in both projects. Workspace admin alone is insufficient. If the workspace changed during editing, reload and compare the current settings before saving again.
+
+The workspace keeps its ID. Recheck inherited execution, team grants, [variables and output sharing](/workspaces/variables/), project restrictions on GitHub callers and [cloud credentials](/runs/credentials/). Moving drops direct attachments to sets owned by the old project. A producer sharing with its project now shares with the new project.
+
+For resources marked **IaC-Managed**, update the Terraform configuration so the next apply preserves your change.
