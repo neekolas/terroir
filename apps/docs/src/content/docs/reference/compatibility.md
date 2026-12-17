@@ -36,7 +36,7 @@ See the [installation inputs](https://github.com/neekolas/terroir/blob/main/infr
 
 ## Upstream results
 
-The upstream checks kept the original assertions. Adapted cases changed fixture setup to use a fresh single organization. These are selected cases across multiple revisions. SDK and provider counts refer to test functions. Terraform counts refer to individual scenarios.
+The upstream checks kept the original assertions. Adapted cases changed fixture setup to use a fresh single organization. All 273 passing selections ran again on `d41b4c3`. The two failed assertions, two timeouts and one skip retain their earlier results. SDK and provider counts refer to test functions. Terraform counts refer to individual scenarios.
 
 | Suite | Original setup passed / selected | Adapted setup passed / selected |
 | --- | ---: | ---: |
@@ -48,7 +48,7 @@ The SDK has one upstream skip and one failed assertion. The failed case expects 
 
 One [provider assertion](https://github.com/hashicorp/terraform-provider-tfe/blob/v0.84.0/internal/provider/resource_tfe_workspace_test.go#L2081) expects new workspaces to share state with the entire organization. Terroir uses the [current private default](https://developer.hashicorp.com/terraform/cloud-docs/api-docs/workspaces#create-a-workspace). [Approve output consumers explicitly](/workspaces/variables/#share-outputs-from-core-network-with-api-dev).
 
-Two Terraform scenarios timed out waiting for an older tag migration prompt and plaintext variable overrides. Separate CLI checks verified the migrated state and final values. A tags-to-name case also failed once at workspace creation and passed on seven subsequent runs. Its initial failure remains unexplained.
+Two Terraform scenarios timed out waiting for an older tag migration prompt and plaintext variable overrides. Separate CLI checks verified the migrated state and final values. A tags-to-name case also failed once at workspace creation and passed on eight subsequent runs. Its initial failure remains unexplained.
 
 ## What ran on Cloudflare
 

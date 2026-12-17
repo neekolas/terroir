@@ -6,7 +6,7 @@
 
 | Gate | Evidence | Outstanding |
 | --- | --- | --- |
-| Local CLI and browser | `2977c24` passed type checking, lint, 40 retained tests, builds and all eight local integration exercises | A machine-local harness uses synthetic Access identities and runs Terraform directly on the host. Only load trusted configuration. |
+| Local CLI and browser | `1770ab3` passed type checking, lint, 40 retained tests, builds and all eight local integration exercises | A machine-local harness uses synthetic Access identities and runs Terraform directly on the host. Only load trusted configuration. |
 | Installation and recovery | Stock Terraform on local HTTPS, including migration and owner confirmation. On Cloudflare at `1423f2a`, remote plans, applies, drift, destroy and offline recovery of two encrypted snapshots | Complete the deployed operator sign-in, managed root migration and first approved platform change on the release build. |
 | Managed identity | The private deployment signed a real proof. Stock AWS and Google clients renewed sessions offline | Exchange and refresh on approved, dedicated AWS and GCP targets with live trust policies. No existing cloud accounts were used for this. |
 | User experience under load | [Performance baseline](benchmarks.md) | The full workload ran locally. The hosted measurements cover two smaller samples. |
@@ -63,6 +63,10 @@ The provider can delete a consumer before it removes the grant. This ordering fi
 
 On the same build, automated checks of the console covered 143 page and dialog states in both themes at 320, 360 and 1366 pixels. No selected axe rule reported a violation. Contrast was inconclusive in 34 states. Escape restored focus to the opener in 30 dialog checks. Separate Chromium exercises verified plan and apply log search, and 13 GitHub policy decisions including disabled rules, inherited grants, reusable workflows and token lifetimes.
 
+### Worktree cleanup
+
+A failed test driver left a stock `terraform login` callback listening after its owner exited. The launcher at `1770ab3` now waits for its process group before releasing the lease. Replayed the original exit code 39 before and after the fix. Only the earlier version left a listener. Three rounds of five concurrent launchers checked signal forwarding, graceful and forced stops, sibling isolation, exit status, released ports and scratch removal. An absent executable also cleaned up correctly. These one-off checks stayed outside the repository.
+
 ### Operator manual and first use
 
 At `f3dfaee`, installed a clean source archive with the frozen lockfile and no prior builds. Copied both the HCL and login commands from the [Astro manual](../../apps/docs/README.md) in Chromium. Started `pnpm dev`, created `hello`, signed in with the stock CLI and approved the plan. The CLI and workspace showed `Hello from Terroir`. Verified the applied run, current state and cleanup of the temporary credentials and server.
@@ -96,7 +100,7 @@ At `248f5c7`, a separate disposable Cloudflare D1 database exercised the [fresh 
 
 ## Upstream suites
 
-Selections span multiple commits. Each selector has one disposition based on its latest valid run. A parent passes only when all selected children pass. Repeated attempts do not increase totals. Inventory includes unrelated tests. An unselected case gives no compatibility evidence. No upstream assertions were altered.
+At `d41b4c3`, the orchestrator reran all 273 previously passing selections against fresh local installations. All passed again. The two failed assertions, two timeouts and one upstream skip below keep their earlier results. Each selector counts once, based on its latest valid run. A parent passes only when all selected children pass. Repeated attempts do not increase totals. Inventory includes unrelated tests. An unselected case gives no compatibility evidence. No upstream assertions were altered.
 
 | Suite | Parents in inventory | Parents passing / selected | Excluded parents | Other unselected | Fixture-adapted selectors passed / selected | Unmodified selectors passed / selected | Named children passed / selected |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -104,7 +108,7 @@ Selections span multiple commits. Each selector has one disposition based on its
 | terraform-provider-tfe 0.84.0 | 796 | 137/138 | 8 | 650 | 136/137 | 1/1 | — |
 | Terraform 1.17.3 cloud E2E | 17 | 11/13 | 4 | 0 | 25/27 | 0/0 | 25/27 |
 
-**273 of 278 distinct selections passed.** Two failed assertions, two timeouts and one upstream skip remain. The ledger records 542 invocations across 25 revisions through `f3dfaee`, including six launches that stopped before the tests started. The latest results span 15 revisions. SDK and provider selections are parent tests. Terraform selections name child scenarios. Counting only SDK children without named descendants gives 393 of 394 passing. The unchanged passing cases were `TestUsersReadCurrent` and `TestAccTFETeamToken_withNonexistentTeam`.
+**273 of 278 distinct selections passed.** The ledger contains 815 entries across 26 revisions through `d41b4c3`, including six early SDK launches that stopped before Go started. The consolidated run repeated 111 SDK selections, 137 provider selections and 25 CLI scenarios. SDK and provider selections are parent tests. Terraform selections name child scenarios. Counting only SDK children without named descendants gives 393 of 394 passing. The unchanged passing cases were `TestUsersReadCurrent` and `TestAccTFETeamToken_withNonexistentTeam`.
 
 A group of 22 provider cases covered project changes, variable transitions, access presets, named and singleton tokens, ten simultaneous trigger resources, a real apply using `hashicorp/random` 3.1.0 and a run expected to fail at plan. All 22 passed at `8bb4ebc` and again at `a2f3a3c`. Another 23 passed at `b3eceb1`, including project, workspace, membership and variable imports, custom grants, tags and sensitivity changes. A separate 18-case SDK expansion initially failed five cases. All 18 passed at `f0d9627`. Nine configuration, run and workspace cases passed again at `4d6ac67`.
 
@@ -117,7 +121,7 @@ Only setup changed for adapted cases. A clean single organization replaced organ
 - The [go-tfe v1.112.0 historical output assertion](https://github.com/hashicorp/go-tfe/blob/v1.112.0/state_version_integration_test.go#L750) expects a plaintext sensitive value. The [current API contract](https://developer.hashicorp.com/terraform/cloud-docs/api-docs/state-version-outputs) redacts it in lists. Terroir returns `null` and checks access before returning individual details. The original assertion failed. Pagination passed. `TestRunsCreate_MinimalRefresh` is unconditionally skipped upstream.
 - The [provider's consumer test](https://github.com/hashicorp/terraform-provider-tfe/blob/v0.84.0/internal/provider/resource_tfe_workspace_test.go#L2081) expects a new workspace to have `global_remote_state = true` when omitted. Terroir follows the [workspace creation API](https://developer.hashicorp.com/terraform/cloud-docs/api-docs/workspaces#create-a-workspace) and defaults to `false`. The first step failed twice. Explicit consumer, project and organization sharing passed separately.
 - Two [Terraform v1.17.3 cloud scenarios](https://github.com/hashicorp/terraform/tree/v1.17.3/internal/cloud/e2e) timed out. The tag migration test waits for a prompt that differs from the [pinned CLI wording](https://github.com/hashicorp/terraform/blob/v1.17.3/internal/command/meta_backend_migrate.go#L962). The variables test waits for plaintext CLI overrides that Terroir protects. Separate stock checks verified tag migration and final values. They do not change the two upstream results.
-- A tags-to-name migration failed once during creation of its third workspace. All seven subsequent attempts passed with unchanged assertions, including three ordinary reruns through `248f5c7`. The initial failure remains unexplained. Six SDK launches failed before running Go tests and passed after correcting offline toolchain setup.
+- A tags-to-name migration failed once during creation of its third workspace. All eight subsequent attempts passed with unchanged assertions, including the final run at `d41b4c3`. The initial failure remains unexplained. Six SDK launches failed before running Go tests and passed after correcting offline toolchain setup. During consolidation, one provider launcher also stopped before invoking Go. It produced no test record. Supplying the two local Go cache paths let all 22 cases in that batch run.
 - Excluded incompatible multi-organization setup assertions, deferred features, stale interactive prompts and diagnostics that accept either outcome. See the [v1 inventory](../architecture/07-bootstrap-and-terraform-module.md#3-official-hashicorptfe-provider-inventory) and [verification policy](testing.md).
 
 ## Independent code review
