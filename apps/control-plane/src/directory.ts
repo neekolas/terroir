@@ -345,7 +345,11 @@ function registerConsumers(app: App) {
     if (snapshot && c.req.method === "PATCH") {
       const prior = snapshot.previous;
       const seen = new Set(Array.isArray(prior) ? prior : []);
-      if (!Array.isArray(prior) || seen.size !== current.size || !current.isSubsetOf(seen))
+      if (
+        !Array.isArray(prior) ||
+        seen.size !== current.size ||
+        grants.results.some(({ consumer_id }) => !seen.has(consumer_id))
+      )
         fail(
           409,
           "The list changed or contains workspaces you cannot see. Review all consumers before replacing it.",
@@ -354,8 +358,9 @@ function registerConsumers(app: App) {
     // Replaying an idempotent grant must not disable a queued automatic apply.
     const unchanged =
       c.req.method === "DELETE"
-        ? unique.isDisjointFrom(current)
-        : unique.isSubsetOf(current) && (c.req.method === "POST" || unique.size === current.size);
+        ? !ids.some((id) => current.has(id))
+        : ids.every((id) => current.has(id)) &&
+          (c.req.method === "POST" || unique.size === current.size);
     if (unchanged) return c.body(null, 204);
     const guard = "SELECT id FROM workspaces WHERE id=? AND revision=? AND delete_token IS NULL";
     const batch = [db.prepare(guard).bind(row.id, row.revision)];
