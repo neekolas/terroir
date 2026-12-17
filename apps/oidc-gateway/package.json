@@ -1,0 +1,8 @@
+{
+  "name": "@terroir/oidc-gateway",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "cf build"
+  }
+}
