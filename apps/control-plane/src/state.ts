@@ -234,6 +234,7 @@ async function list(c: Ctx, ws: string, staged: boolean) {
         Object.assign(item.attributes, {
           "output-projection-too-large": !!v.projectionTooLarge,
           adoptable:
+            !v.diagnosticOnly &&
             !v.projectionTooLarge &&
             !!v.lineage &&
             (!recovery || (recovery.stopped && recovery.receiptId === v.receiptId)),
@@ -257,6 +258,7 @@ async function restore(c: Ctx, id: string, staged: boolean) {
   const head = await stub.head();
   const expectedHeadId = head?.id ?? null;
   if (body.expectedHeadId !== expectedHeadId) fail(409, "State head changed");
+  if (source.diagnosticOnly) fail(409, "This diagnostic backup cannot be adopted.");
   if (source.projectionTooLarge) fail(409, "Reduce the outputs before importing this state.");
   if (!source.lineage) fail(409, "State has no lineage. Reconcile it before import.");
   if (head && source.lineage !== head.lineage) fail(409, "State lineage differs");

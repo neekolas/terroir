@@ -124,8 +124,16 @@ export function registerBackend(app: App) {
     const lockId = c.req.query("ID");
     if (!lockId || c.req.queries("ID")?.length !== 1) fail(409, "Lock ID required");
     const expectedGeneration = await stub.lockGeneration();
-    return withUpload(c.env, ws, c.req.raw, "state", async (file) => {
+    return withUpload(c.env, ws, c.req.raw, "checkpoint", async (file) => {
       const evidence = await file.evidence();
+      if (evidence.diagnosticOnly || evidence.projectionTooLarge) {
+        if (!(await stub.ownsLock(receiptId, lockId))) fail(409, "Lock mismatch");
+        await stagePrepared(c.env, ws, runId, receiptId, file, evidence);
+        fail(
+          evidence.projectionTooLarge ? 413 : 422,
+          "Checkpoint could not be validated. Diagnostic copy retained.",
+        );
+      }
       const contentMd5 = c.req.header("Content-MD5");
       const md5 = contentMd5
         ? [...decode(contentMd5)].map((b) => b.toString(16).padStart(2, "0")).join("")
