@@ -102,7 +102,7 @@ function mirror(platform: string) {
 }
 
 function terraform(cwd: string, args: string[], input = "", expected = 0) {
-  console.log("terraform", args[0], args[1] ?? "");
+  console.log("terraform", args[0], args[1]?.startsWith("-var") ? "[input]" : (args[1] ?? ""));
   return new Promise<string>((resolve, reject) => {
     const child = execFile(
       binary,
@@ -244,13 +244,15 @@ async function check() {
     workspaces { name = "${name}" }
   }
 }
-resource "terraform_data" "fixture" { input = "${name}" }
+variable "label" { default = "${name}" }
+resource "terraform_data" "fixture" { input = var.label }
 output "proof" { value = terraform_data.fixture.output }
 `,
   );
   await cli("init");
   const pull = async () => JSON.parse(await cli("state", "pull"));
   const output = () => cli("output", "-raw", "proof");
+  const privateLabel = "override-" + crypto.randomUUID();
   if (mode === "local") {
     await cli("apply", "-auto-approve");
     const state = await pull();
@@ -288,7 +290,7 @@ output "proof" { value = terraform_data.fixture.output }
     assert(!display.includes(JSON.stringify(name)), "Human plan disclosed the fixture value");
     const raw = JSON.parse(await cli("show", "-json", plan));
     assert.equal(raw.resource_changes[0].change.after.input, name);
-    const applied = await terraform(client, ["apply"], "yes\n");
+    const applied = await terraform(client, ["apply", "-var=label=" + privateLabel], "yes\n");
     assert(applied.includes("Only 'yes' will be accepted"), "Missing interactive confirmation");
     assert(
       (await runs()).some(
@@ -298,7 +300,8 @@ output "proof" { value = terraform_data.fixture.output }
     );
     const head = await pull();
     assert.equal(head.resources[0].type, "terraform_data");
-    assert.equal(await output(), name);
+    assert.equal(await output(), privateLabel);
+    assert(!applied.includes(privateLabel), "Apply logged an input override");
     const rejected = await terraform(client, ["apply", plan], "", 1);
     const parked = (await runs()).find((r) => r.id === bookmark.run_id);
     assert(
@@ -313,7 +316,10 @@ output "proof" { value = terraform_data.fixture.output }
       "Stale plan changed state",
     );
   }
-  await cli("destroy", "-auto-approve");
+  // The destroy has no override to mask. Terraform can still print the old
+  // value through the unmarked computed output in the prior state.
+  const destroyed = await cli("destroy", "-auto-approve");
+  if (mode === "remote") assert(!destroyed.includes(privateLabel), "Destroy logged prior state");
   assert.equal((await pull()).resources.length, 0);
   if (mode === "local") assert.equal((await runs()).length, 0);
   await provider("destroy", "-auto-approve");

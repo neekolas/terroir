@@ -127,7 +127,11 @@ Earlier designs called the drift scheduler `DriftWorkflow`. The installed [Worke
 
 ## 7. One byte stream per phase
 
-The [relay](../../containers/tf-runner/src/relay.ts) serializes stdout and stderr as UTF-8 chunks up to 64 KiB. It removes framing bytes and masks known credentials and simple sensitive inputs across chunk boundaries. For complex sensitive values it suppresses child output and emits runner messages. Masking cannot contain intentional disclosure.
+The [relay](../../containers/tf-runner/src/relay.ts) serializes stdout and stderr as UTF-8 chunks up to 64 KiB. It removes framing bytes and masks known credentials across chunk boundaries. Do not rely on masking to contain intentional disclosure.
+
+**Protected logs** use [Terraform machine events](../../containers/tf-runner/src/protected-log.ts) instead of the provider’s text. The runner emits progress for known operations, unindexed root resource labels, generic failure messages and verified counts. It withholds raw diagnostics, values, instance keys, IDs, provisioner output, stderr and initialization text. This applies to bootstrap, inputs marked sensitive and CLI overrides. A custom Terraform expression can still write a secret to an output. Authorized state readers can see raw outputs and plans.
+
+A workspace remembers protected mode once it dispatches an apply with sensitive inputs or commits state with marked attributes or sensitive outputs. Pre-upgrade state without provenance also receives protection. A later plan or destroy can print a previous value through a different, unmarked field. Removing the variable, changing its mark or rolling back cannot safely undo that history. A speculative run with a sensitive input uses protection for that run without changing the workspace.
 
 [RunDO log storage](../../apps/control-plane/src/runs/log.ts) writes an immutable encrypted object per sequence under `logs/<run>/<phase>/<seq>`. SQLite indexes phase, sequence, start, size and key. Acknowledged duplicates are harmless. Gaps fail. The relay retries a lost reply with the same sequence. If delivery fails repeatedly, it continues draining both pipes and marks `logs-incomplete` so the apply can finish.
 
