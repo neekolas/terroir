@@ -709,8 +709,37 @@ function Triggers({ item }: { item: Resource }) {
         {(rows) =>
           rows.map((row) => (
             <div key={row.id} className="line spread">
-              {String(row.attributes["sourceable-name"] ?? rel(row, "sourceable"))}
-              <Remove path={"/v2/run-triggers/" + row.id} name="trigger" />
+              <div>
+                <Link to={"/workspaces/" + rel(row, "sourceable")}>
+                  {String(row.attributes["sourceable-name"] ?? rel(row, "sourceable"))}
+                </Link>
+                {row.attributes["failed-delivery-id"] != null && (
+                  <p className="warning" role="alert">
+                    Trigger delivery paused after five failed attempts.{" "}
+                    {String(row.attributes["delivery-error"])}
+                  </p>
+                )}
+              </div>
+              <div className="row">
+                {row.attributes["failed-delivery-id"] != null &&
+                  item.attributes.permissions?.["can-queue-apply"] && (
+                    <Action
+                      label="Retry delivery"
+                      title="Retry this run trigger?"
+                      submit={() =>
+                        api("/run-triggers/" + row.id + "/retry", "POST", {
+                          deliveryId: row.attributes["failed-delivery-id"],
+                        })
+                      }
+                    >
+                      <p>
+                        Fix the delivery issue first. The next check will look for the original run.
+                        If a new plan is needed, it will require approval before applying.
+                      </p>
+                    </Action>
+                  )}
+                <Remove path={"/v2/run-triggers/" + row.id} name="trigger" />
+              </div>
             </div>
           ))
         }

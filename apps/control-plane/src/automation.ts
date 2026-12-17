@@ -1,4 +1,16 @@
-import { Cron } from "croner";
+import {
+  next,
+  scheduleStep,
+  claimSlot,
+  completeSlot,
+  claimDelivery,
+  acknowledgeDelivery,
+  delayDelivery,
+  retryDelivery,
+  deliveryStep,
+  type ScheduleClock,
+  type Delivery,
+} from "./automation/lifecycle";
 import {
   ApiError,
   fail,
@@ -16,29 +28,22 @@ import { terminal } from "./runs/model";
 import { startSystemRun, sweepRuns } from "./runs";
 import { workspaceResource } from "./directory";
 
-interface Schedule {
+interface Schedule extends ScheduleClock {
   id: string;
   name: string;
   bootstrap: number;
-  enabled: number;
-  cron: string;
-  paused: number;
   failures: number;
   status: string;
   last_checked_at: string | null;
   run_id: string | null;
-  scheduled_cron: string | null;
+  last_attempt_run_id: string | null;
+  drifted_at: string | null;
   auto_apply: number;
-  pending_slot: string | null;
-  pending_kind: "scheduled" | "drift" | null;
-  pending_run: string | null;
-  checked: number;
-  run_checked: number | null;
   revision: number;
 }
 const schedules =
   "SELECT w.id,w.name,w.bootstrap,w.assessments_enabled enabled,s.* FROM workspaces w JOIN schedules s ON s.workspace_id=w.id WHERE w.delete_token IS NULL";
-function present(s: Schedule) {
+function present(s: Schedule, runs = true) {
   return {
     id: s.id,
     name: s.name,
@@ -48,21 +53,12 @@ function present(s: Schedule) {
     failures: s.failures,
     status: s.status,
     lastCheckedAt: s.last_checked_at,
-    runId: s.run_id,
+    runId: runs ? s.run_id : null,
+    lastAttemptRunId: runs ? s.last_attempt_run_id : null,
+    driftedAt: s.drifted_at,
     scheduledCron: s.scheduled_cron,
     autoApply: !!s.auto_apply,
   };
-}
-function next(expr: unknown, after: number) {
-  if (typeof expr !== "string" || expr.length > 100 || !/^[\d,*/-]+( [\d,*/-]+){4}$/.test(expr))
-    fail(422, "Use a five-field UTC cron expression");
-  try {
-    const date = new Cron(expr, { timezone: "UTC", paused: true }).nextRun(new Date(after * 1000));
-    if (date) return date.getTime() / 1000;
-  } catch {
-    /* report a stable validation error */
-  }
-  fail(422, "Invalid UTC schedule");
 }
 async function get(c: Ctx) {
   const ws = c.req.param("workspaceId")!;
@@ -135,9 +131,15 @@ interface Edge {
   source_name: string;
   destination_name: string;
   created: string;
+  delivery_id: string | null;
+  failure: string | null;
 }
-const edges =
-  "SELECT e.*,s.name source_name,d.name destination_name FROM run_triggers e JOIN workspaces s ON s.id=e.source JOIN workspaces d ON d.id=e.destination";
+// Return one exhausted delivery per edge. A successful retry reveals the next
+// failure, without exposing upstream run IDs or unbounded delivery history.
+const edges = `SELECT e.*,s.name source_name,d.name destination_name,q.delivery_id,q.failure
+  FROM run_triggers e JOIN workspaces s ON s.id=e.source JOIN workspaces d ON d.id=e.destination
+  LEFT JOIN trigger_queue q ON q.rowid=(SELECT rowid FROM trigger_queue
+    WHERE edge=e.id AND attempts>=5 ORDER BY retry,rowid LIMIT 1)`;
 async function edge(c: Ctx, edgeId: string) {
   const e = await c.var.db
     .prepare(edges + " WHERE e.id=?")
@@ -157,6 +159,12 @@ function trigger(e: Edge) {
       "created-at": e.created,
       "sourceable-name": e.source_name,
       "workspace-name": e.destination_name,
+      ...(e.delivery_id
+        ? {
+            "failed-delivery-id": e.delivery_id,
+            "delivery-error": e.failure ?? "Delivery could not be confirmed.",
+          }
+        : {}),
     },
     relationships: { workspace: ref(e.destination), sourceable: ref(e.source) },
   };
@@ -185,7 +193,9 @@ export function registerAutomation(app: App) {
     const visible = await visibility(c.env, c.var.principal);
     const { results } = await c.var.db.prepare(schedules + " ORDER BY w.name").all<Schedule>();
     return c.json({
-      workspaces: results.filter((s) => visible.workspaceIds.has(s.id)).map(present),
+      workspaces: results
+        .filter((s) => visible.workspaceIds.has(s.id))
+        .map((s) => present(s, visible.workspacePermissions.get(s.id)?.has("runs:read") ?? false)),
     });
   });
   app.post("/api/internal/drift/:workspaceId/check", async (c) => {
@@ -232,9 +242,9 @@ export function registerAutomation(app: App) {
     const result = await c.var.db
       .prepare(
         "WITH RECURSIVE reach(node) AS (SELECT ? UNION SELECT e.destination FROM run_triggers e JOIN reach r ON e.source=r.node) " +
-          "INSERT OR IGNORE INTO run_triggers SELECT ?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM reach WHERE node=?) AND EXISTS(SELECT 1 FROM workspaces WHERE id=? AND bootstrap=0 AND delete_token IS NULL)",
+          "INSERT OR IGNORE INTO run_triggers SELECT ?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM reach WHERE node=?) AND EXISTS(SELECT 1 FROM workspaces WHERE id=? AND bootstrap=0 AND delete_token IS NULL) AND EXISTS(SELECT 1 FROM workspaces WHERE id=? AND delete_token IS NULL)",
       )
-      .bind(dest, key, source.id, dest, new Date().toISOString(), source.id, dest)
+      .bind(dest, key, source.id, dest, new Date().toISOString(), source.id, dest, source.id)
       .run();
     if (!result.meta.changes) fail(422, "Duplicate, circular or prohibited run trigger");
     return json(trigger(await edge(c, key)), 201);
@@ -277,8 +287,29 @@ export function registerAutomation(app: App) {
   app.delete("/api/v2/run-triggers/:edgeId", async (c) => {
     const e = await edge(c, c.req.param("edgeId"));
     await requirePermission(c, "settings", e.destination);
-    await c.var.db.prepare("DELETE FROM run_triggers WHERE id=?").bind(e.id).run();
+    const removed = await c.var.db
+      .prepare(`DELETE FROM run_triggers WHERE id=?
+      AND NOT EXISTS(SELECT 1 FROM trigger_queue WHERE edge=? AND claimed_until>unixepoch())`)
+      .bind(e.id, e.id)
+      .run();
+    if (!removed.meta.changes) fail(409, "Delivery is in progress. Try again shortly.");
     return c.body(null, 204);
+  });
+  app.post("/api/internal/run-triggers/:edgeId/retry", async (c) => {
+    const e = await edge(c, c.req.param("edgeId"));
+    await requirePermission(c, "settings", e.destination);
+    await requirePermission(c, "queue", e.destination);
+    const body = await c.req.json<{ deliveryId?: string }>();
+    if (!e.delivery_id || body?.deliveryId !== e.delivery_id)
+      fail(409, "The failed delivery has changed. Refresh and try again.");
+    if (await workspace(c.env, e.destination).recovery())
+      fail(409, "Resolve the interrupted apply before retrying delivery.");
+    const reset = await c.var.db
+      .prepare(retryDelivery)
+      .bind(e.id, e.delivery_id, e.source, e.destination)
+      .run();
+    if (!reset.meta.changes) fail(409, "Delivery unavailable or already retried.");
+    return c.body(null, 202);
   });
 }
 
@@ -291,19 +322,8 @@ function complete(
   drift: boolean,
 ) {
   return db
-    .prepare(
-      "UPDATE schedules SET status=CASE WHEN ? THEN ? WHEN status='drifted' THEN status ELSE 'errored' END,failures=CASE WHEN ? THEN 0 ELSE failures+1 END,paused=CASE WHEN NOT ? AND failures>=4 THEN 1 ELSE paused END,last_checked_at=?,run_id=?,pending_slot=NULL,pending_run=NULL,pending_kind=NULL WHERE workspace_id=? AND pending_slot=?",
-    )
-    .bind(
-      +success,
-      drift ? "drifted" : "healthy",
-      +success,
-      +success,
-      new Date().toISOString(),
-      runId,
-      ws,
-      slot,
-    );
+    .prepare(completeSlot)
+    .bind(+success, drift ? "drifted" : "healthy", new Date().toISOString(), runId, ws, slot);
 }
 export async function onRunComplete(
   env: Env,
@@ -312,6 +332,7 @@ export async function onRunComplete(
   status: string,
   hasChanges: boolean,
   stateChanged: boolean,
+  appliedAt?: string,
 ) {
   const db = env.DB.withSession("first-primary");
   const pending = await db
@@ -330,9 +351,12 @@ export async function onRunComplete(
   if (stateChanged && status === "applied") {
     await db
       .prepare(
-        "INSERT OR IGNORE INTO trigger_queue(edge,upstream) SELECT id,? FROM run_triggers WHERE source=?",
+        `INSERT OR IGNORE INTO trigger_queue(edge,upstream,destination_revision)
+        SELECT e.id,?,d.revision FROM run_triggers e JOIN workspaces d ON d.id=e.destination
+        JOIN workspaces s ON s.id=e.source WHERE e.source=? AND e.created<=?
+        AND s.delete_token IS NULL AND d.delete_token IS NULL AND NOT d.bootstrap`,
       )
-      .bind(runId, ws)
+      .bind(runId, ws, appliedAt ?? new Date().toISOString())
       .run();
   }
 }
@@ -380,10 +404,11 @@ export async function tick(env: Env, at: number) {
       .run();
   for (const s of due.results) {
     try {
-      if (s.pending_run) {
+      const step = scheduleStep(s, now);
+      if (step.kind === "idle") continue;
+      if (step.kind === "observe") {
         // Completion can win the race with dispatch saving pending_run.
-        // A compact terminal record remains available after log retention.
-        const record = await run(env, s.pending_run).snapshot();
+        const record = await run(env, step.runId).snapshot();
         if (record && terminal(record))
           await onRunComplete(
             env,
@@ -395,34 +420,15 @@ export async function tick(env: Env, at: number) {
           );
         continue;
       }
-      if (!s.pending_slot) {
-        const runChecked = s.run_checked ?? s.checked;
-        const drift = s.enabled ? next(s.cron, s.checked) : Infinity;
-        const scheduled = s.scheduled_cron ? next(s.scheduled_cron, runChecked) : Infinity;
-        const time = Math.min(drift, scheduled);
-        if (time > now || (await workspace(env, s.id).busy())) continue;
-        const kind = scheduled <= drift ? "scheduled" : "drift";
-        // Include the kind so a late completion cannot release the other
-        // claim for the same minute. Advance only to the slot we own.
-        const slot = kind + ":" + time;
+      if (step.kind === "claim") {
+        if (await workspace(env, s.id).busy()) continue;
         const claim = await db
-          .prepare(
-            "UPDATE schedules SET checked=?,run_checked=?,pending_slot=?,pending_kind=? WHERE workspace_id=? AND revision=? AND checked=? AND coalesce(run_checked,checked)=? AND pending_slot IS NULL",
-          )
-          .bind(
-            kind === "drift" ? time : s.checked,
-            kind === "scheduled" ? time : runChecked,
-            slot,
-            kind,
-            s.id,
-            s.revision,
-            s.checked,
-            runChecked,
-          )
+          .prepare(claimSlot)
+          .bind(...step.values, s.id, s.revision, s.checked, s.run_checked ?? s.checked)
           .run();
         if (!claim.meta.changes) continue;
-        s.pending_slot = slot;
-        s.pending_kind = kind;
+        s.pending_slot = step.slot;
+        s.pending_kind = step.operation;
       }
       await dispatch(env, s);
     } catch {
@@ -430,29 +436,37 @@ export async function tick(env: Env, at: number) {
     }
   }
   const jobs = await db
-    .prepare(
-      "SELECT q.edge,q.upstream,e.destination,json_extract(w.settings,'$.autoApplyRunTrigger') auto_apply FROM trigger_queue q JOIN run_triggers e ON e.id=q.edge JOIN workspaces w ON w.id=e.destination WHERE q.retry<=unixepoch() AND q.attempts<5 AND NOT w.bootstrap ORDER BY q.retry LIMIT 20",
-    )
-    .all<{ edge: string; upstream: string; destination: string; auto_apply: number }>();
+    .prepare(`
+    SELECT q.*,e.destination,w.revision,json_extract(w.settings,'$.autoApplyRunTrigger') auto_apply
+    FROM trigger_queue q JOIN run_triggers e ON e.id=q.edge
+    JOIN workspaces w ON w.id=e.destination JOIN workspaces src ON src.id=e.source
+    WHERE q.retry<=unixepoch() AND q.attempts<5 AND q.claimed_until<=unixepoch()
+      AND NOT w.bootstrap AND w.delete_token IS NULL AND src.delete_token IS NULL
+    ORDER BY q.retry,q.rowid LIMIT 20`)
+    .all<Delivery>();
   for (const job of jobs.results) {
+    const step = deliveryStep(job, id("delivery"));
+    const claimed = await db
+      .prepare(claimDelivery)
+      .bind(...step.values)
+      .run();
+    if (!claimed.meta.changes) continue;
     try {
-      await startSystemRun(
-        env,
-        job.destination,
-        "trigger",
-        job.edge + ":" + job.upstream,
-        !!job.auto_apply,
-      );
+      await startSystemRun(env, job.destination, "trigger", step.key, step.autoApply);
       await db
-        .prepare("DELETE FROM trigger_queue WHERE edge=? AND upstream=?")
-        .bind(job.edge, job.upstream)
+        .prepare(acknowledgeDelivery)
+        .bind(...step.owner)
         .run();
-    } catch {
+    } catch (error) {
+      const failure =
+        error instanceof ApiError && error.status === 422
+          ? "Check remote execution and the committed configuration."
+          : error instanceof ApiError && error.status === 409
+            ? "Resolve the workspace conflict before retrying."
+            : "Delivery could not be confirmed.";
       await db
-        .prepare(
-          "UPDATE trigger_queue SET attempts=attempts+1,retry=unixepoch()+300 WHERE edge=? AND upstream=?",
-        )
-        .bind(job.edge, job.upstream)
+        .prepare(delayDelivery)
+        .bind(failure, ...step.owner)
         .run();
     }
   }
