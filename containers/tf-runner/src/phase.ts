@@ -145,7 +145,11 @@ function kill(group: number | undefined, signal: NodeJS.Signals) {
   }
 }
 
-export async function phase(command: PhaseCommand, signal: AbortSignal): Promise<PhaseResult> {
+export async function phase(
+  command: PhaseCommand,
+  signal: AbortSignal,
+  force: AbortSignal,
+): Promise<PhaseResult> {
   const result: PhaseResult = {
     exitCode: 1,
     started: false,
@@ -249,14 +253,20 @@ export async function phase(command: PhaseCommand, signal: AbortSignal): Promise
       });
       const completed = once(child, "close");
       let timeout: NodeJS.Timeout | undefined;
-      const stop = () => {
-        if (signal.reason === "force") kill(child.pid, "SIGKILL");
-        else {
-          kill(child.pid, "SIGINT");
-          timeout = setTimeout(() => kill(child.pid, "SIGKILL"), 10_000);
-        }
+      let killed = false;
+      const terminate = () => {
+        if (killed) return;
+        killed = true;
+        clearTimeout(timeout);
+        kill(child.pid, "SIGKILL");
       };
-      signal.addEventListener("abort", stop, { once: true });
+      const interrupt = () => {
+        if (force.aborted) return;
+        kill(child.pid, "SIGINT");
+        timeout = setTimeout(terminate, 45_000);
+      };
+      signal.addEventListener("abort", interrupt, { once: true });
+      force.addEventListener("abort", terminate, { once: true });
       let write = Promise.resolve();
       const drain = async (stream: NodeJS.ReadableStream, name: string) => {
         stream.setEncoding("utf8");
@@ -283,9 +293,9 @@ export async function phase(command: PhaseCommand, signal: AbortSignal): Promise
         await io.log("", true, "stderr");
         return code;
       } finally {
-        clearTimeout(timeout);
-        signal.removeEventListener("abort", stop);
-        kill(child.pid, "SIGKILL");
+        signal.removeEventListener("abort", interrupt);
+        force.removeEventListener("abort", terminate);
+        terminate();
         await completed;
       }
     };
@@ -330,7 +340,7 @@ export async function phase(command: PhaseCommand, signal: AbortSignal): Promise
         if ((await invoke(["apply", "-input=false", "-no-color", file])) !== 0)
           throw new Error("Apply failed");
       } catch (error) {
-        if (signal.reason === "force") throw error;
+        if (force.aborted) throw error;
         // A network failure may leave the only copy of a refused checkpoint
         // here. Never promote it, and never follow a link from untrusted code.
         const backup = await open(
@@ -342,7 +352,7 @@ export async function phase(command: PhaseCommand, signal: AbortSignal): Promise
             stage = "recovery upload";
             const stat = await backup.stat();
             if (stat.isFile() && stat.size > 0 && stat.size <= command.maxBodyBytes) {
-              await io.stage(backup, stat.size);
+              await io.stage(backup, stat.size, force);
               stage = "apply";
             }
           } finally {

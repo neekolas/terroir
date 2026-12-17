@@ -59,17 +59,15 @@ export function relay(
 
   // The log sequence and recovery content digest are idempotency keys.
   // Never retry dispatch, and never advance a sequence on lost acknowledgement.
-  async function deliver(kind: "logs" | "recovery", body: Payload) {
-    // A canceled apply can still stage its last checkpoint. Bound the entire
-    // retry sequence to the closing window, independently of cancellation.
-    const recoveryWindow = kind === "recovery" ? AbortSignal.timeout(240_000) : undefined;
+  async function deliver(kind: "logs" | "recovery", body: Payload, recoveryWindow?: AbortSignal) {
     for (let attempt = 0; ; attempt++) {
       try {
+        recoveryWindow?.throwIfAborted();
         await request(kind, body, recoveryWindow);
         return;
       } catch (error) {
         if (attempt >= 2 || (recoveryWindow ?? signal).aborted) throw error;
-        await sleep(100 * (attempt + 1));
+        await sleep(100 * (attempt + 1), undefined, { signal: recoveryWindow });
       }
     }
   }
@@ -87,8 +85,12 @@ export function relay(
       if (digest(bytes) !== expected) throw new Error("Artifact digest mismatch");
       return bytes;
     },
-    async stage(file: FileHandle, size: number) {
-      await deliver("recovery", { file, size });
+    async stage(file: FileHandle, size: number, force?: AbortSignal) {
+      // A graceful interrupt preserves the checkpoint channel. An explicit
+      // force or hard deadline ends it, including any pending retry.
+      const timeout = AbortSignal.timeout(240_000);
+      const window = force ? AbortSignal.any([force, timeout]) : timeout;
+      await deliver("recovery", { file, size }, window);
     },
     async upload(kind: string, bytes: Uint8Array<ArrayBuffer>) {
       const receipt = (await (await request(kind, bytes)).json()) as {
