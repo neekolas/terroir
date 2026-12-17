@@ -251,9 +251,11 @@ function Tools({
       {staged && version.attributes.adoptable === false ? (
         <p>
           Adoption is unavailable.{" "}
-          {version.attributes.lineage
-            ? "Check the interrupted run and verify the executor has stopped."
-            : "This checkpoint has no lineage. Download it and reconcile the recorded resources with your cloud inventory."}
+          {version.attributes["output-projection-too-large"] === true
+            ? "The outputs exceed the workspace limit. Download the checkpoint and review the outputs before repairing state."
+            : version.attributes.lineage
+              ? "Check the interrupted run and verify the executor has stopped."
+              : "This checkpoint has no lineage. Download it and reconcile the recorded resources with your cloud inventory."}
         </p>
       ) : (
         edit &&
