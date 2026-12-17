@@ -27,6 +27,7 @@ export type Resource = {
   type: string;
   attributes: {
     name: string;
+    revision?: number;
     description?: string;
     status?: string;
     "org-role"?: OrganizationRole;
