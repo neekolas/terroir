@@ -1,20 +1,32 @@
+import { grantDeadline } from "@terroir/domain";
 import { maintenanceEnabled } from "./gate";
 import { Records } from "../records";
 import type { Env, Principal, Row } from "../platform";
 import type { StateHead } from "./snapshot";
 
 export type Phase = "plan" | "apply";
+type AdmissionDecision =
+  | { state: "waiting" }
+  | { state: "closed" }
+  | { state: "granted"; grantedAt: number };
+type DispatchDecision =
+  | { state: "deferred" }
+  | { state: "rejected" }
+  | { state: "dispatched"; boundAt: number };
 type Slot = {
   runId: string;
   phase: Phase;
   receiptId: string;
   speculative: number;
-  state: "waiting" | "granted" | "dispatched" | "closing" | "closed";
   tokenHash: string | null;
   expires: number;
   headId: string | null;
   transferredFrom: string | null;
-};
+} & (
+  | { state: "waiting" | "closed"; grantedAt: number | null }
+  | { state: "granted"; grantedAt: number }
+  | { state: "dispatched" | "closing"; grantedAt: number; boundAt: number }
+);
 export interface Lock {
   generation: string;
   holder: Principal;
@@ -62,9 +74,13 @@ export class Admission extends Records {
       speculative INTEGER NOT NULL,
       state TEXT NOT NULL,
       tokenHash TEXT,
+      grantedAt INTEGER,
+      boundAt INTEGER,
       expires INTEGER NOT NULL,
       headId TEXT,
-      transferredFrom TEXT
+      transferredFrom TEXT,
+      CHECK(state NOT IN ('granted','dispatched','closing') OR grantedAt IS NOT NULL),
+      CHECK(state NOT IN ('dispatched','closing') OR boundAt IS NOT NULL)
     );
     CREATE INDEX IF NOT EXISTS admission_expiry ON admission(expires);
     CREATE INDEX IF NOT EXISTS admission_run ON admission(runId);
@@ -72,7 +88,7 @@ export class Admission extends Records {
     CREATE INDEX IF NOT EXISTS admission_queue ON admission(position) WHERE state IN ('waiting','granted','dispatched');
     CREATE INDEX IF NOT EXISTS admission_live ON admission(position) WHERE state!='closed' AND speculative=0;`);
     // Transfer is the sole identity change: replace a dispatched plan
-    // with its apply grant at the same position and tombstone the plan.
+    // with a waiting apply at the same position and tombstone the plan.
     this.sql.exec(`CREATE TRIGGER IF NOT EXISTS admission_initial BEFORE INSERT ON admission
       WHEN NEW.state NOT IN ('waiting','closed') OR NEW.phase NOT IN ('plan','apply')
         OR (NEW.speculative != 0 AND NEW.phase != 'plan')
@@ -80,7 +96,9 @@ export class Admission extends Records {
     CREATE TRIGGER IF NOT EXISTS admission_step BEFORE UPDATE ON admission
       WHEN NOT (
         OLD.runId = NEW.runId AND OLD.speculative = NEW.speculative AND (
-          (OLD.receiptId = NEW.receiptId AND OLD.phase = NEW.phase AND (
+          (OLD.receiptId = NEW.receiptId AND OLD.phase = NEW.phase AND
+            (OLD.grantedAt IS NULL OR OLD.grantedAt IS NEW.grantedAt) AND
+            (OLD.boundAt IS NULL OR OLD.boundAt IS NEW.boundAt) AND (
             OLD.state = NEW.state OR
             (OLD.state = 'waiting' AND NEW.state IN ('granted','closed')) OR
             (OLD.state = 'granted' AND NEW.state IN ('waiting','dispatched','closed')) OR
@@ -89,7 +107,7 @@ export class Admission extends Records {
           )) OR (
             OLD.receiptId != NEW.receiptId AND OLD.receiptId IS NEW.transferredFrom AND
             OLD.speculative = 0 AND OLD.phase = 'plan' AND NEW.phase = 'apply' AND
-            OLD.state = 'dispatched' AND NEW.state = 'granted'
+            OLD.state = 'dispatched' AND NEW.state = 'waiting'
           )
         )
       ) BEGIN SELECT RAISE(ABORT, 'Invalid admission transition'); END;`);
@@ -229,12 +247,13 @@ export class Admission extends Records {
     phase: Phase,
     receiptId: string,
     speculative = false,
-  ): Promise<"granted" | "waiting" | "closed"> {
+  ): Promise<AdmissionDecision> {
     return this.guardAdmission((draining) =>
-      this.tx(() => {
-        if (this.kv.get("state:deletion") || (speculative && phase !== "plan")) return "closed";
+      this.tx<AdmissionDecision>(() => {
+        if (this.kv.get("state:deletion") || (speculative && phase !== "plan"))
+          return { state: "closed" };
         this.sweep();
-        if (!freshReceipt(receiptId) && !this.slot(receiptId)) return "closed";
+        if (!freshReceipt(receiptId) && !this.slot(receiptId)) return { state: "closed" };
         this.sql.exec(
           "INSERT OR IGNORE INTO admission(receiptId,runId,phase,speculative,state,expires) VALUES(?,?,?,?,'waiting',?)",
           receiptId,
@@ -251,21 +270,27 @@ export class Admission extends Records {
           item.state === "closed" ||
           item.state === "closing"
         )
-          return "closed";
-        if (item.state === "dispatched") return "granted";
+          return { state: "closed" };
+        if (item.state === "dispatched") return { state: "granted", grantedAt: item.grantedAt };
         const granted =
           !draining &&
           !this.blocked &&
           (speculative ||
             (!this.holder && !this.recovery() && this.active?.receiptId === receiptId));
-        const state = granted ? "granted" : "waiting";
+        // A queued waiter can renew its slot. Once eligible, even a lost reply
+        // or a return to waiting cannot extend this receipt's start deadline.
+        const now = Date.now();
+        const grantedAt = item.grantedAt ?? (granted ? now : null);
         this.sql.exec(
-          "UPDATE admission SET state=?,expires=max(expires,?) WHERE receiptId=?",
-          state,
-          Date.now() + DAY,
+          "UPDATE admission SET state=?,grantedAt=?,expires=? WHERE receiptId=?",
+          granted ? "granted" : "waiting",
+          grantedAt,
+          grantedAt === null ? Math.max(item.expires, now + DAY) : grantDeadline(grantedAt),
           receiptId,
         );
-        return state;
+        return granted && grantedAt !== null
+          ? { state: "granted", grantedAt }
+          : { state: "waiting" };
       }),
     );
   }
@@ -285,9 +310,11 @@ export class Admission extends Records {
       const plan = this.liveReceipt(planReceiptId, "plan");
       if (plan?.runId !== runId || plan.speculative || this.active?.receiptId !== planReceiptId)
         return false;
-      // Preserve position (and thus FIFO position) and tombstone the old receipt.
+      // Hold the writer's place through approval. The apply gets its own
+      // clock on first admission after confirmation.
       this.sql.exec(
-        "UPDATE admission SET transferredFrom=receiptId,receiptId=?,phase='apply',state='granted',tokenHash=NULL,expires=? WHERE receiptId=?",
+        `UPDATE admission SET transferredFrom=receiptId,receiptId=?,phase='apply',state='waiting',
+          grantedAt=NULL,boundAt=NULL,tokenHash=NULL,headId=NULL,expires=? WHERE receiptId=?`,
         applyReceiptId,
         Date.now() + approvalDays * DAY + 300_000,
         planReceiptId,
@@ -310,21 +337,21 @@ export class Admission extends Records {
     expectedGeneration: number,
     timeoutMinutes = 120,
     sensitiveInputs = false,
-  ): Promise<"dispatched" | "deferred" | "rejected"> {
+  ): Promise<DispatchDecision> {
     return this.guardAdmission((draining) =>
-      this.tx(() => {
-        if (this.generation() !== expectedGeneration) return "rejected";
+      this.tx<DispatchDecision>(() => {
+        if (this.generation() !== expectedGeneration) return { state: "rejected" };
         const item = this.slot(receiptId);
         if (!item || item.runId !== runId || item.phase !== phase || item.expires <= Date.now())
-          return "rejected";
+          return { state: "rejected" };
         if (item.state === "dispatched")
           return item.tokenHash === tokenHash && item.headId === expectedHeadId
-            ? "dispatched"
-            : "rejected";
-        if (item.state !== "granted" && item.state !== "waiting") return "rejected";
+            ? { state: "dispatched", boundAt: item.boundAt }
+            : { state: "rejected" };
+        if (item.state !== "granted" && item.state !== "waiting") return { state: "rejected" };
         const changed = (this.current?.id ?? null) !== expectedHeadId;
         // Speculative plans can sample a new head. An approved apply cannot.
-        if (changed && !item.speculative) return "rejected";
+        if (changed && !item.speculative) return { state: "rejected" };
         if (
           draining ||
           changed ||
@@ -334,20 +361,22 @@ export class Admission extends Records {
             (this.holder || this.recovery() || this.active?.receiptId !== receiptId))
         ) {
           this.sql.exec("UPDATE admission SET state='waiting' WHERE receiptId=?", receiptId);
-          return "deferred";
+          return { state: "deferred" };
         }
         // Terraform can copy a sensitive input into an unmarked computed
         // attribute. A future plan can print it after the input is removed.
         // Record the boundary before the first possible provider mutation.
         if (phase === "apply" && sensitiveInputs) this.kv.put("logs:protected", true);
+        const boundAt = Date.now();
         this.sql.exec(
-          "UPDATE admission SET state='dispatched',tokenHash=?,headId=?,expires=? WHERE receiptId=?",
+          "UPDATE admission SET state='dispatched',tokenHash=?,headId=?,boundAt=?,expires=? WHERE receiptId=?",
           tokenHash,
           expectedHeadId,
-          Date.now() + (timeoutMinutes + 5) * 60_000,
+          boundAt,
+          boundAt + (timeoutMinutes + 5) * 60_000,
           receiptId,
         );
-        return "dispatched";
+        return { state: "dispatched", boundAt };
       }),
     );
   }

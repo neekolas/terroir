@@ -83,7 +83,7 @@ stateDiagram-v2
     waiting --> granted : eligible
     granted --> waiting : lost eligibility
     granted --> dispatched : fence and bind
-    dispatched --> granted : transfer plan position to new apply receipt
+    dispatched --> waiting : transfer position to a new apply receipt
     dispatched --> closing : revoke phase authority
     waiting --> closed
     granted --> closed
@@ -104,8 +104,9 @@ The [daemon](../../containers/tf-runner/src/main.ts) deduplicates by receipt ins
 
 | Timer | Default | Effect |
 | --- | --- | --- |
-| Queue row | 24 hours, renewed on observation | Waiting and unused grants can expire. Recheck the persisted row on wake |
-| Initial grant | 2 hours | An explicit deferral preserves the original deadline |
+| Waiting in the queue | 24 hours, renewed on an admission poll | Only a receipt that has never been granted can renew its wait. A transferred apply holds its position through the approval window |
+| First grant | 2 hours | The workspace records the grant atomically with its time. A lost reply, deferral or restart cannot extend it. An apply's clock starts at first eligibility after approval |
+| Workspace binding | One timestamp per dispatched receipt | A duplicate reply carries the original time. Startup and execution share this clock |
 | Preparation and startup | At most 3 minutes each | Bound preparation from claim and startup from workspace binding. Earlier applicable deadlines win. Only a proven pre-dispatch failure excludes effects |
 | Manual decision | 7 days, configurable from 1 to 30 | Expiry discards the plan. Self-approval is allowed for an authorized user |
 | Plan / apply | 60 / 120 minutes. Apply is configurable from 1 to 1,440 | Deadline requests a stop. A five-minute outer margin bounds phase credentials and recovery transport. Closing revokes normal authority earlier |

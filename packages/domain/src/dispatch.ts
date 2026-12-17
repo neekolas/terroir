@@ -9,8 +9,12 @@ export type DispatchState =
 
 export type DispatchEvent = "grant" | "prepare" | "defer" | "resume" | "bind" | "send";
 
-const grantLimit = 2 * 60 * 60_000;
 const preparationLimit = 3 * 60_000;
+
+// The workspace owns the first grant, including when its reply is lost.
+export function grantDeadline(grantedAt: number) {
+  return grantedAt + 2 * 60 * 60_000;
+}
 
 export function dispatchDeadline(state: DispatchState, timeoutMinutes: number): number {
   const execution = timeoutMinutes * 60_000;
@@ -19,11 +23,11 @@ export function dispatchDeadline(state: DispatchState, timeoutMinutes: number): 
       return Infinity;
     case "granted":
     case "deferred":
-      return state.grantedAt + grantLimit;
+      return grantDeadline(state.grantedAt);
     case "preparing":
     case "bound":
       return Math.min(
-        state.grantedAt + grantLimit,
+        grantDeadline(state.grantedAt),
         state.preparingAt + preparationLimit,
         state.stage === "bound" ? state.startedAt + execution : Infinity,
       );

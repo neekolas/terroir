@@ -42,8 +42,8 @@ function preparing({ dispatch }: Receipt) {
   return dispatch.stage === "preparing" || dispatch.stage === "bound";
 }
 
-function advanceDispatch(receipt: Receipt, event: DispatchEvent) {
-  const next = nextDispatch(receipt.dispatch, event, Date.now(), receipt.timeoutMinutes);
+function advanceDispatch(receipt: Receipt, event: DispatchEvent, at = Date.now()) {
+  const next = nextDispatch(receipt.dispatch, event, at, receipt.timeoutMinutes);
   if (!next) return false;
   receipt.dispatch = next;
   return true;
@@ -393,16 +393,16 @@ export class RunDO extends DurableObject<Env> {
       );
       const active = this.activePreparation(job);
       if (!active) return;
-      if (decision === "deferred") {
+      if (decision.state === "deferred") {
         if (!advanceDispatch(active[phase], "defer")) return;
         this.save(active);
         return;
       }
-      if (decision !== "dispatched") {
+      if (decision.state !== "dispatched") {
         this.fail("Workspace lease or state has changed. Queue a fresh plan.");
         return;
       }
-      if (!advanceDispatch(active[phase], "bind")) return;
+      if (!advanceDispatch(active[phase], "bind", decision.boundAt)) return;
       transition(active, { type: "begin", phase });
       active.pins = pins;
       this.save(active);
@@ -566,12 +566,12 @@ export class RunDO extends DurableObject<Env> {
         receipt.id,
         phase === "plan" && (r.planOnly || r.savePlan),
       );
-      if (grant === "closed") {
+      if (grant.state === "closed") {
         this.fail("Queue admission expired.");
         await this.wake();
         return;
       }
-      if (grant === "waiting") {
+      if (grant.state === "waiting") {
         await this.wake(5_000);
         return;
       }
@@ -588,7 +588,7 @@ export class RunDO extends DurableObject<Env> {
         this.ctx.waitUntil(this.prepare(params, "resume"));
         return;
       }
-      if (current.dispatch.stage === "queued" && advanceDispatch(current, "grant"))
+      if (current.dispatch.stage === "queued" && advanceDispatch(current, "grant", grant.grantedAt))
         this.save(granted);
       if (current.dispatch.stage !== "granted" || Date.now() >= deadline(current)) return;
       try {

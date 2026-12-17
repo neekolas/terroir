@@ -106,17 +106,24 @@ test("only the FIFO head can mutate, and canceled or superseded receipts stay cl
       const fifo: Job[] = [];
       const terminal: Job[] = [];
       let generation = 0;
-      const dispatch = (item: Job, phase: Phase, fence = generation, head: string | null = null) =>
-        q.dispatch(item.run, phase, item[phase], head, phase + "-token", fence);
+      const dispatch = async (
+        item: Job,
+        phase: Phase,
+        fence = generation,
+        head: string | null = null,
+      ) => (await q.dispatch(item.run, phase, item[phase], head, phase + "-token", fence)).state;
       const checkClosed = async (item: Job) => {
         for (const phase of ["plan", "apply"] as const)
-          assert.equal(await q.admit(item.run, phase, item[phase]), "closed");
+          assert.equal((await q.admit(item.run, phase, item[phase])).state, "closed");
       };
       const checkQueue = async (blocked = false) => {
         // A waiter can poll before the rightful owner after a release.
         for (const item of [...fifo].reverse()) {
           const first = !blocked && fifo[0] === item;
-          assert.equal(await q.admit(item.run, "plan", item.plan), first ? "granted" : "waiting");
+          assert.equal(
+            (await q.admit(item.run, "plan", item.plan)).state,
+            first ? "granted" : "waiting",
+          );
           if (!first) assert.equal(await dispatch(item, "plan"), "deferred");
         }
       };
@@ -131,9 +138,9 @@ test("only the FIFO head can mutate, and canceled or superseded receipts stay cl
           if (command === "speculate") {
             const reader = job();
             const { run, plan, apply } = reader;
-            assert.equal(await q.admit(run, "plan", plan, true), "granted");
+            assert.equal((await q.admit(run, "plan", plan, true)).state, "granted");
             assert.equal(await dispatch(reader, "plan", generation, "prior"), "deferred");
-            assert.equal(await q.admit(run, "plan", plan, true), "granted");
+            assert.equal((await q.admit(run, "plan", plan, true)).state, "granted");
             assert.equal(await dispatch(reader, "plan"), "dispatched");
             assert.equal(q.transfer(run, plan, apply), false);
             q.release(run, "plan", plan, false);
@@ -168,6 +175,7 @@ test("only the FIFO head can mutate, and canceled or superseded receipts stay cl
             assert.equal(q.transfer(run, apply, apply), false);
             assert.equal(q.executor(run, "plan-token"), null);
             await checkQueue(true);
+            assert.equal((await q.admit(run, "apply", apply)).state, "granted");
             assert.equal(await dispatch(item, "apply", generation, "prior"), "rejected");
             assert.equal(await dispatch(item, "apply"), "dispatched");
             assert.equal(q.executor(run, "apply-token")?.receiptId, apply);
@@ -218,14 +226,56 @@ test("only the FIFO head can mutate, and canceled or superseded receipts stay cl
   );
 });
 
+// Owner: execution. The workspace may grant a turn while the run still
+// expects an acknowledgement. A maintenance window must not reset that clock.
+test("an unacknowledged first grant expires across maintenance and eviction", async () => {
+  using db = new DatabaseSync(":memory:");
+  const { open } = workspaceHost(db);
+  const { ctx } = host(db);
+  const { run, plan, apply } = job();
+  ctx.storage.kv.put("index-attempt", "done");
+  ctx.storage.kv.put("run", {
+    id: run,
+    workspaceId: "ws-test",
+    phase: "plan",
+    status: "pending",
+    admissionGeneration: 0,
+    plan: { id: plan, dispatch: { stage: "queued" }, timeoutMinutes: 60 },
+    apply: { id: apply, dispatch: { stage: "queued" }, timeoutMinutes: 120 },
+    timestamps: {},
+  });
+  const launched: string[] = [];
+  const env = {
+    WORKSPACES: { getByName: () => open() },
+    RUN_WORKFLOW: { create: async ({ id }: { id: string }) => launched.push(id) },
+  } as unknown as Env;
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    await open().admit(run, "plan", plan); // Reply lost before the run saves it.
+    db.exec("UPDATE deployment_gate SET enabled=1");
+    vi.advanceTimersByTime(119 * 60_000);
+    await new RunDO(ctx, env).alarm();
+    db.exec("UPDATE deployment_gate SET enabled=0");
+    vi.advanceTimersByTime(60_000);
+    const resumed = new RunDO(ctx, env);
+    await resumed.alarm();
+    assert.deepEqual(launched, []);
+    if (resumed.snapshot()?.stop) await resumed.alarm();
+    assert.equal(resumed.snapshot()?.status, "errored");
+    assert.equal(open().busy(), false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 // Owner: execution. A deployment between approval and dispatch must drain
 // and resume the same approval, even when its Workflow already returned.
 test("a deferred apply keeps its approval across restart and resumes under the same fence", async () => {
   using db = new DatabaseSync(":memory:");
   const q = workspaceHost(db).open();
   const { run, plan, apply } = job();
-  assert.equal(await q.admit(run, "plan", plan), "granted");
-  assert.equal(await q.dispatch(run, "plan", plan, null, "proof", 0), "dispatched");
+  assert.equal((await q.admit(run, "plan", plan)).state, "granted");
+  assert.equal((await q.dispatch(run, "plan", plan, null, "proof", 0)).state, "dispatched");
   assert.equal(q.transfer(run, plan, apply), true);
   const { ctx, work } = host(db);
   ctx.storage.kv.put("index-attempt", "done");
@@ -321,8 +371,8 @@ test.each(["before", "after"])(
       tokenId: apply,
     };
     const q = open();
-    assert.equal(await q.admit(run, "apply", apply), "granted");
-    assert.equal(await q.dispatch(run, "apply", apply, null, "proof", 0), "dispatched");
+    assert.equal((await q.admit(run, "apply", apply)).state, "granted");
+    assert.equal((await q.dispatch(run, "apply", apply, null, "proof", 0)).state, "dispatched");
     assert.equal(q.backendLock(apply, actor, { ID: "tf" }).denied, false);
     const generation = q.lockGeneration();
     assert(generation);
