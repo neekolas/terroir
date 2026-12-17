@@ -5,7 +5,7 @@ import {
   type WorkflowEvent,
   type WorkflowStep,
 } from "cloudflare:workers";
-import type { Phase, PhaseResult } from "@terroir/runner-port";
+import { startupDeadline, type Phase, type PhaseResult } from "@terroir/runner-port";
 import { deleteObject, openSecret } from "../artifacts";
 import { onRunComplete } from "../automation";
 import { audit } from "../events";
@@ -32,7 +32,6 @@ import {
 } from "./model";
 
 const day = 86_400_000;
-const runnerStartupLimit = 3 * 60_000;
 
 function deadline(receipt: Receipt) {
   return dispatchDeadline(receipt.dispatch, receipt.timeoutMinutes);
@@ -334,7 +333,7 @@ export class RunDO extends DurableObject<Env> {
       // after explicit deferral and a fresh workspace grant.
       if (receipt.dispatch.stage === "sent" && !receipt.result) {
         const outcome = await runner(this.env, runId, phase)
-          .inspect(receiptId)
+          .inspect(receiptId, startupDeadline(receipt.dispatch.startedAt, deadline(receipt)))
           .catch(() => null);
         if (outcome) this.saveResult(job, outcome);
       }
@@ -424,9 +423,11 @@ export class RunDO extends DurableObject<Env> {
         this.fail("Workspace lease expired.");
         return;
       }
-      if (!advanceDispatch(dispatch[phase], "send")) return;
+      const bound = dispatch[phase].dispatch;
+      if (bound.stage !== "bound" || !advanceDispatch(dispatch[phase], "send")) return;
       this.save(dispatch);
       const result = await runner(this.env, runId, phase).execute({
+        boundAt: bound.startedAt,
         protectedLogs: policy.protectedLogs,
         gatewayRevision: pins.gateway,
         timeoutMinutes,
@@ -519,9 +520,8 @@ export class RunDO extends DurableObject<Env> {
       }
       if (receipt.dispatch.stage === "sent") {
         const started = receipt.dispatch.startedAt;
-        const startupDeadline = Math.min(started + runnerStartupLimit, deadline(receipt));
         const result = await runner(this.env, r.id, phase)
-          .inspect(receipt.id, Date.now() >= startupDeadline)
+          .inspect(receipt.id, startupDeadline(started, deadline(receipt)))
           .catch(() => null);
         if (result) this.saveResult({ runId: r.id, phase, receiptId: receipt.id }, result);
         const latest = this.current();

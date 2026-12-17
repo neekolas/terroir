@@ -27,6 +27,7 @@ export interface PhaseSpec {
   workspaceId: string;
   receiptId: string;
   phase: Phase;
+  boundAt: number;
   timeoutMinutes?: number;
   terraformVersion: string;
   workingDirectory: string;
@@ -83,4 +84,4 @@ export interface PhaseCommand extends PhaseSpec {
   providers: { epoch: string; aws: boolean; gcp?: { serviceAccount: string } };
 }
 
-export { advanceAttempt, type Attempt, type AttemptEvent } from "./attempt.ts";
+export { advanceAttempt, startupDeadline, type Attempt, type AttemptEvent } from "./attempt.ts";
