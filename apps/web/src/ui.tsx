@@ -5,17 +5,22 @@ import { api, message, refresh, type Resource } from "./api";
 
 export function Head({
   title,
+  badges,
   description,
   children,
 }: {
   title: ReactNode;
+  badges?: ReactNode;
   description?: ReactNode;
   children?: ReactNode;
 }) {
   return (
     <header className="spread">
       <div>
-        <h1>{title}</h1>
+        <div className="row">
+          <h1>{title}</h1>
+          {badges}
+        </div>
         {description && <p>{description}</p>}
       </div>
       <div className="row">{children}</div>
@@ -106,6 +111,7 @@ export function SearchBox({
   value,
   change,
   label,
+  placeholder = label,
   ...input
 }: {
   value: string;
@@ -119,7 +125,7 @@ export function SearchBox({
         {...input}
         type="search"
         aria-label={label}
-        placeholder={label}
+        placeholder={placeholder}
         value={value}
         onChange={(e) => change(e.target.value)}
       />
@@ -136,12 +142,13 @@ export function Tabs({
   current: string;
 }) {
   return (
-    <nav className="tabs">
+    <nav className="tabs" aria-label="Sections">
       {Object.entries(items).map(([path, label]) => (
         <Link
           key={path}
           className={current === path ? "selected" : ""}
           to={base + (path ? "/" + path : "")}
+          activeOptions={{ exact: !path }}
         >
           {label}
         </Link>
@@ -296,7 +303,10 @@ export type ActionProps = {
   save?: string;
   disabled?: boolean;
 };
-export function Action(props: ActionProps) {
+export function Action({
+  onOpen,
+  ...props
+}: ActionProps & { onOpen?: (action: ActionProps) => void }) {
   // Freeze reviewed values, including the expected state head, until the dialog closes.
   const [opened, open] = useState<ActionProps>();
   return (
@@ -305,7 +315,7 @@ export function Action(props: ActionProps) {
         type="button"
         disabled={props.disabled}
         className={props.primary ? "primary" : props.danger ? "danger" : ""}
-        onClick={() => open(props)}
+        onClick={() => (onOpen ?? open)(props)}
       >
         {props.label}
       </button>

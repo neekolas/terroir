@@ -171,11 +171,12 @@ main a:hover {
 }
 h1 {
   font-size: 21px;
+  text-wrap: balance;
   line-height: 1.35;
   letter-spacing: -0.65px;
   font-weight: 630;
 }
-h1 + p {
+header .row + p {
   margin-top: 5px;
 }
 h2 {
@@ -237,6 +238,13 @@ code.sub {
 }
 .skip:focus {
   top: 0;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(100%);
 }
 .row,
 .spread,
@@ -427,6 +435,12 @@ main {
   padding: 26px var(--pad) 52px;
   gap: 20px;
 }
+header.spread > :first-child {
+  flex: 1 1 min(100%, 290px);
+}
+header.spread > .row:empty {
+  display: none;
+}
 .tabs {
   flex-direction: row;
   gap: 22px;
@@ -446,6 +460,10 @@ main {
 }
 .tabs a.selected {
   border-color: var(--fg);
+}
+.tabs a:focus-visible,
+.metrics button:focus-visible {
+  outline-offset: -2px;
 }
 section {
   background: var(--surface);
@@ -517,7 +535,8 @@ footer {
   height: 2px;
   background: var(--accent);
 }
-.metrics > * + * {
+.metrics > * + *,
+.metrics button + button {
   border-left: 1px solid var(--line);
 }
 .metrics strong {
@@ -542,6 +561,19 @@ footer {
   flex: 1;
   color: var(--fg);
   background: none;
+}
+.workspace-filters {
+  flex-wrap: nowrap;
+}
+.workspace-filters select {
+  max-width: 40%;
+}
+.workspace-results .table {
+  container-type: inline-size;
+}
+.workspace-results button.chip {
+  min-height: 24px;
+  white-space: normal;
 }
 .table {
   overflow: auto;
@@ -637,10 +669,36 @@ tbody tr:hover {
   color: var(--muted);
   gap: 7px;
 }
-.empty svg {
+.empty > svg {
   width: 25px;
   height: 25px;
   margin-bottom: 4px;
+}
+.welcome {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: clamp(34px, 6vw, 72px) 22px;
+}
+.welcome > svg {
+  color: var(--green);
+  width: 30px;
+  height: 30px;
+  margin-bottom: 6px;
+}
+.welcome > h2 {
+  font-size: 17px;
+  letter-spacing: -0.35px;
+  text-align: center;
+}
+.welcome > p {
+  max-width: 410px;
+  text-wrap: balance;
+  text-align: center;
+}
+.welcome > button {
+  margin-top: 10px;
 }
 dl > div {
   display: grid;
@@ -702,7 +760,7 @@ dialog::backdrop,
   background: #0009;
   backdrop-filter: blur(2px);
 }
-body:has(dialog[open]) {
+body:has(dialog[open], aside.open) {
   overflow: hidden;
 }
 dialog .search {
@@ -806,6 +864,11 @@ dialog[open]:has(> .palette) {
 .mobile {
   display: none;
 }
+@media (621px <= width <= 1150px) {
+  .workspace-results :is(th, td) {
+    padding-inline: 8px;
+  }
+}
 @media (max-width: 1050px) {
   :root {
     --rail: 200px;
@@ -858,12 +921,35 @@ dialog[open]:has(> .palette) {
   }
   .metrics > *:first-child {
     grid-column: 1/-1;
+  }
+  .metrics button {
+    padding: 7px 11px;
+    min-height: 44px;
+  }
+  .metrics button[aria-pressed="true"]:after {
+    left: 11px;
+  }
+  .metrics strong {
+    font-size: 17px;
+  }
+  .metrics > *:first-child,
+  .metrics button {
     flex-direction: row;
     justify-content: space-between;
     align-items: center;
   }
-  .metrics > * + * {
+  .metrics > * + *,
+  .metrics button + button {
     border-top: 1px solid var(--line);
+  }
+  .metrics > :nth-child(even) {
+    border-left: 0;
+  }
+  .workspace-filters {
+    gap: 8px;
+  }
+  .workspace-filters .search {
+    min-height: 37px;
   }
   .crumbs > button {
     flex-shrink: 0;
@@ -880,9 +966,8 @@ dialog[open]:has(> .palette) {
   .tabs {
     gap: 17px;
   }
-  .table td,
-  .table th {
-    padding: 12px;
+  .table {
+    container-type: inline-size;
   }
   .columns {
     grid-template-columns: 1fr;
@@ -894,7 +979,7 @@ dialog[open]:has(> .palette) {
   }
 }
 
-@media (max-width: 620px) {
+@container (max-width: 704px) {
   .table table,
   .table tbody,
   .table tr,
