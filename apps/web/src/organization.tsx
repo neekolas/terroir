@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { Activity, ShieldCheck } from "lucide-react";
 import { api, body, matches, org, rel, text, useOrg, useRead, when, type Resource } from "./api";
 import {
@@ -97,12 +97,100 @@ export type Drift = {
   failures: number;
   lastCheckedAt: string | null;
   runId: string | null;
+  lastAttemptRunId: string | null;
+  driftedAt: string | null;
   scheduledCron: string | null;
   autoApply: boolean;
 };
+function DriftEvidence({ row }: { row: Drift }) {
+  const [expanded, show] = useState(false);
+  const plan = useRead<{
+    data: {
+      attributes: {
+        "drifted-resource-count"?: number;
+        "drifted-resources"?: { address: string; actions: string[] }[];
+      };
+    };
+  }>(expanded && row.runId ? "/v2/runs/" + row.runId : "");
+  if (!row.runId) return null;
+  return (
+    <>
+      <p>
+        <Link to={"/workspaces/" + row.id + "/runs/" + row.runId}>Inspect drift plan</Link>
+      </p>
+      <details onToggle={(e) => show(e.currentTarget.open)}>
+        <summary>Drifted resources</summary>
+        {expanded && (
+          <Data result={plan}>
+            {({ data }) => {
+              const changed = data.attributes["drifted-resources"];
+              const count = data.attributes["drifted-resource-count"];
+              return (
+                <>
+                  <p>Detected {when(row.driftedAt)}</p>
+                  {changed?.length ? (
+                    <ul>
+                      {changed.map((r) => (
+                        <li key={r.address}>
+                          <code>{r.address}</code> · {r.actions.join(", ")}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p>No resource details available.</p>
+                  )}
+                  {count !== undefined && count > (changed?.length ?? 0) && (
+                    <p>
+                      Showing {changed?.length ?? 0} of {count}.
+                    </p>
+                  )}
+                </>
+              );
+            }}
+          </Data>
+        )}
+      </details>
+    </>
+  );
+}
+
+function Remediation({ row }: { row: Drift }) {
+  const navigate = useNavigate();
+  const key = crypto.randomUUID();
+  return (
+    <Action
+      label="Queue remediation"
+      title={"Plan remediation for " + row.name + "?"}
+      submit={async () => {
+        const { data } = await api(
+          "/v2/runs",
+          "POST",
+          body(
+            "runs",
+            {
+              message: "Remediate drift",
+              "auto-apply": false,
+            },
+            { workspace: { data: { type: "workspaces", id: row.id } } },
+          ),
+          undefined,
+          key,
+        );
+        await navigate({ to: "/workspaces/" + row.id + "/runs/" + data.id });
+      }}
+    >
+      <p>
+        Queue a new plan against the last committed configuration. Review and approve the plan
+        before any changes can apply.
+      </p>
+    </Action>
+  );
+}
+
 export function DriftPage() {
   const { workspaces } = useOrg();
   const result = useRead<{ workspaces: Drift[] }>("/drift");
+  const paused = result.data?.workspaces.filter((s) => s.paused && s.failures >= 5) ?? [];
   const [query, change] = useState("");
   return (
     <>
@@ -110,6 +198,12 @@ export function DriftPage() {
         title="Drift & schedules"
         description="Check for changes against the last committed configuration without applying them."
       />
+      {paused.length > 0 && (
+        <p role="alert" className="warning">
+          Schedules paused after repeated failures in {paused.map((s) => s.name).join(", ")}. Check
+          the last attempt, fix the cause and resume in Schedule.
+        </p>
+      )}
       <Panel
         title={
           <>
@@ -135,8 +229,11 @@ export function DriftPage() {
                 .filter((row) => matches(query, row.name, row.status))
                 .map((row) => {
                   const path = "/drift/" + row.id;
-                  const permissions = workspaces.find((w) => w.id === row.id)?.attributes
-                    .permissions;
+                  const workspace = workspaces.find((w) => w.id === row.id);
+                  const permissions = workspace?.attributes.permissions;
+                  const remote =
+                    workspace?.attributes["execution-mode"] === "remote" &&
+                    row.name !== "platform-bootstrap";
                   return (
                     <tr key={row.id}>
                       <td>
@@ -146,6 +243,7 @@ export function DriftPage() {
                       </td>
                       <td>
                         <Badge status={row.status} />
+                        {row.status === "drifted" && <DriftEvidence row={row} />}
                       </td>
                       <td>
                         {row.enabled ? <code>{row.cron}</code> : "Disabled"}{" "}
@@ -158,8 +256,8 @@ export function DriftPage() {
                         )}
                       </td>
                       <td>
-                        {row.runId ? (
-                          <Link to={"/workspaces/" + row.id + "/runs/" + row.runId}>
+                        {row.lastAttemptRunId ? (
+                          <Link to={"/workspaces/" + row.id + "/runs/" + row.lastAttemptRunId}>
                             {when(row.lastCheckedAt)}
                           </Link>
                         ) : (
@@ -169,7 +267,10 @@ export function DriftPage() {
                       <td>{row.failures}</td>
                       <td>
                         <div className="row">
-                          {permissions?.["can-queue-run"] && (
+                          {remote &&
+                            row.status === "drifted" &&
+                            permissions?.["can-queue-apply"] && <Remediation row={row} />}
+                          {remote && permissions?.["can-queue-run"] && (
                             <Action
                               label="Check now"
                               title={"Check " + row.name + " for drift?"}

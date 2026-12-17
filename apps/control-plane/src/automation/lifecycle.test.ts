@@ -1,0 +1,182 @@
+import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import * as fc from "fast-check";
+import { expect, test } from "vitest";
+import {
+  scheduleStep,
+  claimSlot,
+  completeSlot,
+  deliveryStep,
+  claimDelivery,
+  acknowledgeDelivery,
+  delayDelivery,
+  retryDelivery,
+  type ScheduleClock,
+  type Delivery,
+} from "./lifecycle";
+
+function setup() {
+  const db = new DatabaseSync(":memory:");
+  for (const migration of [
+    "0001_directory",
+    "0006_automation",
+    "0009_automation_cursors",
+    "0010_drift",
+  ])
+    db.exec(
+      readFileSync(new URL("../../migrations/" + migration + ".sql", import.meta.url), "utf8"),
+    );
+  db.exec(`INSERT INTO workspaces(id,name,project_id,settings)
+    SELECT 'ws','source',id,'{"assessmentsEnabled":true,"globalRemoteState":false,"projectRemoteState":false}' FROM projects;
+    UPDATE schedules SET checked=0;`);
+  return db;
+}
+
+test("overlapping clocks claim every due UTC minute once, including ties and replayed completions", async () => {
+  const rate = fc.constantFrom(1, 2, 3, 4, 5, 6, 10);
+  await fc.assert(
+    fc.property(rate, rate, fc.integer({ min: 1, max: 24 }), (a, b, minutes) => {
+      const db = setup();
+      try {
+        db.prepare("UPDATE schedules SET cron=?,scheduled_cron=?").run(
+          "*/" + a + " * * * *",
+          "*/" + b + " * * * *",
+        );
+        const read = db.prepare("SELECT 1 enabled,* FROM schedules");
+        const expected: string[] = [];
+        // Enumerate each minute directly, independently of Cron and the cursor algorithm.
+        for (let minute = 1; minute <= minutes; minute++) {
+          if (minute % b === 0) expected.push("scheduled:" + minute * 60);
+          if (minute % a === 0) expected.push("drift:" + minute * 60);
+        }
+        const claim = db.prepare(claimSlot);
+        const complete = db.prepare(completeSlot);
+        const state = () => read.get() as unknown as ScheduleClock;
+        const step = () => scheduleStep(state(), minutes * 60);
+        let previous = "";
+        for (const slot of expected) {
+          const s = state();
+          const due = step();
+          if (due.kind !== "claim") throw Error("Missed slot " + slot);
+          expect(due.slot).toBe(slot);
+          const args = [...due.values, "ws", 1, s.checked, s.run_checked ?? s.checked];
+          expect(claim.run(...args).changes).toBe(1);
+          expect(step().kind).toBe("dispatch");
+          db.exec("UPDATE schedules SET pending_run='run'");
+          expect(step()).toEqual({ kind: "observe", runId: "run" });
+          expect(complete.run(1, "healthy", "past", "old", "ws", previous).changes).toBe(0);
+          expect(complete.run(1, "healthy", "now", "run", "ws", slot).changes).toBe(1);
+          // A second tick read the same inputs before the first one committed.
+          expect(claim.run(...args).changes).toBe(0);
+          previous = slot;
+        }
+        expect(step().kind).toBe("idle");
+      } finally {
+        db.close();
+      }
+    }),
+  );
+});
+
+test("failed checks preserve the drift plan and its time through auto-pause", () => {
+  const db = setup();
+  try {
+    const finish = db.prepare(completeSlot);
+    const check = (success: number, status: string, n: number) => {
+      db.exec("UPDATE schedules SET pending_slot='manual'");
+      finish.run(success, status, "time" + n, "run" + n, "ws", "manual");
+    };
+    check(1, "drifted", 0);
+    for (let i = 1; i <= 5; i++) {
+      check(0, "healthy", i);
+      expect(db.prepare("SELECT * FROM schedules").get()).toMatchObject({
+        status: "drifted",
+        drifted_at: "time0",
+        run_id: "run0",
+        last_attempt_run_id: "run" + i,
+        paused: Number(i === 5),
+        failures: i,
+      });
+    }
+    check(1, "healthy", 6);
+    expect(db.prepare("SELECT * FROM schedules").get()).toMatchObject({
+      status: "healthy",
+      drifted_at: null,
+      run_id: "run6",
+      failures: 0,
+    });
+  } finally {
+    db.close();
+  }
+});
+
+test("lost acknowledgements keep one run identity and stale leases cannot deliver or apply again", async () => {
+  await fc.assert(
+    fc.property(
+      fc.boolean(),
+      fc.array(fc.boolean(), { minLength: 1, maxLength: 10 }),
+      (changed, crashes) => {
+        const db = setup();
+        try {
+          db.exec(`INSERT INTO workspaces(id,name,project_id,settings)
+        SELECT 'dst','destination',project_id,settings FROM workspaces;
+        INSERT INTO run_triggers VALUES('edge','ws','dst','now');
+        INSERT INTO trigger_queue(edge,upstream,destination_revision) VALUES('edge','original',1);`);
+          const read =
+            db.prepare(`SELECT q.*,e.destination,d.revision,1 auto_apply FROM trigger_queue q
+        JOIN run_triggers e ON q.edge=e.id JOIN workspaces d ON e.destination=d.id`);
+          const claim = db.prepare(claimDelivery);
+          const ack = db.prepare(acknowledgeDelivery);
+          const delay = db.prepare(delayDelivery);
+          const remove = db.prepare("UPDATE workspaces SET delete_token='token' WHERE id='ws'");
+          const lease = (n: number) => deliveryStep(read.get() as unknown as Delivery, "token" + n);
+          const stale = lease(-1);
+          if (changed) db.exec("UPDATE workspaces SET revision=2 WHERE id='dst'");
+          const first = lease(0);
+          expect(first.autoApply).toBe(!changed);
+          expect(claim.run(...first.values).changes).toBe(1);
+          let previous = first;
+          // Include five consecutive failures after any mix of lost responses and delayed retries.
+          const sequence = [...crashes, true, ...Array<boolean>(5).fill(false)];
+          let failed = 0;
+          for (const [i, crash] of sequence.entries()) {
+            expect(remove.run().changes).toBe(0);
+            if (crash) db.exec("UPDATE trigger_queue SET claimed_until=0");
+            else {
+              expect(delay.run("Recovery pending", ...previous.owner).changes).toBe(1);
+              expect(delay.run("Duplicate failure", ...previous.owner).changes).toBe(0);
+              expect(ack.run(...previous.owner).changes).toBe(0);
+              failed++;
+              expect(claim.run(...lease(i + 1).values).changes).toBe(0);
+              db.exec("UPDATE trigger_queue SET retry=0");
+            }
+            const retry = lease(i + 1);
+            expect(read.get()!.attempts).toBe(failed);
+            if (failed === 5) {
+              failed = 0;
+              expect(claim.run(...retry.values).changes).toBe(0);
+              const reset = db.prepare(retryDelivery);
+              const args = ["edge", previous.owner[2], "ws", "dst"];
+              expect(reset.run(...args).changes).toBe(1);
+              expect(reset.run(...args).changes).toBe(0);
+            }
+            const next = lease(i + 1);
+            expect(claim.run(...stale.values).changes).toBe(0);
+            expect(claim.run(...next.values).changes).toBe(1);
+            expect(next.key).toBe(first.key);
+            expect(next.autoApply).toBe(false);
+            expect(ack.run(...previous.owner).changes).toBe(0);
+            previous = next;
+          }
+          db.exec("UPDATE trigger_queue SET claimed_until=0");
+          expect(remove.run().changes).toBe(1);
+          expect(claim.run(...lease(99).values).changes).toBe(0);
+          db.exec("DELETE FROM workspaces WHERE id='ws'");
+          expect(read.get()).toBeUndefined();
+        } finally {
+          db.close();
+        }
+      },
+    ),
+  );
+});
