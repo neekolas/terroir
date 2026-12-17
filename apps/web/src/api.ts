@@ -1,4 +1,13 @@
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import {
+  initialSync,
+  readTransition,
+  syncFrame,
+  transition,
+  type ReadState,
+  type SyncEvent,
+  type SyncState,
+} from "./sync";
 import { createCollection, localOnlyCollectionOptions, useLiveQuery, eq } from "@tanstack/react-db";
 
 type OrganizationRole = "owner" | "admin" | "member";
@@ -167,10 +176,11 @@ export async function api<T = Envelope>(
           },
     body: JSON.stringify(payload),
   });
+  if (res.status === 401 || (path === "/session" && res.status === 403))
+    changes.dispatchEvent(new Event("expired"));
   const raw = await res.text();
   const result = raw && res.headers.get("content-type")?.includes("json") ? JSON.parse(raw) : null;
   if (!res.ok) {
-    if (res.status === 401) changes.dispatchEvent(new Event("expired"));
     // A role may have changed with an action dialog still open. Refresh reads
     // on denial but never retry the mutation.
     if (res.status === 403 && method !== "GET") refresh();
@@ -181,7 +191,10 @@ export async function api<T = Envelope>(
         : (result?.errors?.[0]?.detail ?? result?.errors?.[0]?.title ?? result?.message),
     );
   }
-  if (!result && method === "GET") throw new Failure(401);
+  if (!result && method === "GET") {
+    if (path === "/session") changes.dispatchEvent(new Event("expired"));
+    throw new Failure(401);
+  }
   return result;
 }
 async function list(path: string, limit: number, signal: AbortSignal) {
@@ -214,36 +227,33 @@ export function useRead<T = Envelope>(path: string, pages: number | false = fals
   useEffect(() => {
     if (!path) return;
     const controller = new AbortController();
-    let busy = false,
-      again = false;
-    // Never let a slow snapshot replace a newer one. Coalesce invalidations in flight.
-    async function load() {
-      if (busy) {
-        again = true;
-        return;
-      }
-      busy = true;
+    let phase: ReadState = "idle";
+    function load() {
+      phase = readTransition(phase, "refresh");
+      if (phase === "reading") void request();
+    }
+    async function request() {
+      let result: Result<T>;
       try {
         const collection = pages ? await list(path, pages, controller.signal) : undefined;
         const data = collection
           ? (collection.rows as T)
           : await api<T>(path, "GET", undefined, controller.signal);
-        if (!controller.signal.aborted) set({ path, data, more: collection?.more });
+        result = { path, data, more: collection?.more };
       } catch (e) {
-        if (!controller.signal.aborted)
-          set({ path, error: message(e), status: e instanceof Failure ? e.status : undefined });
-      } finally {
-        busy = false;
-        if (again && !controller.signal.aborted) {
-          again = false;
-          void load();
-        }
+        result = { path, error: message(e), status: e instanceof Failure ? e.status : undefined };
       }
+      phase = readTransition(phase, "resolve");
+      if (phase === "disposed") return;
+      // A denial always clears prior data. Never publish a superseded success.
+      if (phase === "idle" || result.error) set(result);
+      if (phase === "reading") void request();
     }
-    void load();
+    load();
     changes.addEventListener("change", load);
-    const timer = interval ? setInterval(load, interval) : undefined;
+    const timer = interval ? setInterval(() => phase === "idle" && load(), interval) : undefined;
     return () => {
+      phase = readTransition(phase, "dispose");
       controller.abort();
       changes.removeEventListener("change", load);
       clearInterval(timer);
@@ -254,40 +264,52 @@ export function useRead<T = Envelope>(path: string, pages: number | false = fals
 export const useList = (path: string, pages = Infinity) => useRead<Resource[]>(path, pages);
 
 export function useSync() {
-  const [status, set] = useState("Connecting");
+  const [state, set] = useState<SyncState>(initialSync);
+  const current = useRef<SyncState>(initialSync);
+  // Socket callbacks can arrive before React renders the preceding frame.
+  const send = useCallback((event: SyncEvent) => {
+    const previous = current.current;
+    const next = transition(previous, event);
+    current.current = next;
+    if (previous !== next) set(next);
+    // Replays do nothing. A new generation fetches snapshots on mount.
+    return event.type === "change" && next !== previous && previous.generation === next.generation;
+  }, []);
   useEffect(() => {
-    let stopped = false,
-      socket: WebSocket,
+    let socket: WebSocket,
       timer: number,
       throttle: number | undefined,
       delay = 1000;
     function expired() {
-      stopped = true;
-      socket?.close();
-      set("Access changed");
+      send({ type: "denied" });
+      cleanup();
     }
     function connect() {
-      if (stopped) return;
       socket = new WebSocket("/ws/org");
-      socket.onopen = () => {
-        delay = 1000;
-        set("Live");
-      };
+      // Fall back to HTTP snapshots if the upgrade or first watermark stalls.
+      timer = window.setTimeout(() => socket.close(), 5000);
       socket.onmessage = (event) => {
         if (event.data === "pong") return;
-        // Every event is an invalidation, including gaps and reconnects.
-        throttle ??= window.setTimeout(() => {
-          throttle = undefined;
-          refresh();
-        }, 200);
-      };
-      socket.onclose = (event) => {
-        if (stopped) return;
-        if (event.code === 4003) {
-          expired();
+        const frame = syncFrame(event.data);
+        if (!frame) {
+          socket.close();
           return;
         }
-        set("Reconnecting");
+        if (frame.type === "resync") {
+          clearTimeout(timer);
+          delay = 1000;
+        }
+        if (send(frame)) {
+          throttle ??= window.setTimeout(() => {
+            throttle = undefined;
+            refresh();
+          }, 200);
+        }
+      };
+      socket.onclose = (event) => {
+        clearTimeout(timer);
+        if (event.code === 4003) return expired();
+        send({ type: "disconnect" });
         timer = window.setTimeout(connect, delay);
         delay = Math.min(delay * 2, 30000);
       };
@@ -295,21 +317,23 @@ export function useSync() {
     connect();
     const poll = window.setInterval(() => {
       if (socket.readyState === WebSocket.OPEN) socket.send("ping");
-      if (!stopped) refresh();
+      refresh();
     }, 30000);
     window.addEventListener("focus", refresh);
     changes.addEventListener("expired", expired);
-    return () => {
-      stopped = true;
+    function cleanup() {
+      socket.onclose = null;
+      socket.onmessage = null;
       socket.close();
       clearTimeout(timer);
       clearTimeout(throttle);
       clearInterval(poll);
       window.removeEventListener("focus", refresh);
       changes.removeEventListener("expired", expired);
-    };
-  }, []);
-  return status;
+    }
+    return cleanup;
+  }, [send]);
+  return { state, send };
 }
 
 function directoryStore() {
@@ -329,6 +353,15 @@ export function useDirectory(session: Session) {
   );
   const projects = useList(org(session) + "/projects");
   const [store] = useState(directoryStore);
+  useEffect(
+    () => () => {
+      for (const table of [store.workspaces, store.projects]) {
+        const keys = Array.from(table.keys());
+        if (keys.length) table.delete(keys);
+      }
+    },
+    [store],
+  );
   const { data: joined } = useLiveQuery((q) =>
     q
       .from({ w: store.workspaces })
