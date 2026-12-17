@@ -10,7 +10,7 @@ it("releases only the impersonated Google token and refuses IAM redirects", asyn
   const grant: Grant = {
     phase: "apply",
     workspaceId: "ws-prod",
-    projectId: "prj-default",
+    projectId: "prj-Defau1tProject11",
     audience: "terroir:example:default:prod:apply",
     aws: null,
     gcp: {

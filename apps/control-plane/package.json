@@ -13,6 +13,7 @@
     "@terroir/rbac": "workspace:*",
     "@terroir/runner-port": "workspace:*",
     "@terroir/tfe-protocol": "workspace:*",
+    "croner": "11.1.0",
     "hono": "5.0.3",
     "jose": "6.3.1"
   }

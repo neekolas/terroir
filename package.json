@@ -3,12 +3,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node tools/lane.ts sh -ec 'cd apps/control-plane && cf dev -- --host 127.0.0.1 --port \"$TERROIR_API_PORT\" --strictPort'",
-    "build": "pnpm -r --if-present run build",
+    "dev": "node tools/lane.ts node tools/local.ts",
+    "build": "pnpm --filter @terroir/web build && pnpm --filter @terroir/actions-shared build && pnpm --filter @terroir/oidc-gateway build --mode test && pnpm --filter @terroir/control-plane build --mode test",
     "check": "tsc --noEmit",
     "lint": "oxlint .",
     "format": "oxfmt --write .",
-    "test": "vitest run"
+    "test": "vitest run",
+    "recovery": "node apps/cli/src/recovery.ts",
+    "integration": "node tools/lane.ts node tools/local.ts"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "2.1.1",

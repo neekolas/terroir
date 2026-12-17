@@ -1,0 +1,154 @@
+import { Hono } from "hono";
+import { routePath } from "hono/route";
+import { ApiError, fail, type AppEnv, type Env } from "./platform";
+import { registerIdentity, authenticate, bootstrapStatus } from "./identity";
+import { registerDirectory } from "./directory";
+import { registerState } from "./state";
+import { registerVariables } from "./variables";
+import { registerRuns } from "./runs";
+import { registerRunner } from "./runner";
+import { registerGateway } from "./gateway";
+import { registerEvents, audit } from "./events";
+import { registerAutomation, tick } from "./automation";
+
+export { ProjectDO } from "./directory";
+export { WorkspaceDO } from "./state";
+export { RunDO, RunWorkflow } from "./runs";
+export { VariableSetDO } from "./variables";
+export { RunnerDO } from "./runner";
+export { GatewayAuthority } from "./gateway";
+export { AuditSinkDO, OrgHubDO } from "./events";
+
+// Browser and bearer clients share handlers, never authentication paths.
+const app = new Hono<AppEnv>({
+  getPath: (req) =>
+    new URL(req.url).pathname
+      .replace(/^\/api\/internal\/v2\//, "/api/v2/")
+      .replace(/^\/api\/internal\/admin\//, "/api/v1/admin/"),
+});
+function errorResponse(status: number, detail: string) {
+  return Response.json(
+    { errors: [{ status: String(status), detail, title: detail }] },
+    {
+      status,
+      headers: { "Content-Type": "application/vnd.api+json", "Cache-Control": "no-store" },
+    },
+  );
+}
+app.onError((e, c) => {
+  if (e instanceof ApiError) return errorResponse(e.status, e.message);
+  if (e instanceof SyntaxError) return errorResponse(400, "Invalid request body");
+  // Never log the request URL, credentials, SQL parameters or body.
+  console.error("Unhandled request error", c.req.method, routePath(c), e.name);
+  return errorResponse(500, "Internal server error");
+});
+app.notFound(() => errorResponse(404, "Not found"));
+
+app.get("/.well-known/terraform.json", (c) =>
+  c.json({
+    "tfe.v2": "/api/v2/",
+    "tfe.v2.1": "/api/v2/",
+    "tfe.v2.2": "/api/v2/",
+    "state.v2": "/api/v2/",
+    "login.v1": {
+      client: "terraform-cli",
+      grant_types: ["authz_code"],
+      authz: "/oauth/authorize",
+      token: "/oauth/token",
+      ports: [10000, 10010],
+    },
+  }),
+);
+app.get("/api/v2/ping", (c) =>
+  c.body(null, 204, { "TFP-API-Version": "2.7", "TFP-AppName": "Terraform Enterprise" }),
+);
+
+app.use("*", async (c, next) => {
+  const path = new URL(c.req.url).pathname;
+  if (/%2f|%5c|%00|\/\//i.test(path)) fail(400, "Ambiguous path");
+  const browser = /^\/(api\/internal|ws)(\/|$)/.test(path);
+  const mutation = !["GET", "HEAD", "OPTIONS"].includes(c.req.method);
+  const protectedRoute = browser || /^\/api\/(v2|v1\/admin)(\/|$)/.test(path);
+  if (protectedRoute) {
+    if (
+      browser &&
+      (mutation || path.startsWith("/ws/")) &&
+      c.req.header("Origin") !== c.env.APP_ORIGIN
+    )
+      fail(403, "Invalid origin");
+    const principal = await authenticate(c.req.raw, c.env);
+    if (!principal) fail(401, "Authentication required");
+    c.set("principal", principal);
+  }
+  c.set("db", c.env.DB.withSession("first-primary"));
+  await next();
+  if (c.res.status === 101) return;
+  if (mutation && protectedRoute && c.res.ok) {
+    const route = routePath(c, -1);
+    const target =
+      Object.values(c.req.param() as Record<string, string>).find((x) =>
+        /^[a-z]+-[a-z0-9_-]+$/i.test(x),
+      ) ?? c.env.ORG_NAME;
+    await audit(c.env, c.var.principal, c.req.method + " " + route, target, {
+      status: c.res.status,
+    });
+  }
+  c.header("Cache-Control", "no-store");
+  c.header("Referrer-Policy", "no-referrer");
+  c.header("X-Content-Type-Options", "nosniff");
+});
+app.get("/api/internal/session", async (c) => {
+  const { name, id, kind, email, owner } = c.var.principal;
+  return c.json({
+    principal: { id, name, email, owner, kind },
+    organization: c.env.ORG_NAME,
+    bootstrap: await bootstrapStatus(c.env),
+  });
+});
+registerIdentity(app);
+registerDirectory(app);
+registerState(app);
+registerRuns(app);
+registerRunner(app);
+registerVariables(app);
+registerGateway(app);
+registerEvents(app);
+registerAutomation(app);
+
+function limit(req: Request, env: Env) {
+  const maximum = Number(env.MAX_BODY_BYTES ?? 95 * 1024 * 1024);
+  if (!Number.isSafeInteger(maximum) || maximum <= 0) throw Error("Invalid request limit");
+  const path = new URL(req.url).pathname;
+  if (/^\/(signed|internal)\//.test(path) || path.endsWith("/state-versions")) return maximum;
+  return Math.min(1024 * 1024, maximum);
+}
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    if (
+      url.origin !== env.APP_ORIGIN &&
+      !["127.0.0.1", "localhost", "[::1]"].includes(new URL(env.APP_ORIGIN).hostname)
+    )
+      return errorResponse(404, "Not found");
+    if (!request.body) return app.fetch(request, env, ctx);
+    const max = limit(request, env);
+    const length = request.headers.get("Content-Length");
+    if (length && (!/^\d+$/.test(length) || Number(length) > max))
+      return errorResponse(413, "Request too large");
+    let bytes = 0;
+    const body = request.body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          bytes += chunk.byteLength;
+          if (bytes > max) fail(413, "Request too large");
+          controller.enqueue(chunk);
+        },
+      }),
+    );
+    const res = await app.fetch(new Request(request, { method: request.method, body }), env, ctx);
+    return bytes > max ? errorResponse(413, "Request too large") : res;
+  },
+  async scheduled(controller, env) {
+    await tick(env, controller.scheduledTime);
+  },
+} satisfies ExportedHandler<Env>;

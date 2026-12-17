@@ -62,7 +62,7 @@ export const metadataKey = (ws: string, id: string) => `state/${ws}/${id}/metada
 export const auxiliaryKey = (ws: string, id: string) => `state/${ws}/${id}/show.json`;
 
 export function stateWorkspace(id: string) {
-  const match = /^sv-(ws-[a-zA-Z0-9_-]{1,100})-[a-f0-9]{32}$/.exec(id);
+  const match = /^sv-(ws-[a-zA-Z0-9_-]{1,100})-[1-9A-HJ-NP-Za-km-z]{16}$/.exec(id);
   return match?.[1] ?? fail(404, "State version not found");
 }
 

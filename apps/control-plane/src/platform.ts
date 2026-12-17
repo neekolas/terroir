@@ -18,6 +18,11 @@ export type Permission =
   | "variables"
   | "lock"
   | "tokens"
+  | "settings"
+  | "create-workspaces"
+  | "manage-access"
+  | "variables:read"
+  | "runs:read"
   | "owner";
 export interface Principal {
   id: string;
@@ -31,6 +36,15 @@ export interface Principal {
 }
 export interface Env {
   DB: D1Database;
+  STATE_BUCKET_NAME: string;
+  LOCAL_R2_EMULATION?: "1";
+  LOCAL_RUNNER_ORIGIN?: string;
+  LOCAL_RUNNER_SECRET?: string;
+  GITHUB_OIDC_JWKS_URL?: string;
+  BOOTSTRAP_TOKEN_EXPIRES_AT?: string;
+  RUN_RETENTION_DAYS?: string;
+  MAX_BODY_BYTES?: string;
+  OIDC_GATEWAY?: import("./gateway").GatewayService;
   STATE_BUCKET: R2Bucket;
   ARTIFACTS_BUCKET: R2Bucket;
   AUDIT_BUCKET: R2Bucket;
@@ -56,7 +70,17 @@ export type App = Hono<AppEnv>;
 export type Ctx = Context<AppEnv>;
 export type Row = Record<string, unknown>;
 export function id(prefix: string) {
-  return prefix + "-" + crypto.randomUUID().replaceAll("-", "");
+  // The stock provider validates a 16-character base58 suffix. Reject
+  // the last 24 byte values so every character has the same probability.
+  const alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+  let suffix = "";
+  while (suffix.length < 16) {
+    for (const b of crypto.getRandomValues(new Uint8Array(24))) {
+      if (b < 232) suffix += alphabet[b % 58];
+      if (suffix.length === 16) break;
+    }
+  }
+  return prefix + "-" + suffix;
 }
 export class ApiError extends Error {
   constructor(
