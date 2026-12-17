@@ -1,4 +1,4 @@
-# Edit after the domain is ready. Each key is a workspace name.
+# After the domain is ready, add a tfe_workspace and tfe_workspace_settings per workspace.
 # Declare projects and teams here or in other files beside org.tf.
 locals {
   # Configure only after cutover and a clean owner run.
@@ -15,8 +15,6 @@ locals {
     # }
   }
 
-  # Producer workspace name => list of consumer workspace IDs.
-  workspace_consumers = {}
-
-  workspaces = {}
+  # Include only approved workspace grants, for example module.api_prod_grants.gateway_grants.
+  gateway_grants = []
 }

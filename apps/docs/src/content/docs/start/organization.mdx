@@ -5,7 +5,7 @@ description: Use Terraform references to connect two projects, three workspaces,
 
 import { Code } from "@astrojs/starlight/components";
 import sample from "../../../../../../infra/examples/small-org.tf.example?raw";
-import { collection, installedOrg } from "../../../examples";
+import { installedOrg } from "../../../examples";
 
 The example organization `acme` keeps application and network infrastructure in one repository. Each Terraform root has its own state, permissions and run queue. The `developers` team has different access in each workspace.
 
@@ -29,17 +29,13 @@ The same root owns a separate `platform-bootstrap` project and workspace. Keep t
 
 ## The rest of the resources
 
-When [the domain is ready](/start/install/#5-configure-the-organization-and-revoke-setup-access), replace the default `workspaces.tf` with this example before running `org`. If you already configured workspaces, merge the entries into your existing map. Define `local.workspaces` only once.
+When [the domain is ready](/start/install/#5-configure-the-organization-and-revoke-setup-access), replace the default `workspaces.tf` with this example before running `org`. If you already have workspaces, copy only the new resource blocks. Keep your existing settings in `locals`.
 
 <Code code={sample} lang="hcl" title="workspaces.tf" />
 
-The generated `org.tf` uses `for_each` over `local.workspaces`. Add each workspace under a stable key. The example uses the workspace name as the key. Configure GitHub trust and cloud grants on the individual entries.
+Each `tfe_workspace` references the organization by name and its project by ID. Its `tfe_workspace_settings` and team access resources reference the workspace ID. For example, `tfe_team_access.production` connects `tfe_team.developers.id` to `tfe_workspace.api_prod.id`.
 
-Terraform follows references. The project and team take `tfe_organization.this.name`. Each workspace takes its whole project as `project`. The grants connect `tfe_team.developers.id` to the relevant workspace IDs. Splitting this file into `projects.tf`, `teams.tf` and `workspaces.tf` leaves the references intact.
-
-The following excerpt is already in `org.tf`. The generated `terroir-cloud-grant-gateway` module collects the [outbound grants](/runs/credentials/) from these workspaces. Leave this wiring in place and make edits in `workspaces.tf`.
-
-<Code code={collection} lang="hcl" title="org.tf · generated modules" />
+You can split this file into `projects.tf`, `teams.tf` and `workspaces.tf` without changing references. Add [GitHub trust](/runs/github/) and [cloud grants](/runs/credentials/) alongside the workspace. Leave `gateway_grants = []` until you have approved cloud destinations.
 
 :::caution[Review what read access means]
 The developers team starts empty. The production `read` preset includes state, which can contain secrets. For reviewers who need only run access, use a [custom grant](/workspaces/access/#grant-access-to-runs-only).
@@ -49,4 +45,4 @@ The developers team starts empty. The production `read` preset includes state, w
 
 At the organization step, expect one import and 19 creates with this file. The default platform alone needs one import and four creates. Verify the organization name, projects and team grants before approving. After [moving the state](/start/migrate/), the first normal remote run should report zero changes.
 
-To connect a repository, [add GitHub OIDC inside a workspace](/runs/github/). To use `tfe_workspace` directly, see [Terraform resources](/workspaces/provider/).
+For a single workspace with a protected GitHub workflow, see [Terraform resources](/workspaces/provider/).

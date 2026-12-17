@@ -33,35 +33,8 @@ Preflight the signed release, installation receipts, archive and core prerequisi
 3. **Configure.** Refresh the bundled modules and provider lock. Admit only the pinned bootstrap run for this upgrade and configuration digest. Enforce the exception at both API admission and runner dispatch. Plan with read access. The owner approves the exact plan through the CLI. Apply can update memberships, workspaces and the private gateway manifest. The CLI deploys the gateway from committed state. Keep Worker deployment credentials in the operator CLI, which handles only the verified release and approved bindings.
 4. **Verify.** Require final state publication, unlock, the expected Worker versions and binding digest. Restore previously approved, unchanged grants after a successful exchange. Changed grants need new approval. Reopen admission and the UI. On failure stay in maintenance. Resume from verified progress and reconcile any uncertain apply before retrying.
 
-## Example workspace configuration
+## Workspace configuration
 
-Replace the generated [workspaces.tf](../../infra/bootstrap/workspaces.tf) with this example after domain setup. The [managed root](../../infra/bootstrap/org.tf) imports the organization and manages the reserved bootstrap workspace. Only production plans request the preconfigured AWS role.
+Declare each workspace and its settings in the operator-owned [workspaces.tf](../../infra/bootstrap/workspaces.tf). The [small organization](../../infra/examples/small-org.tf.example) shows how project IDs, team access and drift schedules connect. Each [GitHub rule](../../infra/examples/github-rule.tf.example) and [cloud grant](../../infra/examples/cloud-grant.tf.example) references its workspace directly.
 
-```hcl
-resource "tfe_project" "apps" {
-  organization = tfe_organization.this.name
-  name         = "apps"
-}
-
-locals {
-  bootstrap_github    = {}
-  workspace_consumers = {}
-  workspaces = {
-    "api-dev" = {
-      project   = tfe_project.apps
-      directory = "api/dev"
-    }
-    "api-prod" = {
-      project   = tfe_project.apps
-      directory = "api/prod"
-      cloud_grants = {
-        plan = {
-          aws = { roleArn = "arn:aws:iam::123456789012:role/api-prod-plan" }
-        }
-      }
-    }
-  }
-}
-```
-
-The root uses `for_each` over workspace names to keep resource addresses stable. The [gateway module](../../infra/bootstrap/modules/terroir-cloud-grant-gateway/main.tf) receives `flatten(values(module.workspaces)[*].gateway_grants)`. Adding an AWS target changes this manifest and the private gateway bindings. The core keeps its existing gateway service binding.
+The generated [org.tf](../../infra/bootstrap/org.tf) passes `local.gateway_grants` and the pinned release to the [gateway module](../../infra/bootstrap/modules/terroir-cloud-grant-gateway/main.tf). Adding an AWS target changes the gateway manifest and private gateway bindings. The core keeps its existing gateway service binding.

@@ -10,7 +10,50 @@ The [generated root](/start/organization/) configures `hashicorp/tfe` 0.84.0 and
 
 ## Create a workspace
 
-For several workspaces, add entries to [the generated map in `workspaces.tf`](/start/organization/#the-rest-of-the-resources). Only those entries contribute grants to the generated gateway manifest. For a standalone workspace, assume the `apps` project already exists as `tfe_project.apps`. Add a workspace to the same root. The local module gets the organization and project ID from that reference.
+Declare each workspace as a `tfe_workspace` and give it a matching `tfe_workspace_settings`. The [small organization](/start/organization/#the-rest-of-the-resources) declares the `apps` project. Add this file beside it.
+
+<Code code={direct} lang="hcl" title="reports.tf" />
+
+The workspace selects a project by ID. Its settings control execution, approval and [output sharing](/workspaces/variables/). The optional GitHub trust module accepts the workspace itself. Protect the workflow and replace all sample identifiers [before enabling trust](/runs/github/). Omit `reports_github` to start without Actions.
+
+## Select a deployment target
+
+The runner uses Terraform’s HTTP backend for remote plans and applies. Inside the runner, `terraform.workspace` is always `default`. This applies to both `api-dev` and `api-prod` in the [small organization example](/start/organization/), even though they have separate state.
+
+Declare a required input in the **application** configuration. Use `var.deployment_target` to choose environment settings.
+
+```hcl
+variable "deployment_target" {
+  type = string
+}
+```
+
+In each workspace, open **Variables → Workspace variables → New variable**. Choose **Terraform**, set the key to `deployment_target` and enter `dev` in `api-dev` or `prod` in `api-prod`. Leave HCL parsing off and choose **Save variable**. Check [effective variables and precedence](/workspaces/variables/#resolve-a-conflict) before planning. For local execution, supply the input on the machine running Terraform.
+
+## Refer to the workspace
+
+Use the resource IDs to [grant access](/workspaces/access/) or [connect a trigger](/workspaces/automation/). For example, give the existing developers team access to reports and queue a plan when the network workspace advances its state.
+
+```hcl
+resource "tfe_team_access" "reports" {
+  workspace_id = tfe_workspace.reports.id
+  team_id      = tfe_team.developers.id
+  access       = "write"
+}
+
+resource "tfe_run_trigger" "reports" {
+  sourceable_id = tfe_workspace.core_network.id
+  workspace_id  = tfe_workspace.reports.id
+}
+```
+
+A trigger does not grant access to the source's outputs. [Choose output consumers](/workspaces/variables/) separately.
+
+Choose one Terraform owner for each workspace, rule and setting. Keep organization-wide grants outside the workspace. Adding a team to a project uses `tfe_team_project_access` with the project ID. A team belongs to the organization and can receive grants across several projects.
+
+## Optional workspace module
+
+For a workspace that shares the module defaults, you can use a single named module. It owns both resources for that workspace.
 
 ```hcl
 module "billing" {
@@ -31,50 +74,11 @@ module "billing" {
 | `execution_mode` | `remote` by default. Use `local` for CLI execution with remote state. |
 | `auto_apply` | `false`. Triggered runs and scheduled runs have separate controls. |
 | `drift_cron` | Omitted. Use five numeric UTC fields, such as `0 6 * * *`. |
-| `remote_state_consumer_ids` | Empty. Use `workspace_consumers` in `workspaces.tf` for the [complete list of output consumers](/workspaces/variables/#share-outputs-from-core-network-with-api-dev) on the producer. |
+| `remote_state_consumer_ids` | Empty. Supply the [complete list of output consumers](/workspaces/variables/#share-outputs-from-core-network-with-api-dev) on the producer. |
 | `github_oidc` | Empty. Set [inbound rules](/runs/github/) explicitly. Check inherited project grants too. |
 | `cloud_grants` | Empty. Configure [cloud credentials](/runs/credentials/) separately per phase. |
 
-## Select a deployment target
-
-The runner uses Terraform’s HTTP backend for remote plans and applies. Inside the runner, `terraform.workspace` is always `default`. This applies to both `api-dev` and `api-prod` in the [small organization example](/start/organization/), even though they have separate state.
-
-Declare a required input in the **application** configuration. Use `var.deployment_target` to choose environment settings.
-
-```hcl
-variable "deployment_target" {
-  type = string
-}
-```
-
-In each workspace, open **Variables → Workspace variables → New variable**. Choose **Terraform**, set the key to `deployment_target` and enter `dev` in `api-dev` or `prod` in `api-prod`. Leave HCL parsing off and choose **Save variable**. Check [effective variables and precedence](/workspaces/variables/#resolve-a-conflict) before planning. For local execution, supply the input on the machine running Terraform.
-
-## Refer to the workspace
-
-Use the resource IDs to [grant access](/workspaces/access/) or [connect a trigger](/workspaces/automation/). For example, give the existing developers team access to billing and queue a plan when the network workspace advances its state.
-
-```hcl
-resource "tfe_team_access" "billing" {
-  workspace_id = module.billing.id
-  team_id      = tfe_team.developers.id
-  access       = "write"
-}
-
-resource "tfe_run_trigger" "billing" {
-  sourceable_id = module.workspaces["core-network"].id
-  workspace_id  = module.billing.id
-}
-```
-
-A trigger does not grant access to the source's outputs. [Choose output consumers](/workspaces/variables/) separately.
-
-## Use the provider directly
-
-This independent `reports` workspace uses stock resources. Its trust module accepts the workspace itself. Protect your workflow and replace every GitHub identifier [before enabling trust](/runs/github/). To start without Actions, omit the `reports_github` module.
-
-<Code code={direct} lang="hcl" title="reports.tf" />
-
-Choose one Terraform owner for each workspace, rule and setting. Keep organization-wide grants outside the workspace. Adding a team to a project uses `tfe_team_project_access` with the project ID. A team belongs to the organization and can receive grants across several projects.
+To include the module’s cloud destinations, add `module.billing.gateway_grants` to the [gateway grant list](/runs/credentials/#2-bind-a-workspace-and-phase).
 
 ## Apply through bootstrap
 

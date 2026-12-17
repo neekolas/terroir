@@ -22,13 +22,13 @@ gh api repos/acme/infra --jq '{repository_id:.id,owner_id:.owner.id}'
 
 ## Add trust to the workspace
 
-Add this argument inside the `"api-prod"` entry of `local.workspaces` in the [organization example](/start/organization/). Use decimal strings for both IDs. Use the direct workflow filename under `.github/workflows/`. Terroir builds the full workflow reference from the repository, filename and ref.
+Add this module beside the [workspace resources](/start/organization/). Its `workspace` argument selects `tfe_workspace.api_prod`. Use decimal strings for both IDs. Use the direct workflow filename under `.github/workflows/`. Terroir builds the full workflow reference from the repository, filename and ref.
 
 <Code code={rule} lang="hcl" />
 
 Terraform enables a new rule by default. To stage it without granting access, add `enabled = false` inside `main`. Set `token_ttl_seconds` from 60 to 900 to limit the lifetime of each token. The default is 900 seconds. Terraform rejects unknown fields in a rule. Check inherited project rules before relying on a suspension.
 
-Run the reviewed platform change and have an owner approve the rule. For a [direct provider workspace](/workspaces/provider/#use-the-provider-directly), pass this inner map as `rules` to `terroir-github-oidc`.
+Run the reviewed platform change and have an owner approve the rule.
 
 If you manage rules through the UI, open **Settings → GitHub Actions callers → Allow caller** as an organization owner. Set the same conditions. The form starts with **Enable this rule** unchecked. Select it when you are ready to grant access. The full workflow reference for this example is `acme/infra/.github/workflows/terraform.yml@refs/heads/main`. Give each rule a single owner so a later Terraform apply preserves your intent.
 
@@ -92,7 +92,7 @@ The [job permissions](https://docs.github.com/en/actions/how-tos/secure-your-wor
 
 ### Trusted pull requests
 
-For a separate speculative job, use `mode: plan` and add a second rule inside `github_oidc`. Only do this if all contributors who can change the plan or workflow are trusted with workspace inputs.
+For a separate speculative job, use `mode: plan` and add a second rule inside `rules`. Only do this if all contributors who can change the plan or workflow are trusted with workspace inputs.
 
 ```hcl
 review = {

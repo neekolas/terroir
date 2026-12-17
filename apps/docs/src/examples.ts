@@ -17,4 +17,3 @@ export const bootstrapRule = excerpt(workspaceDefaults, "bootstrap_github =", "\
   /^  /gm,
   "",
 );
-export const collection = excerpt(organization, 'module "workspaces"', 'output "terroir_version"');

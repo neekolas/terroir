@@ -29,7 +29,7 @@ These checks guard against operator error. A privileged author can remove the gu
 
 The running service already has an organization. An [import block](https://developer.hashicorp.com/terraform/language/block/import) binds it to `tfe_organization.this` by name at the first organization apply. Its name and owner match the pinned installation inputs. The provider's defaults for password authentication, force deletion and speculative plan management do not represent controls on this service. The resource ignores those three fields and prevents destruction.
 
-Add resources in individual `.tf` files alongside `org.tf` at the [organization step](../../infra/bootstrap/README.md#provision-the-service). For multiple workspaces, use `for_each` over a configuration object keyed by workspace name as in the [complete example](../../infra/examples/small-org.tf.example). For a single workspace, the same module accepts direct arguments.
+Add resources in individual `.tf` files alongside `org.tf` at the [organization step](../../infra/bootstrap/README.md#provision-the-service). Give each workspace its own `tfe_workspace` and `tfe_workspace_settings` resources as in the [complete example](../../infra/examples/small-org.tf.example).
 
 ```hcl
 resource "tfe_project" "network" {
@@ -37,12 +37,21 @@ resource "tfe_project" "network" {
   name         = "network"
 }
 
-module "prod" {
-  source     = "./modules/terroir-workspace"
-  project    = tfe_project.network
-  name       = "prod"
-  directory  = "environments/prod"
-  drift_cron = "0 1 * * *"
+resource "tfe_workspace" "prod" {
+  organization      = tfe_organization.this.name
+  project_id        = tfe_project.network.id
+  name              = "prod"
+  working_directory = "environments/prod"
+  terraform_version = "1.17.3"
+}
+
+resource "tfe_workspace_settings" "prod" {
+  workspace_id              = tfe_workspace.prod.id
+  execution_mode            = "remote"
+  auto_apply                = false
+  global_remote_state       = false
+  project_remote_state      = false
+  remote_state_consumer_ids = []
 }
 
 resource "tfe_team" "netops" {
@@ -53,16 +62,16 @@ resource "tfe_team" "netops" {
 
 resource "tfe_team_access" "prod" {
   team_id      = tfe_team.netops.id
-  workspace_id = module.prod.id
+  workspace_id = tfe_workspace.prod.id
   access       = "admin"
 }
 ```
 
-The [workspace module](../../infra/bootstrap/modules/terroir-workspace/main.tf) derives organization and project ID from the project. It configures settings and optionally an assessment schedule in UTC. Use `tfe_team_project_access` for project grants, `tfe_run_trigger` for dependencies and ordinary provider resources for variable sets and memberships. Bind a signed Access group with `restapi_object` at `/api/v1/admin/team-bindings/{team_id}`. Never attach tenant variables to the platform.
+The optional [workspace module](../../infra/bootstrap/modules/terroir-workspace/main.tf) derives organization and project ID from the project. It configures settings and optionally an assessment schedule in UTC. Use `tfe_team_project_access` for project grants, `tfe_run_trigger` for dependencies and ordinary provider resources for variable sets and memberships. Bind a signed Access group with `restapi_object` at `/api/v1/admin/team-bindings/{team_id}`. Never attach tenant variables to the platform.
 
 ### 2.2 GitHub trust on a workspace
 
-Place [github_oidc](../../infra/examples/github-rule.tf.example) in the workspace configuration entry or directly in a single workspace module call. The [trust module](../../infra/bootstrap/modules/terroir-github-oidc/main.tf) also accepts a direct `tfe_workspace` as `workspace` and a map called `rules`. It targets `/api/v1/admin/github-oidc-trust-rules` and derives each rule ID from the workspace ID and rule key. Two workspaces can use `main` independently. The module retains the raw rule keys, [converts](https://developer.hashicorp.com/terraform/language/functions/convert) the values to its typed map and rejects any dropped fields. The [administration API](../../apps/control-plane/src/identity/trust.ts) rejects unknown fields and a body ID that disagrees with the URL. Configure plan and apply eligibility separately. Check inherited project grants as well. No matching rule means no exchange.
+Attach a [GitHub rule](../../infra/examples/github-rule.tf.example) alongside the workspace. The [trust module](../../infra/bootstrap/modules/terroir-github-oidc/main.tf) takes a `tfe_workspace` as `workspace` and a map called `rules`. It targets `/api/v1/admin/github-oidc-trust-rules` and derives each rule ID from the workspace ID and rule key. Two workspaces can use `main` independently. The module retains the raw rule keys, [converts](https://developer.hashicorp.com/terraform/language/functions/convert) the values to its typed map and rejects any dropped fields. The [administration API](../../apps/control-plane/src/identity/trust.ts) rejects unknown fields and a body ID that disagrees with the URL. Configure plan and apply eligibility separately. Check inherited project grants as well. No matching rule means no exchange.
 
 The administrator decides who can run code with state and secrets. Follow the [Actions controls](../../actions/README.md). For bootstrap, configure the reserved `bootstrap_github` module after verifying self-management. Its queue-only grant permits a workflow on a protected main push to upload and queue a normal plan. The job ends after publishing the outcome and run link. Only an organization owner can approve the exact plan in Terroir. The bootstrap workspace disables speculative plans, automatic applies and destroy plans.
 
@@ -122,7 +131,7 @@ The [project data source](https://github.com/hashicorp/terraform-provider-tfe/bl
 
 Create trust in a **separate, trusted IAM root** using the [AWS](../../infra/bootstrap/modules/terroir-oidc-aws/main.tf) or [GCP](../../infra/bootstrap/modules/terroir-oidc-gcp/main.tf) module. The [AWS root](../../infra/examples/aws-roles.tf.example) shares a provider across two workspaces. The [Google root](../../infra/examples/google-roles.tf.example) uses one pool per workspace. Each workspace has separate plan and apply identities. Use the deployed gateway Worker ID, exact names and a unique prefix. Maintain a single AWS provider per issuer. Attach least-privilege permissions separately.
 
-1. Copy the approved phases from each `grants` output into the workspace’s [cloud_grants](../../infra/bootstrap/modules/terroir-workspace/gateway.tf). Combine AWS and GCP under each phase when needed. Omit a phase to deny access. Populate `gateway_manifest.grants` in `org.tf` from the [workspace outputs](../../infra/examples/README.md#grant-access-to-a-cloud-provider).
+1. Copy the approved phases from each `grants` output into a [workspace grant module](../../infra/examples/cloud-grant.tf.example). Combine AWS and GCP under each phase when needed. Omit a phase to deny access. Set `local.gateway_grants` in `workspaces.tf` from the [workspace outputs](../../infra/examples/README.md#grant-access-to-a-cloud-provider).
 2. Inspect `gateway_manifest`. Audiences bind the organization, project, workspace and phase. Spaces in project names become dots in the audience only. Workspace environment variables such as `TFC_AWS_PLAN_ROLE_ARN` cannot select a gateway destination.
 3. Drain, revoke existing grants and [deploy the gateway](../../infra/bootstrap/README.md#deploy-a-release-or-gateway-change) separately. Verify the digest and complete a live exchange for each grant before enabling it. Repeat after a move or rename that changes identity. A Terraform apply alone cannot update the deployed bindings.
 
@@ -140,7 +149,7 @@ The browser shows effective membership and labels its source. Removing a direct 
 
 ### 4.2 Sharing between workspaces
 
-The [workspace module](../../infra/bootstrap/modules/terroir-workspace/main.tf) pins both broad sharing flags to false. Set `remote_state_consumer_ids` on the producer to the [complete set of consumer IDs](../../infra/examples/README.md#share-outputs-by-reference). The default is empty. The provider reconciles this set on apply, including grants made outside Terraform.
+The optional [workspace module](../../infra/bootstrap/modules/terroir-workspace/main.tf) pins both broad sharing flags to false. Set `remote_state_consumer_ids` on the producer to the [complete set of consumer IDs](../../infra/examples/README.md#share-outputs-by-reference). The default is empty. The provider reconciles this set on apply, including grants made outside Terraform.
 
 A consumer grant covers **all producer outputs, including sensitive values**. It confers no state download permission. A regular `tfe_outputs` data source can store sensitive values in consumer state. Use the ephemeral variant only where Terraform permits ephemeral values. Authorize each access against the current grant.
 

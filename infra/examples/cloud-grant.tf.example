@@ -1,0 +1,10 @@
+module "api_prod_grants" {
+  source    = "./modules/terroir-workspace-grants"
+  workspace = tfe_workspace.api_prod
+  project   = tfe_project.apps
+  cloud_grants = {
+    plan = {
+      aws = { roleArn = "arn:aws:iam::123456789012:role/api-prod-plan" }
+    }
+  }
+}

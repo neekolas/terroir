@@ -25,25 +25,73 @@ locals {
     # }
   }
 
-  # Producer workspace name => list of consumer workspace IDs.
-  workspace_consumers = {}
+  # Add approved cloud grants here after configuring the provider.
+  gateway_grants = []
+}
 
-  workspaces = {
-    "core-network" = {
-      project   = tfe_project.network
-      directory = "network"
-    }
-    "api-dev" = {
-      project   = tfe_project.apps
-      directory = "api/dev"
-    }
-    "api-prod" = {
-      project    = tfe_project.apps
-      directory  = "api/prod"
-      drift_cron = "0 6 * * *"
-      # Add github_oidc and cloud_grants here after configuring trust.
-    }
-  }
+resource "tfe_workspace" "core_network" {
+  organization      = tfe_organization.this.name
+  project_id        = tfe_project.network.id
+  name              = "core-network"
+  working_directory = "network"
+  terraform_version = "1.17.3"
+}
+
+resource "tfe_workspace_settings" "core_network" {
+  workspace_id              = tfe_workspace.core_network.id
+  execution_mode            = "remote"
+  auto_apply                = false
+  global_remote_state       = false
+  project_remote_state      = false
+  remote_state_consumer_ids = []
+}
+
+resource "tfe_workspace" "api_dev" {
+  organization      = tfe_organization.this.name
+  project_id        = tfe_project.apps.id
+  name              = "api-dev"
+  working_directory = "api/dev"
+  terraform_version = "1.17.3"
+}
+
+resource "tfe_workspace_settings" "api_dev" {
+  workspace_id              = tfe_workspace.api_dev.id
+  execution_mode            = "remote"
+  auto_apply                = false
+  global_remote_state       = false
+  project_remote_state      = false
+  remote_state_consumer_ids = []
+}
+
+resource "tfe_workspace" "api_prod" {
+  organization      = tfe_organization.this.name
+  project_id        = tfe_project.apps.id
+  name              = "api-prod"
+  working_directory = "api/prod"
+  terraform_version = "1.17.3"
+}
+
+resource "tfe_workspace_settings" "api_prod" {
+  workspace_id              = tfe_workspace.api_prod.id
+  execution_mode            = "remote"
+  auto_apply                = false
+  global_remote_state       = false
+  project_remote_state      = false
+  remote_state_consumer_ids = []
+  assessments_enabled       = true
+}
+
+# Set the drift schedule after enabling assessments.
+resource "restapi_object" "api_prod_drift" {
+  path        = "/api/v1/admin/schedules"
+  object_id   = tfe_workspace_settings.api_prod.workspace_id
+  create_path = "/api/v1/admin/schedules/${tfe_workspace_settings.api_prod.workspace_id}"
+  data        = jsonencode({ enabled = true, cron = "0 6 * * *" })
+  # DELETE would also clear independent scheduled runs.
+  destroy_method = "PUT"
+  destroy_data   = jsonencode({ enabled = false, cron = "0 3 * * *" })
+  # Preserve automatic pauses, operational status and separate scheduled runs.
+  ignore_changes_to = ["id", "name", "failures", "lastCheckedAt", "lastAttemptRunId", "driftedAt", "status", "runId", "paused", "scheduledCron", "autoApply"]
 }
 
 resource "tfe_team" "developers" {
@@ -54,13 +102,13 @@ resource "tfe_team" "developers" {
 
 resource "tfe_team_access" "development" {
   team_id      = tfe_team.developers.id
-  workspace_id = module.workspaces["api-dev"].id
+  workspace_id = tfe_workspace.api_dev.id
   access       = "write"
 }
 
 resource "tfe_team_access" "production" {
   team_id      = tfe_team.developers.id
-  workspace_id = module.workspaces["api-prod"].id
+  workspace_id = tfe_workspace.api_prod.id
   access       = "read"
 }
 

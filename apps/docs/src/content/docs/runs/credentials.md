@@ -22,23 +22,30 @@ Use the private gateway's deployed Worker ID. The issuer is `https://oidc.cloudf
 
 ## 2. Bind a workspace and phase
 
-Inspect `terraform output -json api_prod_grants` in the IAM root. Place only the approved entries in the `"api-prod"` entry of `local.workspaces` in the [organization example](/start/organization/). The following example supplies a read-only AWS role for planning and no apply credentials. Substitute the actual role ARN.
+Inspect `terraform output -json api_prod_grants` in the IAM root. Add a grant module alongside the [workspace resources](/start/organization/). Pass it the workspace and its project. This example allows a read-only AWS role during planning. Substitute the approved ARN.
 
 ```hcl
-cloud_grants = {
-  plan = {
-    aws = { roleArn = "arn:aws:iam::123456789012:role/api-prod-plan" }
+module "api_prod_grants" {
+  source    = "./modules/terroir-workspace-grants"
+  workspace = tfe_workspace.api_prod
+  project   = tfe_project.apps
+  cloud_grants = {
+    plan = {
+      aws = { roleArn = "arn:aws:iam::123456789012:role/api-prod-plan" }
+    }
   }
 }
 ```
 
 For Google Cloud the phase entry uses `gcp = { provider = "...", serviceAccount = "..." }`. Use the full provider resource name starting with `projects/` and the service account email. For both providers, set both fields inside the same phase. Never include credentials or token values in the manifest.
 
-The installer already connects the workspaces to `terroir-cloud-grant-gateway` in `org.tf`. Its `grants` expression collects workspace instances in key order and combines their grant lists. Workspaces without grants contribute no entries.
+In the existing `locals` block of `workspaces.tf`, replace the empty grant list. Leave the generated `org.tf` in place.
 
 ```hcl
-grants = flatten(values(module.workspaces)[*].gateway_grants)
+gateway_grants = module.api_prod_grants.gateway_grants
 ```
+
+If you also declare a grant module for development, use `concat(module.api_dev_grants.gateway_grants, module.api_prod_grants.gateway_grants)`. The gateway receives only the grant lists you include.
 
 Have an owner review and approve the platform change. Inspect the `gateway_manifest` output for workspace ID, project ID, audience, phase and target. During a service upgrade the operator CLI deploys the committed manifest. For an ordinary Terraform apply, deploy the gateway separately.
 

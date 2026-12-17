@@ -9,10 +9,12 @@ resource "tfe_workspace" "reports" {
 }
 
 resource "tfe_workspace_settings" "reports" {
-  workspace_id        = tfe_workspace.reports.id
-  execution_mode      = "remote"
-  auto_apply          = false
-  global_remote_state = false
+  workspace_id              = tfe_workspace.reports.id
+  execution_mode            = "remote"
+  auto_apply                = false
+  global_remote_state       = false
+  project_remote_state      = false
+  remote_state_consumer_ids = []
 }
 
 module "reports_github" {

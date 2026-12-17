@@ -1,12 +1,16 @@
-github_oidc = {
-  main = {
-    repository          = "acme/infra"
-    repository_id       = "123456"
-    repository_owner_id = "7890"
-    workflow            = "terraform.yml"
-    ref                 = "refs/heads/main"
-    events              = ["push"]
-    environment         = "production"
-    permission          = "queue"
+module "api_prod_github" {
+  source    = "./modules/terroir-github-oidc"
+  workspace = tfe_workspace.api_prod
+  rules = {
+    main = {
+      repository          = "acme/infra"
+      repository_id       = "123456"
+      repository_owner_id = "7890"
+      workflow            = "terraform.yml"
+      ref                 = "refs/heads/main"
+      events              = ["push"]
+      environment         = "production"
+      permission          = "queue"
+    }
   }
 }

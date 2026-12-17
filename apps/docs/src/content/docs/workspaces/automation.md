@@ -11,7 +11,7 @@ After installation, allow up to 15 minutes for the [Cloudflare Cron Trigger](htt
 
 ## Investigate drift
 
-The [small organization example](/start/organization/) checks `api-prod` daily at 06:00 UTC. Its `drift_cron` setting schedules a refresh-only plan.
+The [small organization example](/start/organization/) checks `api-prod` daily at 06:00 UTC. The `api_prod_drift` resource schedules a refresh-only plan.
 
 1. Open **Drift & schedules** and find `api-prod`. Choose **Check now** with plan permission. If the workspace is busy, wait for its [current run](/runs/lifecycle/) to finish.
 2. A clean check reports `healthy`. For `drifted`, expand **Drifted resources** and follow **Inspect drift plan**. Compare the resource addresses and actions with any intentional changes outside Terraform.
@@ -44,8 +44,8 @@ With read access on `core-network` and settings access on `api-dev`, open **api-
 
 ```hcl
 resource "tfe_run_trigger" "network_to_dev" {
-  sourceable_id = module.workspaces["core-network"].id
-  workspace_id  = module.workspaces["api-dev"].id
+  sourceable_id = tfe_workspace.core_network.id
+  workspace_id  = tfe_workspace.api_dev.id
 }
 ```
 

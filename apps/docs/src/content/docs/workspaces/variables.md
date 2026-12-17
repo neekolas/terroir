@@ -41,15 +41,13 @@ Choose the set owner at creation. Only the organization owner manages organizati
 
 ## Share outputs from core-network with api-dev
 
-In the [small organization](/start/organization/), replace the empty `workspace_consumers` map in `workspaces.tf`. The producer owns the grant. Reference each consumer by its literal key to avoid a dependency cycle.
+In the [small organization](/start/organization/), edit `tfe_workspace_settings.core_network` in `workspaces.tf`. The producer owns the grant. Set its consumer list to the workspace IDs allowed to read outputs.
 
 ```hcl
-workspace_consumers = {
-  "core-network" = [module.workspaces["api-dev"].id]
-}
+remote_state_consumer_ids = [tfe_workspace.api_dev.id]
 ```
 
-Review and apply the bootstrap plan. Keep the complete list of approved consumers in Terraform. The module defaults to an empty list and removes grants made only in the browser on the next apply.
+Review and apply the bootstrap plan. Keep the complete list of approved consumers in Terraform. Setting it to `[]` revokes every consumer, including grants made in the browser.
 
 For workspaces managed in the browser, open **Settings → Output sharing** as an admin of `core-network`. Leave the scope at `specific` and open **Choose consumers**. Select `api-dev` and retain every existing consumer that still needs access. Saving replaces the list. If the list changed, reload and review it. If some consumers are hidden, ask an admin who can see all of them to make the change.
 
