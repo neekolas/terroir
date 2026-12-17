@@ -1,631 +1,171 @@
-# 03 — Terraform Cloud API (`tfe.v2`) & CI Integration
-
-> [Implementation contracts](09-implementation-contracts.md) govern v1 scope, defaults and safety checks. [Stock client behavior](../research/terraform-client-contract.md) governs the wire protocol.
-
-**Status:** v1.0 Engineering Design  
-**Target Compatibility:** Stock HashiCorp Terraform `>=1.17.3` (`cloud {}`), `hashicorp/go-tfe`, `hashicorp/terraform-provider-tfe`
-**Cross-References:** [04-workflows-runners-and-streaming.md](./04-workflows-runners-and-streaming.md) · [08-github-actions-and-inbound-oidc.md](./08-github-actions-and-inbound-oidc.md) · [PRD v1.0](../product/prd-1.0.md) · [Compatibility Test Suites](../other-implementations/integration-test-suites.md) · [Cloudflare Primitives](../research/cloudflare-primitives.md)
-
----
-
-## 1. Architectural Scope & Actor Ownership Model
-
-This document specifies the external HTTP/JSON:API protocol layer (`/.well-known/terraform.json`, `/oauth/*`, `/api/v2/*`, `/signed/*`) and summarizes how first-party GitHub Actions (`actions/terroir-auth` & `actions/terroir-run`) drive runs over `/api/v1/ci/token-exchange` and standard `/api/v2/*` endpoints (full spec in [08-github-actions-and-inbound-oidc.md](./08-github-actions-and-inbound-oidc.md)). Every route maps deterministically onto `terroir`'s **7-Actor Noun-per-DO Model** and storage tier boundaries:
-
-```mermaid
-flowchart TB
-    subgraph Clients
-        CLI["Terraform CLI (>1.17)<br/>cloud {} · terraform login"]
-        TFE["hashicorp/tfe Provider<br/>& go-tfe SDK"]
-        UI["TanStack Start Web UI"]
-        GHA["GitHub Actions<br/>(actions/terroir-auth & terroir-run)<br/>OIDC JWT -> tfc_ci_"]
-    end
-
-    subgraph Edge["Control-Plane Worker (workerd)"]
-        MW["Auth & D1 Session Middleware<br/>(Bearer incl. tfc_ci_ / Access JWT / Signed HMAC)"]
-        JAPI["packages/tfe-protocol<br/>(JSON:API · ?include= · Pagination)"]
-        CIOIDC["/api/v1/ci/token-exchange<br/>(GitHub OIDC JWKS Verify -> tfc_ci_)"]
-    end
-
-    subgraph D1Tier["D1 + Global Read Replication (Bounded Global Metadata)"]
-        D1["D1 via env.DB.withSession(bookmark)<br/>Org · Users · Teams · RBAC · Token Hashes<br/>github_oidc_trust_rules · Directory Lookups"]
-    end
-
-    subgraph DOTier["Noun-per-DO Actors (7 SQLite Durable Objects in v1.0)"]
-        PROJ["ProjectDO<br/>(per Project)"]
-        WS["WorkspaceDO<br/>(per Workspace)"]
-        RUN["RunDO<br/>(per Run + Hot Logs)"]
-        VSET["VariableSetDO<br/>(per Variable Set)"]
-        HUB["OrgHubDO<br/>(Hibernated WS Hub)"]
-        AUDIT["AuditSinkDO<br/>(JSONL Batcher -> R2)"]
-    end
-
-    subgraph R2Tier["Cloudflare R2 (ALL Unbounded Append-Only & Blob Data)"]
-        R2["Encrypted State · Plans · Config Tarballs<br/>Completed Logs + Line Indexes · Audit JSONL"]
-    end
-
-    CLI & TFE & UI & GHA --> MW --> JAPI
-    GHA --> CIOIDC --> D1
-    MW --> D1
-    JAPI --> D1
-    JAPI --> PROJ & WS & RUN & VSET
-    WS & RUN & PROJ & VSET --> HUB
-    MW & CIOIDC & WS & RUN --> AUDIT --> R2
-    WS & RUN --> R2
-```
-
-### Non-Negotiable Storage & Consistency Invariants
-
-1. **Noun-per-DO Ownership (7 DOs in v1.0; `RepoDO` deferred post-1.0):**
-   - **`ProjectDO`** (`prj-*`): Authoritative project settings, workspace membership, project-scoped variable set attachments, and cached project-level team permissions.
-   - **`WorkspaceDO`** (`ws-*`): Single-threaded strong-consistency coordinator for workspace settings, locks (`transactionSync`), monotonic state `lineage`/`serial` CAS, state version metadata & outputs index, workspace-scoped variables, FIFO mutating run queue, run trigger subscriptions, and drift health.
-   - **`RunDO`** (`run-*`): Authoritative state machine for a run, its plan, its apply, and its bound configuration version, plus hot SQLite chunked log streaming before archiving to R2.
-   - **`VariableSetDO`** (`varset-*`): Authoritative variable set metadata, envelope-encrypted sensitive variables, and attached project/workspace IDs.
-   - **`RunnerDO`** (`runner:<phase>:<runId>`): Ephemeral `@cloudflare/containers` Durable Object hosting the single lean `tf-runner` microVM per phase.
-   - **`OrgHubDO`** (`org-hub`): Hibernated WebSocket fan-out hub pushing RBAC-filtered relational deltas to TanStack DB clients.
-   - **`AuditSinkDO`** (`audit-sink`): In-memory + SQLite staging buffer flushing immutable append-only audit JSONL partitions to R2.
-2. **Bounded Global Data in D1 with Read Replication Sessions:**
-   - D1 stores **only** bounded organizational catalog & security metadata: organization config, users (`sub`), teams, IdP group mappings, 3-tier RBAC grants, SHA-256 API token hashes (including short-lived 15-min `tfc_ci_` tokens), `github_oidc_trust_rules`, OAuth client records, outbound OIDC provider configs (mapping workspaces/projects to `terroir-oidc-gateway` bindings — zero self-hosted OIDC RSA signing keys), and lightweight directory/lookup indexes (`(org, name) -> ws-*`, `(org, name) -> prj-*`, tag lookup index, trigger adjacency graph for global DAG cycle validation).
-   - Every Worker request opens a **D1 Session** via `env.DB.withSession(bookmark)` rather than calling `env.DB.prepare()` directly:
-     - **Mutating endpoints & read-after-write flows** pass `"first-primary"` (or the client's supplied `X-D1-Bookmark` / `terroir_d1_bm` cookie) so writes hit the primary and subsequent reads in the same session see them sequentially.
-     - **Read-only directory lookups** without a bookmark pass `"first-unconstrained"` to serve from the nearest global D1 read replica at sub-5ms latency.
-     - Every API response emits `X-D1-Bookmark: <session.getBookmark()>` (and sets a `SameSite=Lax` cookie for Web UI calls) so multi-request Terraform CLI & `hashicorp/tfe` workflows (`POST /workspaces` -> immediate `GET /workspaces/:name`) achieve strict sequential read-your-writes consistency.
-3. **Zero Unbounded Data in D1 (R2-Only Append-Only Rule):**
-   - Audit logs, completed run logs + line indexes, state files, plan binaries, redacted JSON plan diffs, workdir archives, and configuration tarballs are written **exclusively to R2** — never D1.
-
----
-
-## 2. Service Discovery, Handshake & CLI Login Protocol
-
-### 2.1 Edge Path & Cloudflare Access Topology
-
-All endpoints share one single-org hostname (`https://tf.<org>.internal`), with `cloudflare.config.ts` configuring `assets.runWorkerFirst` for `["/.well-known/*", "/api/*", "/oauth/*", "/signed/*", "/ws/*", "/internal/*"]` (note: `/api/v1/ci/token-exchange` is already covered by the machine paths in chapter 09; `/webhooks/*` is removed in v1.0):
-
-| Route Prefix | Cloudflare Access Policy | Worker Authentication |
-| :--- | :--- | :--- |
-| `/.well-known/terraform.json` | **Bypass** (Public) | None (static Terraform CLI discovery JSON; note: `/.well-known/openid-configuration` and `/.well-known/jwks.json` are **not hosted** because outbound OIDC uses Cloudflare's Managed OIDC Issuer `https://oidc.cloudflare.com/accounts/<ACCOUNT_ID>` via `terroir-oidc-gateway`) |
-| `/oauth/authorize` | **Allow** (Org IdP + MFA) | Verify `Cf-Access-Jwt-Assertion` against `cdn-cgi/access/certs` JWKS |
-| `/oauth/token` | **Bypass** | Single-use PKCE `code` + S256 `code_verifier` (no Bearer required) |
-| `/api/v1/ci/token-exchange` | **Bypass** | Verify the GitHub Actions RS256 JWT against GitHub’s JWKS, reject replayed proofs and evaluate the workspace trust rules before issuing a short-lived `tfc_ci_` bearer token. |
-| `/api/v2/*` | **Bypass** *(covered by the machine paths in chapter 09)* | `Authorization: Bearer <token>` (User / Team / Org / `tfc_ci_` / `EXECUTOR_SERVICE`) only. SPA uses protected `/api/internal/*` routes |
-| `/signed/{sig}.{exp}/*` | **Bypass** | Stateless path-embedded HMAC-SHA256 signature + expiry verification |
-
-For browser requests protected by Access, validate `Cf-Access-Jwt-Assertion` directly against the Access JWKS. Static Assets Workers cannot rely on `ctx.access`.
-
-### 2.2 Remote Service Discovery (`GET /.well-known/terraform.json`)
-
-Unauthenticated `GET /.well-known/terraform.json` returns HTTP `200 OK` with `Content-Type: application/json; charset=utf-8` and `Cache-Control: public, max-age=300`:
-
-```json
-{
-  "tfe.v2": "/api/v2/",
-  "tfe.v2.1": "/api/v2/",
-  "tfe.v2.2": "/api/v2/",
-  "state.v2": "/api/v2/",
-  "login.v1": {
-    "client": "terraform-cli",
-    "grant_types": ["authz_code"],
-    "authz": "/oauth/authorize",
-    "token": "/oauth/token",
-    "ports": [10000, 10010]
-  }
-}
-```
-
-| Key | Purpose & Compatibility Requirement |
-| :--- | :--- |
-| `tfe.v2` | Baseline TFE API v2 discovery for Terraform CLI `cloud {}`, `go-tfe`, and `hashicorp/tfe`. |
-| `tfe.v2.1`, `tfe.v2.2`, `state.v2` | Compatibility aliases. See the [stock client gates](../research/terraform-client-contract.md) for actual version checks. |
-| `login.v1` | Enables stock `terraform login <hostname>` via OAuth 2.0 Authorization Code + PKCE S256 loopback (`127.0.0.1:10000..10010`). |
-| `modules.v1`, `providers.v1` | **Intentionally omitted in v1.0** (post-1.0 private registry). |
-
-### 2.3 Ping & Required TFE Response Headers (`GET /api/v2/ping`)
-
-`tfe.NewClient()` in `go-tfe` and the Terraform CLI send `GET /api/v2/ping` before every session to check reachability, negotiate API capabilities, and seed the client's rate limiter.
-
-**Response:** `HTTP/1.1 204 No Content` (empty body) with headers:
-
-```http
-HTTP/1.1 204 No Content
-TFP-API-Version: 2.7
-TFP-AppName: Terraform Enterprise
-X-RateLimit-Limit: 300
-X-RateLimit-Remaining: 300
-X-RateLimit-Reset: 1
-Cache-Control: no-store
-```
-
-**Header Rules (Applied by Middleware to ALL `/api/v2/*` Responses):**
-
-| Header | Value | Why It Matters |
-| :--- | :--- | :--- |
-| `TFP-API-Version` | `2.7` | Parsed by `go-tfe` (`client.RemoteAPIVersion()`) and Terraform `>=1.17.3` `cloud` backend. Versions `< 2.5` trigger legacy downgrades or errors on `-replace`/`-refresh-only`/projects. |
-| `TFP-AppName` | `Terraform Enterprise` *(configurable via `TFP_APP_NAME`)* | Drives `go-tfe`'s `client.IsCloud()` (`"HCP Terraform"` / `"Terraform Cloud"`) vs `client.IsEnterprise()` (`"Terraform Enterprise"`). Setting `"Terraform Enterprise"` cleanly marks self-hosted mode so `go-tfe` skips HCP-SaaS-only billing/cloud checks while keeping full enterprise feature detection. |
-| `X-TFE-Version` | Only a tested compatibility value | Exercise provider version checks. Never fabricate a future build. |
-| `X-RateLimit-Limit` | `300` | `go-tfe` inspects this on `/api/v2/ping` to configure its internal client-side token bucket (defaulting to `30 req/s` when absent). Returning `300` avoids artificial client-side throttling during `hashicorp/tfe` parallel applies and CI test runs. |
-| `Content-Type` | `application/vnd.api+json` | Mandatory on all JSON:API responses (including errors); binary transfers use `application/octet-stream`. |
-
-### 2.4 `terraform login` PKCE Implementation (`/oauth/authorize` & `/oauth/token`)
-
-1. **`GET /oauth/authorize`** (Access-protected):
-   - Verifies `Cf-Access-Jwt-Assertion` JWT -> resolves `userId` (`sub`) in D1.
-   - Require `client_id=terraform-cli`, code flow, a valid S256 challenge and exactly `http://localhost:<advertised-port>/login`. Bind these fields and state through consent.
-   - Renders consent screen (Wireframe #10).
-2. **`POST /oauth/authorize`** (Access-protected, CSRF-verified):
-   - Rejects API-key-authenticated callers (`403`, API keys can never mint new tokens).
-   - Stores single-use 32-byte random authorization `code` (SHA-256 hashed) in D1 `oauth_pkce_codes` (`expires_at = now + 60s`, bound to `user_id`, `code_challenge`, `redirect_uri`), redirects `302` to `<redirect_uri>?code=...&state=...`.
-3. **`POST /oauth/token`** (Access-bypassed, `application/x-www-form-urlencoded`, max body `8 KiB`):
-   - Extracts `client_id` from **either** HTTP Basic Auth header **or** form body (Go's `golang.org/x/oauth2` sends Basic Auth first and falls back to body).
-   - Atomically consumes code (`DELETE FROM oauth_pkce_codes WHERE code_hash = ? AND expires_at > ? RETURNING *` via D1 `first-primary` session).
-   - Computes `BASE64URL(SHA256(code_verifier))` and compares via `crypto.subtle.timingSafeEqual` against stored `code_challenge`.
-   - Mints high-entropy user token `tfc_u_<base64url(32 bytes)>`, stores SHA-256 hash in D1 `api_tokens`, appends audit event to `AuditSinkDO`, returns `200 OK` `{ "access_token": "...", "token_type": "bearer" }`.
-
----
-
-## 3. Core `/api/v2/*` Endpoint Matrix
-
-[Client-specific rules](../research/terraform-client-contract.md) extend this matrix. For `?include=outputs` an approved consumer may read a minimal workspace projection and fetch sensitive output IDs without workspace read or raw state authority. Apply exact indexed `filter[tagged][i][key]` and `[value]` filters before pagination. D1 modes below are for projections only. Authorization and stock-client read-after-write paths use the primary.
-
-Every endpoint enforces centralized RBAC via `Authorizer.authorize(ctx, action, target)` with upward `ParentResolver` resolution (`StateVersion | Run | Plan | Apply | ConfigVersion | Variable -> Workspace -> Project -> Org`). On every Bearer token request, the token's granted scopes are dynamically intersected with the owning user/team's **current** permissions in D1 so demotions and revocations take effect instantaneously.
-
-### 3.1 Organizations & Entitlement Sets
-
-| Method & Path | Owning Actor / Store | D1 Session Mode | RBAC Action | Implementation Notes |
-| :--- | :--- | :--- | :--- | :--- |
-| `GET /api/v2/ping` | Edge Worker | None | Public | `204 No Content` + headers (§2.3). |
-| `GET /api/v2/organizations` | D1 Session | `first-unconstrained` | Authenticated | Returns the single org record (filtered for member visibility). |
-| `POST /api/v2/organizations` | D1 | Primary | Bootstrap | Single org only. Adapt upstream fixtures outside the service. |
-| `GET /api/v2/organizations/:org` | D1 Session | `first-unconstrained` | Org Member | Returns org attributes (`name`, `email`, `default-execution-mode`, `permissions`, `default-project` relationship). |
-| `PATCH /api/v2/organizations/:org` | D1 Session | `first-primary` | Org Admin | `omitempty` PATCH semantics; updates org defaults + emits audit event. |
-| `DELETE /api/v2/organizations/:org` | D1 | Primary | Denied | Return 403 in single-org mode. |
-| `GET /api/v2/organizations/:org/entitlement-set` | D1 Session | `first-unconstrained` | Org Member | Returns v1.0 feature capability flags (see below). |
-| `GET /api/v2/organizations/:org/organization-memberships` | D1 Session | `first-unconstrained` | Org Admin / Member | Lists users belonging to the org (supports `filter[email]`, `include=user`). |
-| `POST /api/v2/organizations/:org/organization-memberships` | D1 Session | `first-primary` | Org Admin | Pre-provisions user membership by email before first Access login. |
-| `DELETE /api/v2/organization-memberships/:id` | D1 Session | `first-primary` | Org Admin | Removes membership & invalidates user tokens + pushes `OrgHubDO` revocation. |
-| `GET /api/v2/organizations/:org/tags` | D1 Session | `first-unconstrained` | Org Member | Lists workspace tags across org (`q=`, pagination). |
-| `GET /api/v2/organizations/:org/runs/queue` | D1 Session + `WorkspaceDO` | `first-unconstrained` | Org Member | Aggregates active/queued mutating runs (RBAC-filtered to readable workspaces). |
-| `GET /api/v2/organizations/:org/capacity` | Worker / D1 | `first-unconstrained` | Org Member | Reports current concurrent runner containers vs configured account cap. |
-
-**Entitlement Set Attributes (`type: "entitlement-sets"`, `id: "org-..."`):**
-```json
-{
-  "operations": true,
-  "private-module-registry": false,
-  "sentinel": false,
-  "run-tasks": false,
-  "state-storage": true,
-  "teams": true,
-  "vcs-integrations": true,
-  "usage-reporting": false,
-  "user-limit": 0,
-  "self-serve-billing": false,
-  "audit-logging": true,
-  "agents": false,
-  "sso": true,
-  "cost-estimation": false,
-  "configuration-designer": false,
-  "policy-enforcement": false,
-  "assessments": true
-}
-```
-
-### 3.2 Projects
-
-| Method & Path | Owning Actor / Store | D1 Session Mode | RBAC Action | Implementation Notes |
-| :--- | :--- | :--- | :--- | :--- |
-| `GET /api/v2/organizations/:org/projects` | D1 Session | `first-unconstrained` | Filtered by Project Read | Supports `filter[names]=...`, `q=`, pagination; returns only projects user can read. |
-| `POST /api/v2/organizations/:org/projects` | **`ProjectDO`** + D1 index | `first-primary` | Org `manage-projects` | Allocates `prj-<ulid>`, initializes `ProjectDO`, inserts directory row in D1, broadcasts to `OrgHubDO`, audits. |
-| `GET /api/v2/projects/:id` | **`ProjectDO`** | Bookmark (for RBAC) | Project Read | Authoritative project attributes (`name`, `description`, `auto-destroy-activity-duration`), `include=organization`. |
-| `PATCH /api/v2/projects/:id` | **`ProjectDO`** + D1 index | `first-primary` | Project Admin | Updates `ProjectDO` first, syncs `name` to D1 directory index, broadcasts to `OrgHubDO`. |
-| `DELETE /api/v2/projects/:id` | **`ProjectDO`** + D1 index | `first-primary` | Project Admin | Fails `422` if project still contains workspaces or is the org's default project. |
-| `POST /api/v2/projects/:id/relationships/workspaces` | **`ProjectDO`** + **`WorkspaceDO`** + D1 | `first-primary` | Source & Dest Project Admin | Moves workspaces between projects; updates `WorkspaceDO.projectId`, old/new `ProjectDO`, and D1 directory. |
-
-### 3.3 Workspaces, Settings, Tags & Locking
-
-| Method & Path | Owning Actor / Store | D1 Session Mode | RBAC Action | Implementation Notes |
-| :--- | :--- | :--- | :--- | :--- |
-| `GET /api/v2/organizations/:org/workspaces` | D1 Session | `first-unconstrained` | Filtered by Workspace Read | Supports `search[name]`, `search[wildcard-name]`, `filter[tagged][i][key]` + `filter[tagged][i][value]`, `search[tags]`, `search[exclude-tags]`, `filter[project][id]`, `include=organization,project,current_run,current_state_version`. Preserves uppercase key/value tag matching (Terraform `>=1.16`). |
-| `POST /api/v2/organizations/:org/workspaces` | **`WorkspaceDO`** + **`ProjectDO`** + D1 | `first-primary` | Project `create_workspaces` | Allocates `ws-<ulid>`, enforces unique `(org, name)` in D1, initializes `WorkspaceDO`, and registers with `ProjectDO`. **Non-VCS v1.0 Contract:** Workspaces in v1.0 are API/CLI-driven (`tfe_workspace` created without `vcs_repo {}`); passing a non-null `vcs-repo` returns a clean JSON:API `422 Unprocessable Entity` explaining that VCS-driven webhooks are not enabled in v1.0 and to configure GitHub Actions Inbound OIDC trust rules instead. |
-| `GET /api/v2/organizations/:org/workspaces/:name` | D1 lookup -> **`WorkspaceDO`** | Bookmark | Workspace Read | Resolves `(org, name) -> ws-*` in D1, then reads authoritative state (lock, current run, drift, settings) from `WorkspaceDO`. |
-| `GET /api/v2/workspaces/:id` | **`WorkspaceDO`** | Bookmark (RBAC) | Workspace Read | Full workspace resource including `locked`, `permissions`, `actions`, `terraform-version`, `execution-mode`, `auto-apply`, `speculative-enabled`, `working-directory`, `global-remote-state`, `assessments-enabled` (`vcs-repo` is always `null` in v1.0). |
-| `PATCH /api/v2/workspaces/:id` & `PATCH /api/v2/organizations/:org/workspaces/:name` | **`WorkspaceDO`** + D1 | `first-primary` | Workspace Write/Admin | Strict `omitempty` PATCH. Supports `tfe_workspace_settings` fields (`execution-mode`, `global-remote-state`) and syncs catalog fields to D1. Passing a non-null `vcs-repo` returns `422 Unprocessable Entity` directing callers to GitHub Actions Inbound OIDC trust rules. |
-| `DELETE /api/v2/organizations/:org/workspaces/:name` and `POST /api/v2/organizations/:org/workspaces/:name/actions/safe-delete` | WorkspaceDO | Primary | Workspace Admin | Same conditions as ID routes. |
-| `DELETE /api/v2/workspaces/:id` & `POST /api/v2/workspaces/:id/actions/safe-delete` | **`WorkspaceDO`** + **`ProjectDO`** + D1 | `first-primary` | Workspace Admin | `safe-delete` refuses (`409`) if workspace has non-empty resources in current state or active runs. Deregisters from `ProjectDO`/D1. |
-| `GET /api/v2/workspaces/:id/relationships/tags` & `POST`/`DELETE` | **`WorkspaceDO`** + D1 tag index | `first-primary` | Workspace Read / Write | Legacy flat tag relationships. |
-| `GET` / `PATCH /api/v2/workspaces/:id/tag-bindings` | **`WorkspaceDO`** + D1 tag index | `first-primary` | Workspace Read / Write | Key/value tag bindings (`key`, `value`), preserving uppercase characters required by Terraform `1.16+`. |
-| `GET` / `POST` / `DELETE /api/v2/workspaces/:id/relationships/remote-state-consumers` | **`WorkspaceDO`** | `first-primary` | Workspace Read / Admin | Explicit consumer workspace allowlist for `data.tfe_outputs` / `ephemeral.tfe_outputs` when `global-remote-state = false`. |
-| `POST /api/v2/workspaces/:id/actions/lock` | **`WorkspaceDO`** | Bookmark (RBAC) | Workspace `lock_unlock` | Synchronous `transactionSync()`. Body `{ "reason"?: string }`. Returns `409 Conflict` with exact `go-tfe` error wording if already locked (`"Workspace already locked by ..."`). Sets polymorphic `locked-by` to `{ type: "users", id: actorId }`. Audits to `AuditSinkDO`. |
-| `POST /api/v2/workspaces/:id/actions/unlock` | **`WorkspaceDO`** | Bookmark (RBAC) | Workspace `lock_unlock` | Releases lock ONLY if held by a user (or caller owns lock); returns `409` if locked by an active run (`"Workspace is locked by run run-..."`). If unlocked and mutating runs are queued, immediately wakes head run via Workflow event. |
-| `POST /api/v2/workspaces/:id/actions/force-unlock` | **`WorkspaceDO`** | Bookmark (RBAC) | Workspace Admin / `force_unlock` | Refuses (`409`) if a non-speculative run is actively executing a container phase (operator must force-cancel the run first). Otherwise forcibly clears lock, records mandatory audit entry with reason in `AuditSinkDO`, and advances queue. |
-
-### 3.4 Configuration Versions, Runs, Plans & Applies
-
-| Method & Path | Owning Actor / Store | D1 Session Mode | RBAC Action | Implementation Notes |
-| :--- | :--- | :--- | :--- | :--- |
-| `POST /api/v2/workspaces/:id/configuration-versions` | **`WorkspaceDO`** + **`RunDO`** (staged `cv-*`) | Bookmark (RBAC) | Workspace `plan` (if `speculative: true`) or `write` | Creates `cv-<ulid>` (`status: "pending"`), returns signed `upload-url: https://<host>/signed/{sig}.{exp}/configuration-versions/:cv_id/upload`. |
-| `GET /api/v2/workspaces/:id/configuration-versions` | **`WorkspaceDO`** | Bookmark (RBAC) | Workspace Read | Paginated list of recent configuration versions for workspace. |
-| `GET /api/v2/configuration-versions/:id` | **`WorkspaceDO`** / **`RunDO`** | Bookmark (RBAC) | Workspace Read | Returns `status` (`pending` -> `uploaded` -> `archived` / `errored`), `speculative`, `auto-queue-runs`, `source`, `error-message`. |
-| `PUT /signed/{sig}.{exp}/configuration-versions/:id/upload` | Worker -> **R2** -> **`WorkspaceDO`** | None (HMAC) | Signed URL | Streams raw `.tar.gz` zero-copy directly to R2 with native SSE-C (`env.ARTIFACTS_BUCKET.put(key, boundedStream, { ssecKey })`, `95 MiB` hard stream cap -> `413`). Marks `cv-*` `uploaded` in `WorkspaceDO`; if `auto-queue-runs: true`, auto-creates run. |
-| `GET /signed/{sig}.{exp}/configuration-versions/:id/download` | Worker <- **R2** | None (HMAC) | Signed URL (`EXECUTOR_SERVICE`) | Zero-copy streams `.tar.gz` via `env.ARTIFACTS_BUCKET.get(key, { ssecKey })` (`new Response(obj.body)`) to `RunnerDO` (or authorized download). |
-| `POST /api/v2/runs` | **`WorkspaceDO`** + **`RunDO`** + `RunWorkflow` | Bookmark (RBAC) | `plan` (speculative) / `write` (normal) / `approve_job` (if `auto-apply: true`) / `destroy_job` (if `is-destroy: true`) | Enforces VCS branch policy (blocks non-speculative CLI applies on VCS-bound workspaces if `restrict_apply_to_configured_branch` enabled). Allocates `run-*`, `plan-*`, `apply-*`, initializes **`RunDO`**, registers in `WorkspaceDO`, starts `RunWorkflow`. Supports `plan-only`, `is-destroy`, `refresh`, `refresh-only`, `minimal-refresh` (1.17+), `save-plan`, `allow-empty-apply`, `target-addrs`, `replace-addrs`, `variables`, `message`. |
-| `GET /api/v2/runs/:id` | **`RunDO`** | Bookmark (RBAC) | Workspace Read | Authoritative run state, `actions` (`is-confirmable`, `is-discardable`, `is-cancelable`, `is-force-cancelable`), `permissions`, `status-timestamps`. Supports `?include=workspace,plan,apply,configuration_version,created_by`. |
-| `GET /api/v2/workspaces/:id/runs` | **`WorkspaceDO`** | Bookmark (RBAC) | Workspace Read | Paginated run history; supports `filter[status]`, `filter[operation]`, `search[commit]`, `search[user]`, `include=plan,apply,configuration_version`. |
-| `GET /api/v2/runs/:id/run-events` | **`RunDO`** | Bookmark (RBAC) | Workspace Read | Ordered run transition events (`created`, `plan_queued`, `planning`, `planned`, `confirmed`, `applying`, `applied`, etc.) stored in `RunDO` SQLite. |
-| `POST /api/v2/runs/:id/actions/apply` | **`RunDO`** + `RunWorkflow` | Bookmark (RBAC) | Workspace `apply` (`approve_job`) | Validates run is `planned` & `is-confirmable: true` (and not speculative). Records approver & comment in `RunDO`, sends `workflow.sendEvent({ type: "run_decision", payload: { action: "confirm", ... } })`, audits to `AuditSinkDO`. Returns `202 Accepted`. |
-| `POST /api/v2/runs/:id/actions/discard` | **`RunDO`** + `RunWorkflow` | Bookmark (RBAC) | Workspace `apply` or run creator | Sends `run_decision` `{ action: "discard" }` to `RunWorkflow`. Returns `202 Accepted`. |
-| `POST /api/v2/runs/:id/actions/cancel` | **`RunDO`** + **`RunnerDO`** + `RunWorkflow` | Bookmark (RBAC) | Workspace `write` / `apply` | Graceful cancel: if waiting on queue/approval, sends `{ action: "cancel" }` event; if executing in `RunnerDO`, sends `SIGINT` via `POST http://container/cancel`. |
-| `POST /api/v2/runs/:id/actions/force-cancel` | **`RunnerDO`** + `RunWorkflow` + **`WorkspaceDO`** + **`RunDO`** | Bookmark (RBAC) | Workspace Admin | Executes the 4-phase Force-Cancel Orchestration ([Doc 04 §5](./04-workflows-runners-and-streaming.md#5-explicit-force-cancel-orchestration)). Audits to `AuditSinkDO`. |
-| `GET /api/v2/plans/:id` | **`RunDO`** | Bookmark (RBAC) | Workspace Read | Returns plan `status`, `has-changes`, `resource-additions`, `resource-changes`, `resource-destructions`, `resource-imports`, `log-read-url` (`/signed/{sig}.{exp}/plans/:id/logs`). Applies confirmation checkpoint guard (§5.2). |
-| `GET /api/v2/plans/:id/json-output` & `/json-output-redacted` | **`RunDO`** -> **R2** | Bookmark (RBAC) | Workspace Read | Streams redacted Terraform plan JSON from R2 (`307` to signed decrypt-stream URL or direct `application/json` stream). Raw unredacted plan binary is never returned to browsers. |
-| `GET /api/v2/applies/:id` | **`RunDO`** | Bookmark (RBAC) | Workspace Read | Returns apply `status`, `resource-additions`, `resource-changes`, `resource-destructions`, `resource-imports`, `log-read-url` (`/signed/{sig}.{exp}/applies/:id/logs`). |
-| `GET /signed/{sig}.{exp}/plans/:id/logs` & `/applies/:id/logs` | **`RunDO`** (hot) or **R2** (cold) | None (HMAC) | Signed URL | `STX`/`ETX` framed byte-offset stream tolerating `?offset=&limit=` (§5.1–§5.2). |
-
-Resolve plan/apply IDs to `run:<runId>`. Configuration versions belong to a workspace before and after run creation. Multiple runs may reference a single archive.
-
-### 3.5 State Versions & State Version Outputs
-
-| Method & Path | Owning Actor / Store | D1 Session Mode | RBAC Action | Implementation Notes |
-| :--- | :--- | :--- | :--- | :--- |
-| `POST /api/v2/workspaces/:id/state-versions` | **`WorkspaceDO`** + **R2** | Bookmark (RBAC) | Workspace `manage_state` / `write` | Supports **both** inline base64 `state` AND **two-step upload** (when `state` is omitted, creates `status: "pending"` state version and returns `hosted-state-upload-url` + `hosted-json-state-upload-url` under `/signed/{sig}.{exp}/...`). Verifies lock ownership (`md5`, `lineage`, `serial > current_serial`, or `-force` with admin flag). |
-| `PUT /signed/{sig}.{exp}/state-versions/:sv_id/upload` | Worker -> **R2** -> **`WorkspaceDO`** | None (HMAC) | Signed URL | Two-step upload step 2: streams raw `.tfstate` JSON verbatim (preserving all Terraform `1.12+` resource identity fields — NEVER re-serializing JSON or wrapping in custom binary framing!) zero-copy to R2 using **R2 native SSE-C** (`env.STATE_BUCKET.put(key, boundedStream, { ssecKey, onlyIf: { etagDoesNotMatch: "*" } })` with a fresh wrapped per-object `ssecKey`), computes SHA-256 & MD5, then commits `finalized` + extracted outputs atomically in `WorkspaceDO.transactionSync()`. On CAS failure, deletes R2 orphan or stages into `refused_state_staging`. |
-| `PUT /signed/{sig}.{exp}/state-versions/:sv_id/json-upload` | Worker -> **R2** -> **`WorkspaceDO`** | None (HMAC) | Signed URL | Optional two-step `hosted-json-state-upload-url` (`terraform show -json` format) stored zero-copy in R2 with native SSE-C for state explorer. |
-| `GET /api/v2/workspaces/:id/current-state-version` | **`WorkspaceDO`** | Bookmark (RBAC) | Workspace Read | Returns `404` if workspace has no finalized state yet. Supports `?include=outputs,run,created_by`. Returns `hosted-state-download-url: https://<host>/api/v2/state-versions/:sv_id/download`. |
-| `GET /api/v2/state-versions` | D1 lookup -> **`WorkspaceDO`** | Bookmark (RBAC) | Workspace Read | Requires `filter[organization][name]` and `filter[workspace][name]`; lists paginated finalized state versions. |
-| `GET /api/v2/state-versions/:id` | **`WorkspaceDO`** | Bookmark (RBAC) | Workspace Read | Returns state version metadata (`serial`, `lineage`, `size`, `status`, `resources-processed`, `hosted-state-download-url`, `hosted-json-state-download-url`, `kek-id`). |
-| `GET /api/v2/state-versions/:id/download` | WorkspaceDO and AuditSinkDO | Primary | state:download | Audit before issuing a no-store 307 to a 60-second same-origin signed path. |
-| `GET /api/v2/workspaces/:id/current-state-version-outputs` | **`WorkspaceDO`** | Bookmark (RBAC) | Workspace Read OR authorized `remote-state-consumer` | **Returns ALL outputs on page 1** (CLI only reads page 1!). Masks `value: null` when `sensitive: true` unless caller holds `state:read-outputs-sensitive` (or fetches individual output endpoint). |
-| `GET /api/v2/state-versions/:id/outputs` | **`WorkspaceDO`** | Bookmark (RBAC) | Workspace Read / Consumer | Lists outputs for a specific state version. |
-| `GET /api/v2/state-version-outputs/:id` | **`WorkspaceDO`** + **`AuditSinkDO`** | Bookmark (RBAC) | Workspace `state:download` or active approved output consumer | Reveals exact output value (including `sensitive: true` for `data.tfe_outputs` / `ephemeral.tfe_outputs`), emitting an audit event to `AuditSinkDO`. |
-
-#### Internal Runner `backend "http"` State Endpoints (Option 2 Execution Path)
-
-Stock Terraform uses HTTP Basic over TLS on backend routes (TF_HTTP_USERNAME=run, TF_HTTP_PASSWORD set to the scoped phase token). The separate credential relay uses Bearer. See the [wire contract](../research/terraform-client-contract.md).
-
-| Method & Path | Owning Actor / Store | Auth Scope | Behavior |
-| :--- | :--- | :--- | :--- |
-| `GET /internal/tf-http-backend/v1/workspaces/:wsId/state` | **`WorkspaceDO`** -> **R2 (`ssecKey`)** | `EXECUTOR_SERVICE` (`plan \| apply \| drift`) | Fetches current state pointer from `WorkspaceDO` and returns zero-copy `new Response(obj.body)` via `env.STATE_BUCKET.get(key, { ssecKey })` (`204` if empty state). |
-| `POST /internal/tf-http-backend/v1/workspaces/:wsId/state?ID=<lockId>` | **`WorkspaceDO`** -> **R2 (`ssecKey`)** + **`OrgHubDO`** + **`AuditSinkDO`** | `EXECUTOR_SERVICE` (**`apply` phase ONLY**; `403` for `plan`/`drift`) | Handles stock Terraform's **mid-apply incremental state checkpoints** and final state writes natively. Verifies lock ownership & monotonic `serial`/`lineage`, writes immutable raw `.tfstate` JSON to R2 with native SSE-C (`env.STATE_BUCKET.put(key, stream, { ssecKey, onlyIf: { etagDoesNotMatch: "*" } })`), commits `serial` atomically in `WorkspaceDO.transactionSync()`, broadcasts real-time serial/lock progress to `OrgHubDO` -> TanStack DB, and emits an audit event to `AuditSinkDO` -> R2. |
-| `POST /internal/tf-http-backend/v1/workspaces/:wsId/lock` | **`WorkspaceDO`** | `EXECUTOR_SERVICE` (`apply` or locking `plan`) | Integrates stock Terraform's `lock_method = "POST"` with `WorkspaceDO`'s authoritative lock state machine (`transactionSync()`), validating run ownership (returning `423 Locked` with Terraform lock JSON on conflict). |
-| `DELETE /internal/tf-http-backend/v1/workspaces/:wsId/unlock` | **`WorkspaceDO`** | `EXECUTOR_SERVICE` | Releases the runner's HTTP backend sub-lock cleanly (`unlock_method = "DELETE"`) while preserving the outer run queue lease until `RunWorkflow` finalizes. |
-| `GET /internal/tf-credentials/v1/workspaces/:wsId/runs/:runId/:provider` | Worker -> **`env.OIDC_GATEWAY`** (private RPC) | `EXECUTOR_SERVICE` (`plan \| apply \| drift`) | Run-scoped loopback credential refresh endpoint (`AWS_CONTAINER_CREDENTIALS_FULL_URI` / GCP executable credential source). Calls `env.OIDC_GATEWAY.mintRunCredentials(...)` on the isolated `terroir-oidc-gateway` Worker, which exchanges a fresh 5-min Cloudflare Managed OIDC JWT at AWS/GCP STS and returns **only** short-lived cloud session credentials so arbitrarily long applies auto-refresh without raw OIDC JWTs ever entering the container. |
-
-### 3.6 Variables & Variable Sets
-
-| Method & Path | Owning Actor / Store | D1 Session Mode | RBAC Action | Implementation Notes |
-| :--- | :--- | :--- | :--- | :--- |
-| `GET /api/v2/workspaces/:id/vars/:var_id` | WorkspaceDO | Primary | Variable read | Check parent and redact sensitive values on refresh. |
-| `GET /api/v2/workspaces/:id/vars` | **`WorkspaceDO`** | Bookmark (RBAC) | Workspace Read | Lists workspace variables; `value` is ALWAYS `null` when `sensitive: true`. |
-| `POST /api/v2/workspaces/:id/vars` | **`WorkspaceDO`** | Bookmark (RBAC) | Workspace `manage_variables` | Creates `var-<ulid>` (`category: "terraform" \| "env"`, `hcl`, `sensitive`). Sensitive values envelope-encrypted with per-var 256-bit DEK wrapped by active Secrets Store KEK + AAD `var:<wsId>:<varId>`. |
-| `PATCH` / `DELETE /api/v2/workspaces/:id/vars/:var_id` | **`WorkspaceDO`** | Bookmark (RBAC) | Workspace `manage_variables` | `omitempty` PATCH: omitting `value` on a sensitive var preserves existing ciphertext; toggling `sensitive: false -> true` encrypts in place; `true -> false` is rejected (`422`) unless a new value is supplied (matching TFC). |
-| `GET /api/v2/workspaces/:id/all-vars` | **`WorkspaceDO`** + **`VariableSetDO`**s | Bookmark (RBAC) | Workspace Read | Effective merged view (`Global < Project < Workspace Set < Workspace`) with provenance metadata for UI Precedence Inspector & CLI inspection (sensitive values always redacted to `null`). |
-| `GET /api/v2/vars` | D1 lookup -> **`WorkspaceDO`** | Bookmark (RBAC) | Workspace Read | Legacy filter endpoint (`filter[organization][name]`, `filter[workspace][name]`) used by `go-tfe`. |
-| `GET /api/v2/organizations/:org/varsets` | D1 Session + **`VariableSetDO`**s | `first-unconstrained` | Org Member (filtered) | Lists variable sets; supports `q=`, `include=vars,workspaces,projects`. |
-| `POST /api/v2/organizations/:org/varsets` | **`VariableSetDO`** + D1 index | `first-primary` | Org/Project `manage_varsets` | Allocates `varset-<ulid>`, initializes `VariableSetDO` (`name`, `description`, `global`, `priority`), registers in D1 index. |
-| `GET` / `PATCH` / `DELETE /api/v2/varsets/:id` | **`VariableSetDO`** + D1 index | `first-primary` | Varset Admin | Authoritative CRUD on `VariableSetDO`. Deleting cleans up project/workspace attachment pointers. |
-| `GET` / `POST` / `PATCH` / `DELETE /api/v2/varsets/:id/relationships/vars(/:var_id)` | **`VariableSetDO`** | Bookmark (RBAC) | Varset Admin | Sensitive vars envelope-encrypted with AAD `varset:<varsetId>:<varId>`. |
-| `POST` / `DELETE /api/v2/varsets/:id/relationships/workspaces` | **`VariableSetDO`** + **`WorkspaceDO`** + D1 | `first-primary` | Varset Admin + Workspace `manage_variables` | Attaches/detaches workspaces (`tfe_workspace_variable_set`). |
-| `POST` / `DELETE /api/v2/varsets/:id/relationships/projects` | **`VariableSetDO`** + **`ProjectDO`** + D1 | `first-primary` | Varset Admin + Project Admin | Attaches/detaches projects (`tfe_project_variable_set`). |
-
-### 3.7 Run Triggers (DAG-Validated & State-Delta Guarded)
-
-| Method & Path | Owning Actor / Store | D1 Session Mode | RBAC Action | Implementation Notes |
-| :--- | :--- | :--- | :--- | :--- |
-| `GET /api/v2/workspaces/:id/run-triggers` | **`WorkspaceDO`** | Bookmark (RBAC) | Workspace Read | Requires `filter[run-trigger][type]=inbound` or `outbound`; supports `include=workspace,sourceable`. |
-| `POST /api/v2/workspaces/:id/run-triggers` | D1 DAG Guard + **`WorkspaceDO`** (dest & src) | `first-primary` | **Asymmetric:** `manage` on destination AND `read` on source | Enforces: (1) same-org invariant, (2) no self-trigger (`source_id !== dest_id`), (3) **full-graph DFS cycle detection** over `run_trigger_edges` in D1 including **disabled** edges so dormant cycles cannot be activated later (`422` on cycle). Commits edge in D1 + registers in both `WorkspaceDO`s. |
-| `GET /api/v2/run-triggers/:id` | **`WorkspaceDO`** | Bookmark (RBAC) | Workspace Read | Returns trigger metadata (`workspace` + `sourceable` relationships). |
-| `DELETE /api/v2/run-triggers/:id` | D1 + **`WorkspaceDO`** (dest & src) | `first-primary` | `manage` on destination only | Removes edge cleanly from D1 and both `WorkspaceDO`s. |
-
-**State-Delta Firing Guard:** When an upstream workspace's run reaches `applied`, `RunWorkflow` checks `applyResult.stateDelta === true` (i.e., `newSerial > prevSerial && newMd5 !== prevMd5`). Speculative plans, refresh-only drift checks, failed applies, and zero-change applies **never** fire downstream Run Triggers.
-
-### 3.8 Teams, Project/Workspace Access, Tokens, OAuth/VCS & Assessment Results
-
-| Method & Path | Owning Actor / Store | D1 Session Mode | RBAC Action | Implementation Notes |
-| :--- | :--- | :--- | :--- | :--- |
-| `GET` / `POST /api/v2/organizations/:org/teams`, `GET` / `PATCH` / `DELETE /api/v2/teams/:id` | D1 Session | `first-primary` on writes | Org Admin | Supports `tfe_team`, org-level `organization-access` flags, and `sso-team-id` (Cloudflare Access / IdP group mapping). |
-| `POST` / `DELETE /api/v2/teams/:id/relationships/users` | D1 Session | `first-primary` | Org Admin | Manages manual team memberships alongside IdP group sync. |
-| `GET` / `POST /api/v2/team-projects`, `GET` / `PATCH` / `DELETE /api/v2/team-projects/:id` | D1 Session -> **`ProjectDO`** + **`OrgHubDO`** | `first-primary` | Org/Project Admin | Supports `filter[project][id]`, presets (`read`, `write`, `maintain`, `admin`) and `custom` granular flags (`tfe_team_project_access`). Immediately broadcasts RBAC revocation tombstones via `OrgHubDO`. |
-| `GET` / `POST /api/v2/team-workspaces`, `GET` / `PATCH` / `DELETE /api/v2/team-workspaces/:id` | D1 Session -> **`WorkspaceDO`** + **`OrgHubDO`** | `first-primary` | Workspace Admin | Supports `filter[workspace][id]`, presets (`read`, `plan`, `write`, `admin`) and `custom` flags (`tfe_team_access`). |
-| `GET /api/v2/account/details` | D1 Session | `first-unconstrained` | Authenticated | Returns current user identity (`id`, `username`, `email`, `is-service-account`). |
-| Team and organization authentication-token routes (singular and plural), user token management | D1 | Primary | Explicit token management | Allow authorized owner sessions/user tokens and scoped approved bootstrap applies to create team/org tokens. No arbitrary user token minting. Return new secrets once. |
-| `GET` / `POST` / `DELETE` `/api/v2/organizations/:org/oauth-clients` & `/api/v2/oauth-tokens/*` | **Deferred (Post-1.0)** | N/A | N/A | Deferred alongside `tfe_oauth_client` and GitHub App webhooks (`RepoDO`). v1.0 workspaces are API/CLI-driven and GitHub CI uses Inbound OIDC Token Exchange (`POST /api/v1/ci/token-exchange`; see [Doc 08](./08-github-actions-and-inbound-oidc.md)). |
-| `GET /api/v2/workspaces/:id/current-assessment-result`, `GET /api/v2/assessment-results/:id`, `GET /api/v2/assessment-results/:id/{json-output,json-schema,log-output}` | **`WorkspaceDO`** + **`RunDO`** + **R2** | Bookmark (RBAC) | Workspace Read | Exposes latest drift assessment (`drifted`, `succeeded`, `error-msg`, `created-at`, redacted JSON plan & logs from R2) matching `go-tfe` `AssessmentResults`. |
-
----
-
-## 4. Composable JSON:API Engine (`packages/tfe-protocol`)
-
-To guarantee bug-free conformance with `hashicorp/jsonapi` (used inside `go-tfe`, Terraform CLI, and `hashicorp/terraform-provider-tfe`), all `/api/v2/*` serialization, deserialization, sideloading, pagination, and error formatting live in a zero-framework-coupling package: **`packages/tfe-protocol`**.
-
-### 4.1 Typed Prefixed IDs & Wire Primitives
-
-```typescript
-// packages/tfe-protocol/src/ids.ts
-export const ID_PREFIXES = {
-  organization: "org",
-  project: "prj",
-  workspace: "ws",
-  run: "run",
-  plan: "plan",
-  apply: "apply",
-  configVersion: "cv",
-  stateVersion: "sv",
-  stateVersionOutput: "wsout",
-  variable: "var",
-  variableSet: "varset",
-  runTrigger: "rt",
-  team: "team",
-  teamWorkspace: "tws",
-  teamProject: "tprj",
-  oauthClient: "oc",
-  oauthToken: "ot",
-  authToken: "at",
-  assessmentResult: "asmt",
-} as const;
-
-export type ResourceKind = keyof typeof ID_PREFIXES;
-export type PrefixedId<K extends ResourceKind> = `${(typeof ID_PREFIXES)[K]}-${string}`;
-
-/** Deterministic RunDO routing for run-owned child resources (plan-*, apply-*) */
-export function runIdFromPhaseId(phaseId: PrefixedId<"plan"> | PrefixedId<"apply">): PrefixedId<"run"> {
-  const suffix = phaseId.slice(phaseId.indexOf("-") + 1);
-  return `run-${suffix}` as PrefixedId<"run">;
-}
-```
-
-### 4.2 Recursive `?include=` Sideloading Engine
-
-`hashicorp/go-tfe` frequently sends comma-separated and dot-nested includes (e.g., `GET /api/v2/runs/:id?include=workspace.organization,plan,apply,configuration_version.ingress_attributes`). If an include is requested, the server **must** populate **both** `data.relationships.<rel>.data` **and** top-level `included: [...]`.
-
-```typescript
-// packages/tfe-protocol/src/includer.ts
-export interface JsonApiResource {
-  id: string;
-  type: string;
-  attributes: Record<string, unknown>;
-  relationships?: Record<string, JsonApiRelationship>;
-  links?: Record<string, string>;
-}
-
-export interface JsonApiRelationship {
-  data?: JsonApiIdentifier | JsonApiIdentifier[] | null;
-  links?: Record<string, string>;
-}
-
-export interface JsonApiIdentifier {
-  id: string;
-  type: string;
-}
-
-export type IncludeResolverFn<Ctx> = (
-  ctx: Ctx,
-  parent: JsonApiResource,
-) => Promise<JsonApiResource | JsonApiResource[] | null>;
-
-/**
- * Registry keyed by `${parentType}.${relationshipName}` -> loader callback.
- * Resolves arbitrary dot-nested paths (`a.b.c`) breadth-first with batching,
- * deduplication by `${type}:${id}`, and cycle/depth protection (max depth 4).
- */
-export class JsonApiIncluder<Ctx> {
-  private resolvers = new Map<string, IncludeResolverFn<Ctx>>();
-
-  register(parentType: string, relation: string, fn: IncludeResolverFn<Ctx>): void {
-    this.resolvers.set(`${parentType}.${relation}`, fn);
-  }
-
-  async resolve(
-    ctx: Ctx,
-    roots: JsonApiResource[],
-    rawIncludeParam: string | null,
-  ): Promise<JsonApiResource[]> {
-    if (!rawIncludeParam) return [];
-    // Parse paths: "workspace.organization,current_run.plan" -> [["workspace","organization"], ...]
-    // Normalize underscores & hyphens (go-tfe uses both "configuration_version" and "configuration-version")
-    const paths = parseIncludePaths(rawIncludeParam, /* maxDepth */ 4);
-    const seen = new Map<string, JsonApiResource>();
-    for (const root of roots) seen.set(`${root.type}:${root.id}`, root);
-
-    const included: JsonApiResource[] = [];
-
-    for (const segments of paths) {
-      let frontier = roots;
-      for (const seg of segments) {
-        const nextFrontier: JsonApiResource[] = [];
-        await Promise.all(
-          frontier.map(async (parent) => {
-            const relKey = normalizeRelation(seg); // kebab-case wire key
-            const resolver =
-              this.resolvers.get(`${parent.type}.${relKey}`) ??
-              this.resolvers.get(`${parent.type}.${seg}`);
-            if (!resolver) return;
-            const resolved = await resolver(ctx, parent);
-            if (!resolved) return;
-            const items = Array.isArray(resolved) ? resolved : [resolved];
-
-            // Ensure parent.relationships[relKey].data is hydrated
-            parent.relationships ??= {};
-            parent.relationships[relKey] = {
-              ...parent.relationships[relKey],
-              data: Array.isArray(resolved)
-                ? items.map((r) => ({ id: r.id, type: r.type }))
-                : { id: items[0].id, type: items[0].type },
-            };
-
-            for (const item of items) {
-              const key = `${item.type}:${item.id}`;
-              if (!seen.has(key)) {
-                seen.set(key, item);
-                included.push(item);
-              }
-              nextFrontier.push(seen.get(key)!);
-            }
-          }),
-        );
-        frontier = nextFrontier;
-        if (frontier.length === 0) break;
-      }
-    }
-    return included;
-  }
-}
-```
-
-**Polymorphic Relationship Handling:** For relationships like `workspaces.relationships.locked-by`, the serializer explicitly emits `{ "data": { "type": "runs", "id": "run-..." } }` or `{ "data": { "type": "users", "id": "user-..." } }` (or `{ "data": null }` when unlocked), matching `hashicorp/jsonapi`'s `polyrelation` tag.
-
-### 4.3 Pagination Contract
-
-- **Query parameters:** `page[number]` (1-indexed integer, default `1`, min `1`), `page[size]` (integer, default `20`, max `100`).
-- **Response `meta.pagination` (strict kebab-case keys):**
-
-```json
-{
-  "data": [ ... ],
-  "included": [ ... ],
-  "links": {
-    "self": "/api/v2/organizations/acme/workspaces?page%5Bnumber%5D=2&page%5Bsize%5D=20",
-    "first": "/api/v2/organizations/acme/workspaces?page%5Bnumber%5D=1&page%5Bsize%5D=20",
-    "prev": "/api/v2/organizations/acme/workspaces?page%5Bnumber%5D=1&page%5Bsize%5D=20",
-    "next": "/api/v2/organizations/acme/workspaces?page%5Bnumber%5D=3&page%5Bsize%5D=20",
-    "last": "/api/v2/organizations/acme/workspaces?page%5Bnumber%5D=3&page%5Bsize%5D=20"
-  },
-  "meta": {
-    "pagination": {
-      "current-page": 2,
-      "prev-page": 1,
-      "next-page": 3,
-      "total-pages": 3,
-      "total-count": 55
-    }
-  }
-}
-```
-
-### 4.4 `omitempty` PATCH Semantics
-
-`hashicorp/jsonapi` serializes Go `PATCH` request structs with `omitempty`, omitting untouched pointer fields while explicitly sending `null` to clear nullable fields. Our PATCH decoder enforces a strict tri-state model:
-
-```typescript
-// packages/tfe-protocol/src/patch.ts
-export type PatchValue<T> =
-  | { readonly kind: "omitted" }
-  | { readonly kind: "null" }
-  | { readonly kind: "value"; readonly value: T };
-
-export function readPatchField<T>(
-  attrs: Record<string, unknown>,
-  key: string,
-  validate: (raw: unknown) => T,
-): PatchValue<T> {
-  if (!Object.prototype.hasOwnProperty.call(attrs, key)) {
-    return { kind: "omitted" };
-  }
-  const raw = attrs[key];
-  if (raw === null) {
-    return { kind: "null" };
-  }
-  return { kind: "value", value: validate(raw) };
-}
-```
-
-- `omitted` -> preserve existing column/field untouched.
-- `null` -> clear field if nullable (e.g., `working-directory`, `vcs-repo`, `description`); reject with `422 Unprocessable Entity` if non-nullable.
-- `value` -> validate and update.
-
-### 4.5 JSON:API Error Envelopes
-
-All non-2xx `/api/v2/*` responses return `Content-Type: application/vnd.api+json` and:
-
-```json
-{
-  "errors": [
-    {
-      "status": "422",
-      "title": "unprocessable entity",
-      "detail": "Name has already been taken",
-      "source": {
-        "pointer": "/data/attributes/name"
-      }
-    }
-  ]
-}
-```
-
-| HTTP Status | `go-tfe` Mapping | Standard `terroir` Usage |
-| :--- | :--- | :--- |
-| `400 Bad Request` | Generic error | Malformed JSON:API envelope or missing `data.type` |
-| `401 Unauthorized` | `ErrUnauthorized` | Missing, malformed, expired, or revoked Bearer token / Access JWT |
-| `403 Forbidden` | Generic `403` error | Authenticated actor lacks RBAC permission for resource/action (strictly distinct from `401`!) |
-| `404 Not Found` | `ErrResourceNotFound` | Unknown resource ID, brand-new workspace `current-state-version`, or hidden resource |
-| `409 Conflict` | Lock / conflict error | Workspace already locked, state `serial`/`lineage` mismatch, stale saved plan (`SAVED_PLAN_STALE`), `safe-delete` with non-empty state |
-| `410 Gone` | Expired link error | Expired post-completion `log-read-url` |
-| `413 Payload Too Large` | Size error | Config tarball `>95 MiB` or state upload `>32 MiB` |
-| `422 Unprocessable Entity` | Validation error | Invalid field, duplicate name, DAG cycle in Run Trigger, clearing non-nullable field |
-| `429 Too Many Requests` | Auto-retried by `go-tfe` | Rate limit exceeded (includes `Retry-After`) |
-| `503 Service Unavailable` | Auto-retried by `go-tfe` | Transient upstream/JWKS unavailability (includes `Retry-After`) |
-
----
-
-## 5. Dual `/signed/{sig.exp}/` HMAC Router & Terraform `>=1.17.3` Wire Quirks
-
-### 5.1 Dual-Mounted Signed URL Router
-
-Uploads can be unauthenticated. State downloads can include Authorization. Log reads replace the query. Use a signed path and avoid forwarding credentials.
-
-```
-Authenticated route:  /api/v2/plans/:plan_id/logs           (Bearer token / RBAC checked)
-Signed capability:    /signed/{sig}.{exp}/plans/:plan_id/logs?offset=0&limit=65536
-```
-
-**Signing & Verification Contract (`packages/tfe-protocol/src/signed-url.ts`):**
-- **Signing Key:** Derived via `HKDF-SHA256(activeSecretsStoreKEK, salt="terroir-signed-url", info="v1")` (supports verifying against both active and retiring KEKs during rotation).
-- **Canonical Input:** `${method.toUpperCase()}\n${canonicalPathname}\n${expUnixSec}\n${resourceScope}` — **explicitly excluding `url.search` (query string)** so `?offset=&limit=` mutations never invalidate the signature!
-- **Token Format:** `{base64url(HMAC-SHA256(key, canonicalInput))}.{expUnixSec}` embedded directly in the path segment `/signed/{sig}.{exp}/...`.
-- **Verification:** Constant-time check via `crypto.subtle.verify("HMAC", ...)`, reject `401` on invalid signature, reject `410 Gone` on `now > exp`.
-- **Log URL Expiry Anchoring:** For `plans/:id/logs` and `applies/:id/logs`, the middleware checks `RunDO` phase status: while the phase is still running, expiry is NOT enforced mid-stream; once terminal, expiry is anchored at `max(phaseCompletedAt, issuedAt) + 3600s` (60 minutes), returning `410 Gone` after expiration.
-
-### 5.2 Exact Terraform `>=1.17.3` Wire Quirks Matrix
-
-Every quirk below was identified directly from `hashicorp/terraform` (`internal/cloud`), `hashicorp/go-tfe`, and empirical compatibility testing:
-
-| # | Wire Quirk | Exact Server Behavior Required in `terroir` |
-| :--- | :--- | :--- |
-| **1** | **`STX` (`0x02`) & `ETX` (`0x03`) Log Framing** | `GET /signed/{sig}.{exp}/(plans\|applies)/:id/logs?offset=&limit=` MUST synthesize ASCII `STX` (`0x02`) at absolute byte offset `0`, serve raw UTF-8/ANSI bytes contiguously across the live `RunDO` -> cold R2 handoff, and append ASCII `ETX` (`0x03`) as the final byte **ONLY** when the phase has reached a terminal state (`phase_done === true`). Never emit `ETX` prematurely or `go-tfe` truncates logs. |
-| **2** | **3 Apply Log Preamble Lines** | Terraform's `internal/cloud` apply log reader unconditionally discards the first **3 lines** of every apply log (expecting HCP Terraform's 3-line version/runner banner). `RunDO` MUST prepend an exact 3-line `APPLY_LOG_PREAMBLE` immediately after `STX` (`0x02`) on apply streams (e.g., `Terraform v1.17.x\nInitializing remote apply...\n\n`) so the first real apply output line is never eaten! |
-| **3** | **Confirmation Checkpoint Race Guard** | Even after the Plan container exits and plan summary counts are computed, `GET /api/v2/plans/:id` MUST continue reporting `plan.status = "running"` and `GET /api/v2/runs/:id` MUST report `run.status = "planning"` until `RunWorkflow` has durably persisted the approval checkpoint (`is_confirmable = true` in `RunDO`). Otherwise the CLI polls `planned`, observes `is-confirmable: false`, and exits without prompting `Do you want to perform these actions?`. |
-| **4** | State download | A same-origin 307 can retain Authorization. Verify the signed path independently, discard the incidental header and stream with the unwrapped object key. |
-| **5** | **All Outputs on Page 1** | `GET /api/v2/workspaces/:id/current-state-version-outputs` ignores small default pagination and returns **all** outputs on page 1 (`page[size] = max(requested, totalCount)`), because Terraform CLI `terraform output` and `data.tfe_outputs` only inspect page 1. |
-| **6** | **Bare Config Upload PUTs** | `go-tfe` uploads `.tar.gz` config tarballs via `PUT <upload-url>` with bare `Content-Type: application/octet-stream` and no `Authorization` header. Our `/signed/{sig}.{exp}/configuration-versions/:id/upload` route does NOT sign `Content-Type` or `Content-Length`, streams zero-copy directly into R2 with native SSE-C (`ssecKey`), and enforces a streaming `95 MiB` cap (`413`). |
-| **7** | **Two-Step State Upload + Verbatim JSON** | Modern Terraform (`>=1.17.3`) defaults to two-step upload (`POST /state-versions` omitting `state`, followed by `PUT hosted-state-upload-url` and optional `PUT hosted-json-state-upload-url`). `terroir` supports BOTH two-step and inline base64 modes, and stores state bytes **verbatim** without JSON re-serialization so Terraform `1.12+` managed resource identity metadata is never stripped. |
-| **8** | **Terraform 1.16+ Uppercase Key/Value Tag Matching** | `GET /api/v2/organizations/:org/workspaces?search[tags]=...` and `tag-bindings` preserve exact case for key/value tags (e.g., `Env:Prod`, `Team:CoreInfra`) rather than lowercasing all tag queries. |
-| **9** | **Terraform 1.17+ `-minimal-refresh` & Modern CLI Flags** | `POST /api/v2/runs` accepts and persists `minimal-refresh`, `refresh`, `refresh-only`, `target-addrs`, `replace-addrs`, `allow-empty-apply`, `save-plan`, and `variables` (`CliRunVariables`), forwarding them verbatim to `RunnerProvider` (§2 of [Doc 04](./04-workflows-runners-and-streaming.md)). |
-| **10** | **Saved Plan & Stale Plan Rejection (`plan -out`)** | Runs created with `save-plan: true` record `(base_lineage, base_serial)` in `WorkspaceDO` and release the FIFO queue while parked. If another run applies and increments `serial` before the saved plan is applied, `POST /runs/:id/actions/apply` rejects with `409 Conflict` (`SAVED_PLAN_STALE`) and marks the parked run `discarded`. |
-
----
-
-## 6. GitHub Actions CI Integration & Inbound OIDC Token Exchange
-
-> **Full Specification:** See **[08-github-actions-and-inbound-oidc.md](./08-github-actions-and-inbound-oidc.md)** for the complete protocol, D1 `github_oidc_trust_rules` schema, claim-matching grammar, and first-party Action implementations.
-
-In v1.0, `terroir` pivots away from inbound GitHub App webhooks (`/webhooks/github` + `GITHUB_WEBHOOK_SECRET` + `RepoDO`) to **GitHub Actions + Inbound OIDC Token Exchange**:
-
-1. **Zero-Secret OIDC Token Exchange (`POST /api/v1/ci/token-exchange`):**
-   - Set Cloudflare Access Bypass on the exact `/api/v1/ci/token-exchange` path. Send the signed GitHub JWT in the JSON body. The Worker rejects requests that also carry `Authorization` or `Cf-Access-Jwt-Assertion`.
-   - The Control-Plane Worker cryptographically verifies GitHub's RS256 OIDC JWT against `https://token.actions.githubusercontent.com/.well-known/jwks` (cached in-isolate + `caches.default`), evaluates declarative D1 `github_oidc_trust_rules` (matching repository, ref/branch, environment, workflow ref, and target workspace/project scope), and mints a short-lived **15-minute `tfc_ci_` Bearer token** (SHA-256 hashed in D1 `api_tokens`, audited to `AuditSinkDO`).
-2. **Standard `/api/v2/*` Execution via First-Party Actions (`actions/terroir-auth` & `actions/terroir-run`):**
-   - `actions/terroir-auth` performs the OIDC token exchange and exports the masked `tfc_ci_` token for stock `terraform` CLI or `hashicorp/tfe` jobs.
-   - `actions/terroir-run` drives PR speculative plans and `main` branch runs using **100% standard `/api/v2/*` TFC endpoints** — zero bespoke webhook ingestion or GitHub App credentials on the control plane:
-     1. Packages the checked-out repository (leveraging GitHub Actions' native `on.pull_request.paths` / `on.push.paths` monorepo filters) and creates a Configuration Version via `POST /api/v2/workspaces/:id/configuration-versions` + `PUT /signed/.../upload`.
-     2. Queues the speculative or mutating run via `POST /api/v2/runs` (passing commit SHA, PR number, and message metadata).
-     3. Streams/polls `GET /api/v2/runs/:id` and `GET /api/v2/plans/:id/json-output` to read the structured `+add / ~change / -destroy` plan summary.
-     4. Posts native **GitHub Check Runs** and upserts a single consolidated **PR summary comment** directly from the workflow using GitHub's built-in `GITHUB_TOKEN`.
-3. **Post-1.0 Deferral (`RepoDO`):** GitHub App inbound webhooks (`RepoDO`) are deferred post-1.0 and can be added cleanly later only if an organization requires zero-workflow-file repository triggers.
-
----
-
-## 7. Verification & Compatibility Gates
-
-All protocol contracts in this document are verified continuously by the 3-tier compatibility pyramid ([integration-test-suites.md](../other-implementations/integration-test-suites.md)):
-
-1. **Tier 1 (`@cloudflare/vitest-pool-workers`):** JSON:API schema & recursive `?include=` tests, `omitempty` PATCH regression tests, `/signed/{sig}.{exp}/` query-mutability & expiry-anchoring tests, `STX`/`ETX` + 3-line apply preamble tests, `WorkspaceDO` lock & two-step state CAS race tests, D1 session bookmark read-after-write tests, `RunTrigger` DAG cycle (incl. disabled edges) tests, and Inbound GitHub OIDC JWKS verification + `github_oidc_trust_rules` matching + `tfc_ci_` 15-min scope/expiry tests.
-2. **Tier 2 (Stock Terraform `>=1.17.3` E2E):** Headless `terraform login` PKCE, `init` with uppercase key/value tags (1.16+), `-minimal-refresh` (1.17+), `plan -out` + stale plan `409` rejection, `apply`, `output`, `state list/pull/push/mv/rm`, `force-unlock`, and simulated GitHub Actions OIDC (`POST /api/v1/ci/token-exchange` -> `tfc_ci_` -> `actions/terroir-run` config upload + PR speculative plan + merge apply) E2E.
-3. **Tier 3 (Upstream HashiCorp Conformance):** Unmodified `hashicorp/go-tfe` integration tests (~70+ tests) and `hashicorp/terraform-provider-tfe` `TestAccTFE*` acceptance tests targeting our `/api/v2/*` surface.
+# 03 — Terraform Cloud API and stock clients
+
+Terroir serves a single organization over HTTPS. A stock Terraform CLI selects its workspace through `cloud {}`. The official TFE provider manages resources through the same API. Inside a remote run, Terraform uses a separate HTTP backend scoped to that run.
+
+**Only Terraform 1.17.3 is qualified.** The reference provider is `hashicorp/tfe` 0.84.0. Each newer stable release needs its own qualification. These versions identify the client contract. The [verification plan](../sprint/testing.md) defines the evidence required before release.
+
+[Execution and ownership](#1-execution-and-ownership) · [Login](#2-discovery-and-login) · [Operations](#3-operation-guide) · [Limits](#4-wire-format-and-limits) · [Transfers](#5-signed-transfers) · [GitHub Actions](#6-github-actions) · [Validation](#7-validation)
+
+## 1. Execution and ownership
+
+Choose the boundary that matches the operation.
+
+| Caller | Where Terraform runs | What controls the target |
+| --- | --- | --- |
+| CLI with local execution | User's machine | The selected cloud workspace holds state. The local process supplies the configuration, providers and credentials. Expect no remote run. |
+| CLI, API or Action with remote execution | A fresh runner for each phase | Terroir resolves the workspace, configuration, state and variables. Assert a remote run ID when verifying execution. A successful exit alone can hide a fallback to local mode. |
+| Terraform inside a remote phase | Stock binary with a generated HTTP backend override | The backend URL contains the Terroir workspace ID. The current receipt and phase authorize that URL. |
+| `hashicorp/tfe` provider | Wherever the calling configuration executes | Hostname, organization, resource IDs and the permissions of the provider credential. Management authority is separate from backend access. |
+
+**Inside a remote phase, `terraform.workspace` is `default`.** The [stock HTTP backend](https://github.com/hashicorp/terraform/blob/v1.17.3/internal/backend/remote-state/http/backend.go#L311-L329) supports only that workspace. A CLI selection such as `prod` still determines which Terroir state is used. Supply an explicit Terraform input such as `var.environment` and a separately scoped cloud identity for target selection. Never use `terraform.workspace` to choose accounts, regions or destructive targets in remote code. Review existing conditional expressions before moving a local workspace to remote execution.
+
+The [directory](../../apps/control-plane/src/directory/store.ts) reserves names and publishes settings by revision. [Workspace state](../../apps/control-plane/src/state/actor.ts) owns locks, writer admission and the committed head. The [run actor](../../apps/control-plane/src/runs/actor.ts) owns the run decision and phase results. A configuration can exist before any run. Raw state, archives, plans and log segments live in encrypted object storage. Follow the [state machines](10-state-machines.md) for durable transitions and the [implementation contracts](09-implementation-contracts.md) for policy.
+
+## 2. Discovery and login
+
+1. `GET /.well-known/terraform.json` exposes `tfe.v2`, `tfe.v2.1`, `tfe.v2.2` and `state.v2` at `/api/v2/`. `login.v1` advertises client `terraform-cli` and the authorization code flow. There is no private module or provider registry.
+2. `GET /api/v2/ping` returns 204 with `TFP-API-Version: 2.7` and `TFP-AppName: Terraform Enterprise`. A caller may send a token. The CLI uses numeric version checks for basic operations, saved plans and minimal refresh. Discovery aliases do not enable features. Do not infer an Enterprise build number from these headers.
+3. `terraform login <hostname>` opens `/oauth/authorize`. Access authenticates the user. Consent binds the request to the signed-in user, S256 challenge, client and exact `http://localhost:<port>/login` callback on ports 10000–10010. The callback echoes the CLI's opaque state. `POST /oauth/token` accepts the client identity in Basic or the form body and exchanges a single-use, 60-second code for a revocable 90-day user token. A failed verifier consumes the code.
+4. `terraform init` reads the entitlement set and workspace permissions, execution mode, version and project. Check `operations` and the effective mode. For migration, use interactive `terraform init`. Follow [cutover and verification](../../infra/bootstrap/README.md#migrate-once) before releasing the local backup.
+
+[Discovery and routing](../../apps/control-plane/src/index.ts) keep the browser and machine paths distinct. Browser aliases under `/api/internal/v2/` require verified Access. Browser writes and socket handshakes check the origin. Stock clients use a bearer token under `/api/v2/` except for public ping. A signed transfer validates its own path. See [OAuth](../../apps/control-plane/src/identity/oauth.ts), [credential scopes](../../apps/control-plane/src/identity/credentials.ts) and the [edge route policy](09-implementation-contracts.md#access-streams-and-protocol-r13r15-r30r39).
+
+## 3. Operation guide
+
+Paths in this section are relative to `/api/v2` unless they start with `/internal/` or `/api/v1/`. Treat IDs, upload URLs and download URLs as opaque. Use the [provider inventory](07-bootstrap-and-terraform-module.md#3-official-hashicorptfe-provider-inventory) to map each Terraform resource and data source to its acceptance scenario.
+
+### 3.1 Organizations and projects
+
+- Read `/account/details`, `/organizations`, `/organizations/:org`, `/organizations/:org/entitlement-set` and `/admin/terraform-versions`. Organization creation and deletion return 403. Organization PATCH accepts only `default-execution-mode`.
+- List or create projects at `/organizations/:org/projects`. Read, update and delete by ID at `/projects/:id`. Preserve the default project. Move workspaces with `POST /projects/:id/relationships/workspaces`. A move changes inherited grants and clears project-bound cloud grants.
+- `data.tfe_project` resolves `filter[names]` case-insensitively and returns the stored spelling. Use that exact spelling in CLI configuration. `data.tfe_projects` lists visible projects. See [project and workspace handlers](../../apps/control-plane/src/directory.ts) and the [upgrade check for older installations](../../apps/control-plane/MAINTENANCE.md#prerelease-project-names).
+
+### 3.2 Workspaces and tags
+
+List or create at `/organizations/:org/workspaces`. Read, PATCH, DELETE or POST to `/actions/safe-delete` using either `/workspaces/:id` or `/organizations/:org/workspaces/:name` as the base. Safe deletion checks emptiness while fenced. The reserved `platform-bootstrap` workspace cannot be moved, renamed or deleted.
+
+`terraform workspace list`, `select` and `new` depend on the CLI's workspace mapping. A single named mapping selects one workspace. For discovery across workspaces use tags. The [listing query](../../apps/control-plane/src/directory/list.ts) applies visibility, project, name and tag filters before counting or paging.
+
+- Both project and workspace resources expose `/tag-bindings` and `/effective-tag-bindings`. PATCH direct bindings. A workspace value shadows the same project key.
+- Legacy flat tags use `/relationships/tags` on a workspace and `search[tags]` on the list. Indexed bindings use pairs such as `filter[tagged][0][key]=Env` and `filter[tagged][0][value]=Prod`. Preserve case.
+- The [settings parser](../../apps/control-plane/src/directory/input.ts) accepts remote and local modes. A version other than `1.17.3`, an agent pool or a non-null `vcs-repo` returns 422. The provider can round-trip settings such as `queue-all-runs` and `structured-run-output-enabled`. An upload's own `auto-queue-runs` controls dispatch. The workspace embedded in a run advertises text logs.
+
+### 3.3 Configuration versions and runs
+
+1. `POST /workspaces/:id/configuration-versions` reserves a version for 15 minutes. Upload a gzip tar archive to its returned URL. Repeating the same bytes is safe. Different bytes conflict. Read status at `/configuration-versions/:id`. An expired reservation needs a new version.
+2. `auto-queue-runs` defaults to true. Automatic dispatch uses a deterministic run ID and disables automatic apply. With explicit false the upload queues nothing. The CLI and Action create their own runs.
+3. `POST /runs` relates a workspace to its configuration version. Use a distinct `Idempotency-Key` for each logical request. Retry the same request verbatim. The key scopes the run ID to the caller and workspace. A different configuration conflicts. Other changed options do not identify a new run. A public request with no selected version, including a null relationship, defaults to the latest ordinary upload or committed fallback. Browser reruns and drift use the last committed configuration. Speculative and provisional uploads never advance the latest ordinary upload.
+4. Poll `/runs/:id`, `/plans/:id` and `/applies/:id`. List by workspace or organization under `/runs` on that resource. Read `permissions` and `actions` together. `run-events`, `task-stages` and `policy-checks` return empty collections for client compatibility.
+
+| CLI operation | Configuration flags with auto-queue off | Result |
+| --- | --- | --- |
+| `plan` | Speculative | Read-only plan. May run concurrently. Cannot be promoted. |
+| `plan -out=FILE` | Provisional | `save-plan=true`. The local file references the remote run. A saved plan releases its queue position. |
+| `apply` or `destroy` | Neither flag | Join the writer queue. Respect explicit `auto-apply=false`. Destroy also sets `is-destroy` and checks workspace policy. |
+| `apply FILE` | Reuse saved run | Reauthorize, rejoin the queue and recheck the pinned state and inputs before dispatch. A stale plan needs a new plan. |
+
+The [admission rules](../../apps/control-plane/src/runs/admission.ts) cover refresh, refresh-only, minimal refresh, targets, replacements, run variables and empty applies. For example, refresh-only cannot combine with destroy or minimal refresh. Configuration generation and action invocation are unsupported. See [configuration publication](../../apps/control-plane/src/runs/configuration-store.ts), [run routes](../../apps/control-plane/src/runs.ts) and [client flags](../research/terraform-client-contract.md#upload-execute-and-follow-logs).
+
+**The `tfe_workspace_run` destroy sentinel is a success signal.** The [pinned provider](https://github.com/hashicorp/terraform-provider-tfe/blob/v0.84.0/internal/provider/workspace_run_helpers.go#L161-L174) treats the 422 detail `Configuration version is missing` as a successful no-op during destruction. Reserve it for an authorized public destroy with no selected version on a pristine, unlocked remote workspace where destroy is enabled. Exclude CI, bootstrap and browser requests. The [workspace guard](../../apps/control-plane/src/state/actor.ts) checks for prior state, pending writes, recovery and publication evidence. Missing artifacts, explicit bad IDs and uncertain outcomes must stay errors. Reusing that text could make Terraform forget resources that still exist.
+
+### 3.4 Approval, cancellation and recovery
+
+POST decisions to `/runs/:id/actions/:action`. Accepted actions return 202 except a recovery retry, which returns 201 with the new run. Poll the run for its result.
+
+| Action | Guard and effect |
+| --- | --- |
+| `apply` or `discard` | A caller with apply permission decides while the plan is waiting. Bootstrap requires a human organization owner. Self-approval is allowed. Approval may require a comment. A concurrent decision or stale plan can return 409. |
+| `cancel` | An authorized caller requests a graceful stop. Execution authority closes immediately. |
+| `force-cancel` | An administrator can escalate a still-running phase after the 30-second grace period. Confirm termination before releasing the writer. |
+| `retry` | Terroir recovery extension. A workspace admin or owner acknowledges possible untracked changes, supplies a reason and confirms the current head. Bootstrap requires an owner. Verify the stop, then start one fresh plan with automatic apply disabled. |
+
+A regular approval holds its writer position. A saved plan waits without that position. [Dispatch](../../apps/control-plane/src/runs/dispatch.ts) rechecks the decision, current state identity, recovery generation, effective variable revision and cloud grants.
+
+An interrupted apply can change real infrastructure before its first checkpoint. Preserve the last committed head and any staged evidence. An unlock cannot resolve this uncertainty. See [admission and recovery](10-state-machines.md#admission-and-recovery) for retry, adoption and reconciliation.
+
+### 3.5 State versions and outputs
+
+The [cloud state API](../../apps/control-plane/src/state.ts) serves CLI state operations, including import, pull, push, list, show, move and removal. Treat state and plan JSON as sensitive.
+
+- POST `lock`, `unlock` or `force-unlock` under `/workspaces/:id/actions/`. Stock `terraform force-unlock` expects `org/workspace`. The service pins the generation at request start for stock clients. The browser must submit the lock it displayed. Force unlock cannot displace a live run.
+- POST `/workspaces/:id/state-versions` while holding the lock. Send a nonnegative serial, hex MD5 and the applicable lineage. A forced push additionally requires admin authority and audit. Inline state is base64. Omitting it returns a pending version with separate raw and optional show-JSON upload URLs. Only validated raw bytes can advance the head.
+- Read `/workspaces/:id/current-state-version` or `/state-versions/:id`. List under the workspace or query `/state-versions` with `filter[organization][name]` and `filter[workspace][name]`. A workspace without a current version returns 404 for that read.
+- Read `/workspaces/:id/current-state-version-outputs` or `/state-versions/:id/outputs`. Lists preserve `detailed-type` and return null for sensitive values. An authorized detail request to `/state-version-outputs/:id` can release a sensitive value after audit. CI cannot read sensitive details.
+- A producer manages explicit consumers at `/workspaces/:id/relationships/remote-state-consumers`. A shared executor gets a minimal workspace with `include=outputs` and **all current outputs, including sensitive values**. Historical values require state read access. A consumer grant gives no raw state access. A regular data source may persist secrets in downstream state. Bootstrap cannot share its outputs.
+
+#### Internal runner HTTP backend
+
+The [runner override](../../containers/tf-runner/src/phase.ts) configures `/internal/tf-http-backend/v1/workspaces/:wsId`. It supplies Basic credentials via `TF_HTTP_USERNAME=run` and `TF_HTTP_PASSWORD` over TLS. [Backend handlers](../../apps/control-plane/src/state/backend.ts) check the live workspace, phase and receipt.
+
+| Method and suffix | Behavior |
+| --- | --- |
+| `GET /state` | Plan reads its pinned snapshot with locking disabled. Apply reads the current head. Empty state returns 204. |
+| `POST /lock` | Apply submits Terraform's lock object. Conflict returns 423 and the holder's lock JSON. |
+| `POST /state?ID=<lock-id>` | Apply can checkpoint repeatedly under the same receipt. Replayed identical bytes cannot move the head backward. |
+| `DELETE /unlock` | Apply supplies the matching lock ID in the body. |
+
+### 3.6 Variables, access and automation
+
+| Family | Integration points |
+| --- | --- |
+| [Variables](../../apps/control-plane/src/variables.ts) | Workspace `/vars` and variable set `/relationships/vars` support collection and item operations. A false 404 on item refresh can remove a resource from Terraform state. Preserve a sensitive value when PATCH omits it. Read effective workspace values through `/all-vars` with secrets redacted. |
+| [Variable sets](../../apps/control-plane/src/variables/resolve.ts) | List or create under `/organizations/:org/varsets`. Manage `/varsets/:id` and its project or workspace relationships. Priority sets can override even CLI values. Changes to effective inputs invalidate saved plans. |
+| [Teams and members](../../apps/control-plane/src/identity/teams.ts) | Manage teams and organization memberships under the organization. Public team relationships cover direct assignments. The browser also shows inherited Access groups. Manage grants through `/team-projects` and `/team-workspaces`. |
+| [Tokens](../../apps/control-plane/src/identity/tokens.ts) | User creation of a personal token requires that user's browser session. Team and organization issuance needs token-management permission. Protect provider state containing newly issued tokens. |
+| [Run triggers](../../apps/control-plane/src/automation.ts) | Create under the destination workspace's `/run-triggers` with a source workspace. List with `filter[run-trigger][type]` set to `inbound` or `outbound`. Read or delete `/run-triggers/:id`. Reject cycles. A successful state change can trigger downstream work. Drift schedules use `/api/v1/admin/schedules/:workspaceId`. |
+
+## 4. Wire format and limits
+
+Use JSON:API resource types, IDs, hyphenated attributes and relationship linkage. Errors carry `errors[]` with string status and detail. Distinguish an omitted PATCH field from false, null or an empty value. Treat an unsupported include as unavailable. The [workspace presenter](../../apps/control-plane/src/directory/resources.ts) and [run presenter](../../apps/control-plane/src/runs/presentation.ts) implement specific relationships such as `current-run.plan` and `workspace.organization`. Each related object still needs authorization.
+
+Page with `page[number]` and `page[size]`. Directory and run lists default to 20 and cap at 100. Follow `meta.pagination.next-page` until null. Output lists have different defaults below. Reads use a primary-backed directory session because stock clients do not propagate custom bookmarks.
+
+**The smallest applicable limit wins.** Raising the deployment ceiling does not raise the endpoint limits.
+
+| Payload | Current limit |
+| --- | --- |
+| [Incoming HTTP](../../apps/control-plane/src/index.ts) | 95 MiB per request by default. Setup can raise it only to a verified limit. Ordinary API request bodies are capped at 1 MiB. Signed transfers, runner endpoints and workspace state creation have separate bounds. |
+| [Configuration upload](../../apps/control-plane/src/runs/configuration.ts) | 32 MiB compressed, 48 MiB expanded and at most 10,000 tar headers. The [extractor](../../packages/runner-port/src/archive.ts) rejects links, duplicate paths and traversal. It skips uploaded `.terraform` caches. |
+| [State creation](../../apps/control-plane/src/state/uploads.ts) | 12 MiB for the entire JSON body including base64 overhead. Use the pending protocol for large raw state. The [output projection](../../apps/control-plane/src/state/scan.ts) is limited to 2 MiB and 150,000 tokens. |
+| [Runner artifacts](../../apps/control-plane/src/runner.ts) | 32 MiB each for the binary plan, plan JSON and provider lock file. Log writes use chunks up to 64 KiB. |
+| [Run inputs](../../apps/control-plane/src/runs/admission.ts) | Up to 256 variables and 32,768 UTF-16 code units for the serialized variables array. Up to 256 targets and 256 replacements. |
+| [Team changes](../../apps/control-plane/src/identity/teams.ts) | Up to 1,000 relationship IDs within a 64 KiB request body. |
+
+## 5. Signed transfers
+
+### 5.1 Transfer scope
+
+Use the returned URL unchanged except for log pagination. The [transfer code](../../apps/control-plane/src/signed.ts) encrypts the principal and authenticates the configured origin, verb, path and expiry. The handler rechecks the live identity and permissions on use. Never log the URL or forward incidental authorization to storage.
+
+State downloads and `GET /plans/:id/json-output` require state read access and redirect with 307 to short-lived same-origin URLs. `GET /configuration-versions/:id/download` returns authorized bytes directly. A phase's `log-read-url` lasts up to three hours. Re-read phase metadata when it expires. Closed-run plans and logs expire after 30 days by default. Active and recovery references are preserved.
+
+### 5.2 Client behavior that changes outcomes
+
+| # | Client expectation | Consequence |
+| --- | --- | --- |
+| 1 | [go-tfe log reader](https://github.com/hashicorp/go-tfe/blob/v1.112.0/logreader.go#L49-L136) replaces the query | Count bytes across one STX, the payload and one terminal ETX. `offset` starts at zero. `limit` defaults to 64 KiB and caps at 1 MiB including markers. An empty live poll is not EOF. |
+| 2 | [Terraform apply](https://github.com/hashicorp/terraform/blob/v1.17.3/internal/cloud/backend_apply.go#L254-L260) skips three lines | The runner emits a three-line preamble before useful apply output. |
+| 3 | The CLI can confirm as soon as planning finishes | Publish the durable decision state before reporting a finished plan. A stale confirmation needs a fresh plan. |
+| 4 | A redirected download may carry authorization | Verify the signed path independently. Never use the incidental header as transfer authority. |
+| 5 | CLI output decoding needs complete values and types | Return all outputs by default. Honor explicit page sizes through 100. Preserve sensitive redaction on current and historical lists. |
+| 6 | Configuration uploads can omit authorization | Accept a bare octet-stream PUT to the issued URL. The path carries authority. |
+| 7 | Raw state and show JSON may arrive concurrently | Accept either order. Track auxiliary failure separately. Avoid blocking the head on optional JSON. |
+| 8 | go-tfe recognizes pending state by error text | Return 422 with `latest state version is still pending` on delayed unlock. A generic 409 means lock conflict. |
+| 9 | The CLI treats `canceled` as failure | With both `X-Terraform-Integration: cloud` and `Terraform-Version`, project `force_canceled` to `canceled`. Keep `cancellation-kind=force_canceled` and the original audit outcome. These headers grant no access. |
+
+<a id="6-github-inbound-webhook-engine-webhooksgithub---repodo"></a>
+
+## 6. GitHub Actions
+
+The older webhook design was superseded. Terroir has no inbound GitHub App webhook or repository actor in v1. [The Actions](../../actions/README.md) exchange GitHub proof at `POST /api/v1/ci/token-exchange`. [Trust rules](../../apps/control-plane/src/identity/trust.ts) bind the workspace, workflow, repository, event and permitted scope. A 60–900 second credential can be renewed only with fresh proof.
+
+A speculative plan requires a plan grant. A protected main push can request queue or apply according to the workspace rule. The Action uploads an archive, creates a run and polls metadata. It reports a link and counts. CI has no raw logs, plan JSON or state download. A manual handoff ends the job after the plan and link are published. A job that reaches its deadline first must report an incomplete result. Neither outcome confirms the run. Bootstrap allows a protected main push to queue a normal plan and requires owner approval in Terroir.
+
+## 7. Validation
+
+Use the [pinned client contract](../research/terraform-client-contract.md) and [milestone test budget](../sprint/testing.md). Terraform and the provider both use go-tfe v1.112.0 and also depend on different v2 releases. Test the clients that users run. A historical go-tfe assertion expects plaintext in a sensitive output list. Record that mismatch without changing the assertion or relaxing redaction.
+
+- Compare local and remote execution with the same trusted configuration. Check state identity, the presence or absence of a remote run, explicit target inputs and the output of `terraform.workspace`.
+- Exercise saved-plan confirmation after a competing state write. Require stale rejection. Confirm a forced stop produces a failing CLI exit.
+- Verify parallel raw and auxiliary uploads, locked retry, current and historical output redaction, revocation between list and detail, and a provider refresh with a clean second plan.
+- Test both a pristine destroy and a missing configuration on a workspace with state. Only the first can be a provider no-op. Keep fixture adaptations, exclusions and failing upstream assertions visible in results.
