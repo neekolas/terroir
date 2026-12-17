@@ -8,7 +8,8 @@ interface Source {
   scope: "global" | "project" | "workspace-set" | "workspace";
   priority: number;
   projectOwned: number;
-  revision: string;
+  projectId: string;
+  revision: string | null;
 }
 
 interface Candidate {
@@ -31,13 +32,14 @@ async function snapshot(env: Env, workspaceId: string) {
   const { results } = await env.DB.withSession("first-primary")
     .prepare(`
     WITH ws AS (SELECT id, name, project_id, bootstrap FROM workspaces WHERE id = ? AND delete_token IS NULL)
-    SELECT id, name, 'workspace' AS scope, 0 AS priority, 0 AS projectOwned, project_id AS revision FROM ws
+    SELECT id, name, 'workspace' AS scope, 0 AS priority, 0 AS projectOwned,
+      project_id AS projectId, NULL AS revision FROM ws
     UNION ALL
     SELECT s.id, s.name, CASE
       WHEN s.global THEN 'global'
       WHEN p.target_id IS NOT NULL AND (s.priority OR w.target_id IS NULL) THEN 'project'
       ELSE 'workspace-set' END,
-      s.priority, s.parent_project_id IS NOT NULL, s.revision
+      s.priority, s.parent_project_id IS NOT NULL, ws.project_id, s.revision
     FROM ws JOIN variable_sets s
       ON (s.parent_project_id IS NULL OR (NOT ws.bootstrap AND s.parent_project_id = ws.project_id))
     -- Bootstrap can only inherit owner-managed global or directly assigned sets.
@@ -49,12 +51,13 @@ async function snapshot(env: Env, workspaceId: string) {
     .bind(workspaceId)
     .all<Source>();
   if (!results.length) fail(404, "Workspace not found");
+  const { projectId } = results[0];
   const pins = [];
   const winners = new Map<string, Candidate>();
   let size = 0;
   for (const source of results.sort((a, b) => rank(a) - rank(b))) {
     const { version, variables } = await readVariables(env, source.id);
-    pins.push([source.id, source.scope, source.revision, version]);
+    pins.push([source.id, source.scope, source.revision ?? projectId, version]);
     for (const variable of variables) {
       const key = variable.category + ":" + variable.key;
       if (!winners.has(key)) {
@@ -69,7 +72,7 @@ async function snapshot(env: Env, workspaceId: string) {
     new TextEncoder().encode(JSON.stringify(pins)),
   );
   const revision = btoa(String.fromCharCode(...new Uint8Array(digest)));
-  return { revision, winners };
+  return { revision, winners, projectId };
 }
 
 export async function variableRevision(env: Env, workspaceId: string) {
@@ -77,7 +80,8 @@ export async function variableRevision(env: Env, workspaceId: string) {
 }
 
 export async function effectiveVariables(env: Env, workspaceId: string) {
-  return [...(await snapshot(env, workspaceId)).winners.values()];
+  const { winners, projectId } = await snapshot(env, workspaceId);
+  return { variables: [...winners.values()], projectId };
 }
 
 // The run owns the immutable encrypted CLI overrides. Never persist the
