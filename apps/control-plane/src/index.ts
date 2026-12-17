@@ -10,6 +10,7 @@ import { registerLogSockets } from "./runs/log-socket";
 import { registerRunner } from "./runner";
 import { registerGateway } from "./gateway";
 import { registerEvents, beginMutation, finishMutation, audit } from "./events";
+import { maintenanceEnabled, registerMaintenance } from "./maintenance";
 import { registerAutomation, tick } from "./automation";
 
 export { ProjectDO } from "./directory";
@@ -82,6 +83,16 @@ app.use("*", async (c, next) => {
     c.set("principal", principal);
   }
   c.set("db", c.env.DB.withSession("first-primary"));
+  // Stop admitting new work while the workspace barriers drain existing
+  // writers. Keep checkpoint, cancel, reconciliation and unlock paths open.
+  if (
+    c.req.method === "POST" &&
+    /^\/api\/(?:v2\/(?:runs|runs\/[^/]+\/actions\/(?:apply|retry)|workspaces\/[^/]+\/configuration-versions)|internal\/drift\/[^/]+\/check)$/.test(
+      c.req.path,
+    ) &&
+    (await maintenanceEnabled(c.env))
+  )
+    fail(503, "Deployment in progress. Retry after maintenance.");
   const route = routePath(c, -1);
   // Run decisions have their own transactional outbox in RunDO.
   const intent =
@@ -125,6 +136,7 @@ registerVariables(app);
 registerGateway(app);
 registerEvents(app);
 registerAutomation(app);
+registerMaintenance(app);
 
 function limit(req: Request, env: Env) {
   const maximum = Number(env.MAX_BODY_BYTES ?? 95 * 1024 * 1024);
@@ -173,6 +185,6 @@ export default {
     return bytes > max ? errorResponse(413, "Request too large") : res;
   },
   async scheduled(controller, env) {
-    await tick(env, controller.scheduledTime);
+    if (!(await maintenanceEnabled(env))) await tick(env, controller.scheduledTime);
   },
 } satisfies ExportedHandler<Env>;
