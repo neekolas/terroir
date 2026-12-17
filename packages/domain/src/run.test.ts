@@ -13,8 +13,8 @@ const planned = {
 const approved = { type: "approve", now: 9, commentRequired: true, comment: "reviewed" } as const;
 const apply = { type: "begin", phase: "apply" } as const;
 const applied = { type: "applied" } as const;
-const cancel = { type: "stop", reason: "canceled" } as const;
-const force = { type: "stop", reason: "force_canceled" } as const;
+const cancel = { type: "stop", reason: "canceled", now: 100 } as const;
+const force = { type: "stop", reason: "force_canceled", now: 30100 } as const;
 const stopped = {
   type: "settled",
   recovery: { receiptId: "attempt", headId: null, stopped: false },
@@ -65,8 +65,9 @@ test("reordered and duplicate callbacks cannot resurrect a run, bypass approval 
     applied,
     cancel,
     force,
-    { type: "stop", reason: "errored" },
-    { type: "stop", reason: "discarded" },
+    { ...force, now: 30099 },
+    { type: "stop", reason: "errored", now: 0 },
+    { type: "stop", reason: "discarded", now: 0 },
     { type: "expire", now: 10 },
     stopped,
     { type: "settled" },
@@ -105,6 +106,11 @@ test("reordered and duplicate callbacks cannot resurrect a run, bypass approval 
             ].includes(state.status)
           )
             expect(next.status).toBe(state.status);
+          if (event.type === "stop" && event.reason === "force_canceled") {
+            expect(state.stop).toBe("canceled");
+            expect(["planning", "applying"]).toContain(state.status);
+            expect(event.now).toBeGreaterThanOrEqual(30100);
+          }
           if (event.type === "approve") {
             expect(event.now).toBeLessThan(10);
             expect(event.comment?.trim()).toBeTruthy();

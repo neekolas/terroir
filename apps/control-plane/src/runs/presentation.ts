@@ -1,3 +1,4 @@
+import { canForceCancel, forceCancelAvailableAt } from "@terroir/domain";
 import type { Phase } from "@terroir/runner-port";
 import { workspaceResource } from "../directory";
 import { organization } from "../directory/resources";
@@ -33,7 +34,8 @@ export async function resource(
   const recovery =
     r.recovery && !r.recovery.retryId ? await workspace(env, r.workspaceId).recovery() : null;
   const cancelable = !terminal(r) && !r.stop && !r[r.phase].result;
-  const force = !terminal(r) && !r[r.phase].result && (!r.stop || r.stop === "canceled");
+  const force = !r[r.phase].result && canForceCancel(r, Date.now());
+  const forceAt = forceCancelAvailableAt(r);
   return {
     ...ref("runs", r.id),
     attributes: {
@@ -59,6 +61,9 @@ export async function resource(
       "terraform-version": r.terraformVersion,
       source: "tfe-api",
       status: r.status,
+      "canceled-at":
+        r.cancelRequestedAt === undefined ? null : new Date(r.cancelRequestedAt).toISOString(),
+      "force-cancel-available-at": forceAt === undefined ? null : new Date(forceAt).toISOString(),
       "cancellation-kind":
         r.status === "canceled" || r.status === "force_canceled" ? r.status : undefined,
       "status-timestamps": r.timestamps,

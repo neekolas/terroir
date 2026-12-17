@@ -136,7 +136,8 @@ export class RunDO extends DurableObject<Env> {
     reason?: string,
   ) {
     const r = this.current();
-    if (r[r.phase].result || !tryTransition(r, { type: "stop", reason: kind })) return false;
+    if (r[r.phase].result || !tryTransition(r, { type: "stop", reason: kind, now: Date.now() }))
+      return false;
     (r.decisions ??= []).push({
       actor,
       reason,
@@ -190,7 +191,7 @@ export class RunDO extends DurableObject<Env> {
   }
   private fail(message: string, timedOut = false) {
     const r = this.current();
-    if (tryTransition(r, { type: "stop", reason: "errored" })) {
+    if (tryTransition(r, { type: "stop", reason: "errored", now: Date.now() })) {
       if (timedOut) r[r.phase].timedOut = true;
       r.error = message;
       this.save(r);

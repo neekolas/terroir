@@ -32,7 +32,7 @@ stateDiagram-v2
     Stopping --> errored
 ```
 
-`Stopping` is the durable stop decision, not a public status. Closing admission invalidates executor authority. A graceful cancel may escalate to a forced stop. A late success cannot win. Terminal records never become executable again. Stop verification and a single retry link can still be appended. A fresh retry has its own plan and ID. The [CLI wire projection](../research/terraform-client-contract.md) preserves failure exit codes.
+`Stopping` is the durable stop decision, not a public status. Closing admission invalidates executor authority. A graceful cancel records the request time and immediately closes execution authority. If the runner is still planning or applying after 30 seconds, an admin can force a stop. This local grace period implements the [Runs API prerequisite](https://developer.hashicorp.com/terraform/cloud-docs/api-docs/run#forcefully-cancel-a-run). A timed out executor has its own deadline. A plan with an unverified stop remains in closing and blocks deployment. A late success cannot win. Terminal records never become executable again. Stop verification and a single retry link can still be appended. A fresh retry has its own plan and ID. The [CLI wire projection](../research/terraform-client-contract.md) preserves failure exit codes.
 
 | Decision | Guard | What survives a restart |
 | --- | --- | --- |

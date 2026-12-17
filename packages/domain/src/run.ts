@@ -28,6 +28,7 @@ export interface RunState extends RunPolicy {
   phase: "plan" | "apply";
   decisionDeadline?: number;
   stop?: RunStop;
+  cancelRequestedAt?: number;
   recovery?: Recovery & { retryId?: string };
 }
 
@@ -37,7 +38,7 @@ export type RunEvent =
   | { type: "approve"; now: number; commentRequired: boolean; comment?: string }
   | { type: "expire"; now: number }
   | { type: "applied" }
-  | { type: "stop"; reason: RunStop }
+  | { type: "stop"; reason: RunStop; now: number }
   | { type: "settled"; recovery?: Recovery }
   | { type: "verified-stop"; receiptId: string }
   | { type: "retried"; receiptId: string; retryId: string };
@@ -67,6 +68,18 @@ export function needsApply(state: RunPolicy, hasChanges: boolean, allowEmptyAppl
   return !state.planOnly && (state.savePlan || hasChanges || allowEmptyApply);
 }
 
+export function forceCancelAvailableAt(state: RunState) {
+  return state.cancelRequestedAt === undefined ? undefined : state.cancelRequestedAt + 30_000;
+}
+
+export function canForceCancel(state: RunState, now: number) {
+  return (
+    state.stop === "canceled" &&
+    (state.status === "planning" || state.status === "applying") &&
+    now >= (forceCancelAvailableAt(state) ?? Infinity)
+  );
+}
+
 // Consume only the state and explicit event. Callers own authorization, timers,
 // dispatch and release. An invalid or duplicate transition returns null.
 export function nextRun(state: RunState, event: RunEvent): RunState | null {
@@ -94,13 +107,20 @@ export function nextRun(state: RunState, event: RunEvent): RunState | null {
   // Close the executor and settle the workspace before exposing a terminal
   // status. During that interval a successful result can never win the race.
   if (stop) {
-    if (stop === "canceled" && event.type === "stop" && event.reason === "force_canceled")
+    if (
+      event.type === "stop" &&
+      event.reason === "force_canceled" &&
+      canForceCancel(state, event.now)
+    )
       return { ...state, stop: "force_canceled" };
     if (event.type !== "settled" || (event.recovery && status !== "applying")) return null;
     return { ...state, status: stop, recovery: event.recovery };
   }
   switch (event.type) {
     case "stop":
+      if (event.reason === "force_canceled") return null;
+      if (event.reason === "canceled")
+        return { ...state, stop: event.reason, cancelRequestedAt: event.now };
       if (event.reason === "discarded" && !waiting(state)) return null;
       return { ...state, stop: event.reason };
     case "begin":
