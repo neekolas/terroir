@@ -154,11 +154,16 @@ export async function visibility(env: Env, p: Principal) {
   const grants = await load(env, p, undefined, undefined, true);
   const workspaceIds = new Set<string>();
   const projectIds = new Set<string>();
+  const projectPermissions = new Map<string, Set<Capability>>();
   const workspacePermissions = new Map<string, Set<Capability>>();
   const workspaceProjects = new Map<string, string>();
   if (grants) {
-    for (const id of grants.projects)
-      if (effective(grants, undefined, id).has("read")) projectIds.add(id);
+    for (const id of grants.projects) {
+      const capabilities = effective(grants, undefined, id);
+      if (!capabilities.has("read")) continue;
+      projectIds.add(id);
+      projectPermissions.set(id, capabilities);
+    }
     for (const [id, workspace] of grants.workspaces) {
       const capabilities = effective(grants, id);
       if (!capabilities.has("read")) continue;
@@ -167,7 +172,7 @@ export async function visibility(env: Env, p: Principal) {
       workspacePermissions.set(id, capabilities);
     }
   }
-  return { workspaceIds, projectIds, workspacePermissions, workspaceProjects };
+  return { workspaceIds, projectIds, projectPermissions, workspacePermissions, workspaceProjects };
 }
 export async function can(
   env: Env,

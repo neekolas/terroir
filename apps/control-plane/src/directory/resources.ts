@@ -69,12 +69,19 @@ export function bindings(row: Entry, effective: boolean) {
   }));
 }
 
-function projectResource(row: Entry, org: string) {
+function projectResource(row: Entry, org: string, browserPermissions?: Set<Permission>) {
   const s: Settings = JSON.parse(row.settings);
   return {
     ...ref("projects", row.id),
     attributes: {
       name: row.name,
+      revision: browserPermissions ? row.revision : undefined,
+      permissions: browserPermissions && {
+        "can-update": browserPermissions.has("settings"),
+        "can-create-workspace": browserPermissions.has("create-workspaces"),
+        "can-move-workspaces": browserPermissions.has("move-workspaces"),
+        "can-destroy": browserPermissions.has("delete-project") && row.id !== defaultProject,
+      },
       description: s.description,
       "iac-managed": s.managed,
       "created-at": row.created_at,
@@ -142,6 +149,7 @@ async function workspaceData(
     ...ref("workspaces", ws.id),
     attributes: {
       name: ws.name,
+      revision: browser ? row.revision : undefined,
       description: ws.description,
       "created-at": row.created_at,
       "updated-at": row.updated_at,
@@ -182,6 +190,8 @@ async function workspaceData(
       actions: { "is-destroyable": !locked && (head?.resourceCount ?? 0) === 0 && !ws.bootstrap },
       permissions: {
         ...permissions,
+        "can-move": browser ? allowed.has("move-workspaces") && !ws.bootstrap : undefined,
+        "can-read-gateway": browser ? allowed.has("admin") : undefined,
         "can-manage-sharing": allowed.has("admin") && !ws.bootstrap,
         "can-destroy": allowed.has("delete-workspace") && !ws.bootstrap,
         "can-force-delete": allowed.has("delete-workspace") && !ws.bootstrap,
@@ -238,6 +248,16 @@ export async function present(
   const p = c.var.principal,
     env = c.env;
   const browser = new URL(c.req.url).pathname.startsWith("/api/internal/v2/");
+  async function projectAccess(id: string) {
+    const allowed = visible
+      ? visible.projectPermissions.get(id)
+      : await permissions(env, p, undefined, id);
+    if (!allowed?.has("read")) {
+      c.set("requiredPermission", "read");
+      fail(404, "Resource not found");
+    }
+    return browser ? allowed : undefined;
+  }
   async function sharedOutputs(row: Entry, rels: Row) {
     // tfe_outputs derives its resource ID from both names even when
     // include=outputs is the only permitted projection.
@@ -293,12 +313,11 @@ export async function present(
         if (wants("locked-by") && ws.holderRef && ws.holder)
           include({ ...ws.holderRef, attributes: { name: ws.holder.name } });
         if (wants("project")) {
-          if (!visible?.projectIds.has(row.project_id))
-            await requirePermission(c, "read", undefined, row.project_id);
+          const projectPermissions = await projectAccess(row.project_id);
           if (!parents.has(row.project_id))
             parents.set(row.project_id, entry(c, "projects", row.project_id));
           const parent = await parents.get(row.project_id)!;
-          const project = include(projectResource(parent, env.ORG_NAME));
+          const project = include(projectResource(parent, env.ORG_NAME, projectPermissions));
           if (wants("project.effective-tag-bindings")) {
             const tags = bindings(parent, true);
             (project.relationships as Row)["effective-tag-bindings"] = { data: refs(tags) };
@@ -307,8 +326,7 @@ export async function present(
         }
         if (wants("tags")) info(row).tags.filter(legacyTag).map(flatTag).forEach(include);
       } else {
-        if (!visible?.projectIds.has(row.id)) await requirePermission(c, "read", undefined, row.id);
-        resource = projectResource(row, env.ORG_NAME);
+        resource = projectResource(row, env.ORG_NAME, await projectAccess(row.id));
       }
       for (const type of ["tag-bindings", "effective-tag-bindings"]) {
         if (!wants(type)) continue;

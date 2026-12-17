@@ -63,8 +63,14 @@ function executionMode(f: FormData, key: string) {
 }
 
 export function ProjectForm({ project }: { project?: Resource }) {
-  const { session } = useOrg();
+  const { session, organization } = useOrg();
   const a = project?.attributes;
+  if (
+    project
+      ? !a?.permissions?.["can-update"]
+      : !organization?.attributes.permissions?.["can-create-project"]
+  )
+    return null;
   return (
     <Action
       title={a ? "Project settings" : "New project"}
@@ -86,6 +92,7 @@ export function ProjectForm({ project }: { project?: Resource }) {
           body(
             "projects",
             {
+              revision: a?.revision,
               name: text(form, "name"),
               description: text(form, "description"),
               ...executionMode(form, "default-execution-mode"),
@@ -113,6 +120,9 @@ export function ProjectForm({ project }: { project?: Resource }) {
   );
 }
 
+const canCreateWorkspace = (project: Resource) =>
+  project.attributes.permissions?.["can-create-workspace"] === true;
+
 function WorkspaceForm({
   item,
   project,
@@ -123,12 +133,23 @@ function WorkspaceForm({
   onOpen?: (action: ActionProps) => void;
 }) {
   const { session, projects, organization } = useOrg();
-  const a = item?.attributes;
-  const target = project ?? rel(item, "project") ?? rel(organization, "default-project");
-  const options = choices(projects);
-  if (target && !options.some(([id]) => id === target) && item)
-    options.unshift([target, "Current project"]);
   const navigate = useNavigate();
+  const a = item?.attributes;
+  const source = rel(item, "project");
+  const options = choices(
+    projects.filter((p) =>
+      item
+        ? p.id === source ||
+          (a?.permissions?.["can-move"] && p.attributes.permissions?.["can-move-workspaces"])
+        : canCreateWorkspace(p),
+    ),
+  );
+  // A direct workspace grant need not grant access to its parent project.
+  if (source && !options.some(([id]) => id === source))
+    options.unshift([source, "Current project"]);
+  const preferred = source ?? project ?? rel(organization, "default-project");
+  const target = options.some(([id]) => id === preferred) ? preferred : options[0]?.[0];
+  const canChoose = !item || (!!source && options.length > 1);
   return (
     <Action
       primary
@@ -150,6 +171,7 @@ function WorkspaceForm({
       save={item ? "Save changes" : "Create workspace"}
       submit={async (f) => {
         const attrs = {
+          revision: a?.revision,
           name: text(f, "name"),
           description: text(f, "description"),
           "working-directory": text(f, "directory"),
@@ -166,10 +188,11 @@ function WorkspaceForm({
           "speculative-enabled": f.has("speculative"),
           "allow-destroy-plan": f.has("destroy"),
         };
+        const selected = canChoose ? text(f, "project") : source;
         const payload = body(
           "workspaces",
           attrs,
-          { project: ref("projects", text(f, "project")) },
+          selected && selected !== source ? { project: ref("projects", selected) } : undefined,
           item?.id,
         );
         const { data } = await api(
@@ -183,8 +206,10 @@ function WorkspaceForm({
       <Managed item={item} />
       <Field name="name" label="Name" defaultValue={a?.name} />
       <Field name="description" label="Description" optional defaultValue={a?.description} />
-      <Select name="project" label="Project" value={target} options={options} />
-      {item && <p>Moving projects changes inherited access, variables and GitHub trust.</p>}
+      {canChoose && <Select name="project" label="Project" value={target} options={options} />}
+      {item && canChoose && (
+        <p>Moving projects changes inherited access, variables and GitHub trust.</p>
+      )}
       <div className="columns">
         <Select
           name="mode"
@@ -240,7 +265,7 @@ function WorkspaceForm({
 }
 
 export function Workspaces({ project }: { project?: string }) {
-  const { session, organization, projects, workspaces, error, loading } = useOrg();
+  const { session, projects, workspaces, error, loading } = useOrg();
   const [search, change] = useState("");
   const [filter, set] = useState("All workspaces");
   // A live update can move the button from the empty state into the header mid-edit.
@@ -279,9 +304,9 @@ export function Workspaces({ project }: { project?: string }) {
         <Link to="/workspaces">Back to workspaces</Link>
       </Empty>
     );
-  const create = (current || organization?.attributes.permissions?.["can-create-workspace"]) && (
-    <WorkspaceForm project={project} onOpen={open} />
-  );
+  const create = (project
+    ? current && canCreateWorkspace(current)
+    : projects.some(canCreateWorkspace)) && <WorkspaceForm project={project} onOpen={open} />;
   const projectFilter = (
     <select
       aria-label="Filter by project"
@@ -314,8 +339,24 @@ export function Workspaces({ project }: { project?: string }) {
               (projects.length === 1 ? " project" : " projects")
         }
       >
-        {organization?.attributes.permissions?.["can-create-project"] &&
-          (current ? <ProjectForm project={current} /> : <ProjectForm />)}
+        {(!project || current) && <ProjectForm project={current} />}
+        {current?.attributes.permissions?.["can-destroy"] && !loading && !error && !rows.length && (
+          <Action
+            title={"Delete " + current.attributes.name + "?"}
+            label="Delete project"
+            danger
+            submit={async () => {
+              await api("/v2/projects/" + current.id, "DELETE", {
+                revision: current.attributes.revision,
+              });
+              await navigate({ to: "/workspaces", replace: true });
+            }}
+          >
+            <p>
+              You are about to delete the project <strong>{current.attributes.name}</strong>.
+            </p>
+          </Action>
+        )}
         {!!rows.length && create}
       </Head>
       {creating && <ActionDialog opened={creating} close={() => open(undefined)} />}
@@ -643,7 +684,7 @@ function Settings({ item }: { item: Resource }) {
         </>
       )}
       {session.principal.owner && <GitHub workspace={item} />}
-      {edit && <Gateway workspace={item} />}
+      {a.permissions?.["can-read-gateway"] && <Gateway workspace={item} />}
       {(unlock || a.permissions?.["can-destroy"]) && (
         <Panel title="Maintenance">
           <div className="pad row">

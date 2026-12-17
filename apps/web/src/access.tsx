@@ -373,11 +373,11 @@ function OrganizationMember({ membership }: { membership: Resource }) {
 }
 
 export function Permissions({ tab = "" }: { tab?: string }) {
-  const { session, projects } = useOrg();
+  const { session, projects, workspaces, loading, error } = useOrg();
+  const occupied = new Set(workspaces.map((w) => w.projectId));
   const base = org(session);
   const teams = useList(base + "/teams");
   const members = useList(tab === "members" ? base + "/organization-memberships" : "");
-  const orgInfo = useRead(base);
   const [id, set] = useState("");
   const team = teams.data?.find((t) => t.id === id);
   return (
@@ -461,9 +461,16 @@ export function Permissions({ tab = "" }: { tab?: string }) {
               </div>
               <div className="row">
                 <ProjectForm project={p} />
-                {orgInfo.data && rel(orgInfo.data.data, "default-project") !== p.id && (
-                  <Remove name={p.attributes.name} path={"/v2/projects/" + p.id} />
-                )}
+                {p.attributes.permissions?.["can-destroy"] &&
+                  !loading &&
+                  !error &&
+                  !occupied.has(p.id) && (
+                    <Remove
+                      name={p.attributes.name}
+                      path={"/v2/projects/" + p.id}
+                      payload={{ revision: p.attributes.revision }}
+                    />
+                  )}
               </div>
             </div>
           ))}
