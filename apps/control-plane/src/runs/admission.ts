@@ -1,3 +1,4 @@
+import { initialRun } from "@terroir/domain";
 import { sealSecret } from "../artifacts";
 import { can } from "../identity";
 import { fail, id, run, workspace, type Env, type Principal, type Row } from "../platform";
@@ -12,6 +13,11 @@ import {
   type Configuration,
   type RunRecord,
 } from "./model";
+
+function duration(value: string | undefined, fallback: number, max: number) {
+  const n = Number(value);
+  return Number.isInteger(n) && n >= 1 && n <= max ? n : fallback;
+}
 
 function addresses(attrs: Row, key: string) {
   const values = attrs[key] ?? [];
@@ -114,20 +120,20 @@ export async function prepareRun(
     config,
     bootstrap: info.bootstrap,
     message,
-    planOnly,
-    savePlan,
-    autoApply,
+    ...initialRun({ planOnly, savePlan, autoApply }),
     options,
     terraformVersion: info.terraformVersion,
     workingDirectory: info.workingDirectory,
     sealedVariables: variables.length
       ? await sealSecret(env, runId, JSON.stringify(variables))
       : undefined,
-    status: "pending",
     timestamps: { "pending-at": createdAt },
-    phase: "plan",
-    plan: { id: id("receipt") },
-    apply: { id: id("receipt") },
+    approvalDays: duration(env.APPROVAL_TIMEOUT_DAYS, 7, 30),
+    plan: { id: id("receipt") + "-" + Date.now(), timeoutMinutes: 60 },
+    apply: {
+      id: id("receipt") + "-" + Date.now(),
+      timeoutMinutes: duration(env.MAX_APPLY_MINUTES, 120, 1440),
+    },
   };
   return record;
 }
