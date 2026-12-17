@@ -247,7 +247,12 @@ export async function phase(command: PhaseCommand, signal: AbortSignal): Promise
 
     // Deep local worktrees can exceed the kernel's Unix socket path limit.
     // The fresh Terraform cache is private to this phase and working directory.
-    if (local) env.PLUGIN_UNIX_SOCKET_DIR = ".terraform";
+    if (local) {
+      await mkdir(join(cwd, ".terraform"), { mode: 0o700 });
+      env.PLUGIN_UNIX_SOCKET_DIR = ".terraform";
+      // Older plugins (including restapi 2.0.1) use os.TempDir instead.
+      env.TMPDIR = ".terraform";
+    }
     env.TF_HTTP_USERNAME = "run";
     env.TF_HTTP_PASSWORD = command.token;
     const inputs = variables(command, env);
