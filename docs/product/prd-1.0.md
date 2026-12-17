@@ -1,178 +1,112 @@
-# Product Requirements Document — v1.0
+# Terroir v1.0 product requirements
 
-**Product:** Self-Hosted Single-Organization Terraform Cloud Alternative on Cloudflare (`terroir`, working name)  
-**Target Release:** v1.0  
-**Last Updated:** December 16, 2026  
+**One organization can manage Terraform using its own Cloudflare account.** An engineer can use stock Terraform, inspect a plan in the browser, leave it for approval, apply it once and recover if execution stops halfway through. The platform team controls where state, credentials and audit evidence live.
 
----
+The [implementation contracts](../architecture/09-implementation-contracts.md) define the agreed safety properties. The [state machines](../architecture/10-state-machines.md) describe how to enforce them. This document describes release requirements. Use the [validation record](../sprint/validation.md) to distinguish demonstrated features from pending qualification.
 
-## 1. Executive Summary & Product Vision
+## 1. People and responsibilities
 
-We are building a self-hosted, single-organization Terraform Cloud alternative powered entirely by Cloudflare serverless primitives (`workerd`, Workers, Durable Objects with SQLite, D1, R2, Cloudflare Workflows, Cloudflare Containers, Cloudflare Secrets Store, and Cloudflare Access).
+- **Organization owner.** Install Terroir, protect the bootstrap repository, verify recovery, approve bootstrap changes, configure identity and delegate administration.
+- **Organization admin.** Manage projects, users, teams and operating policy within delegated privileges. Review the audit history.
+- **Project lead.** Manage workspace settings, variables, schedules, output grants and dependencies with the appropriate project and workspace grants.
+- **Engineer.** Use the CLI or an approved repository workflow, review the plan, follow progress and inspect authorized state history. An approver may confirm their own run by default.
+- **Automation.** Use a short-lived, rule-bound GitHub credential or an explicitly issued service token. Activity must remain attributable after the originating job ends.
 
-The product delivers two non-negotiable guarantees:
-1. **Drop-in Terraform CLI & `hashicorp/tfe` Compatibility:** Engineers point stock HashiCorp Terraform (`>=1.17.3`) at our hostname via a standard `cloud {}` block, authenticate with `terraform login`, and execute local or remote plans, applies, state operations, and GitHub Actions CI-triggered runs—with zero custom CLI wrappers.
-2. **Self-Hosted, Terraform-Bootstrapped, High-Security Operation:** The entire platform—Cloudflare infrastructure, Access rules, encryption keys, projects, teams, workspaces, outbound OIDC providers, and GitHub Actions inbound OIDC trust rules—is declaratively configured in a `bootstrap` Terraform repository. Day-0 runs locally with a `cf` CLI API token, then flips its `cloud {}` backend into the running service so day-2 platform changes flow through GitHub PRs like any other workspace. Because encrypted state always lives in R2, break-glass recovery from local credentials remains permanently possible even in a total control-plane lockout.
+## 2. Scope
 
----
+| v1 | Later |
+| --- | --- |
+| Stock Terraform 1.17.3 and `hashicorp/tfe` 0.84.0 for the [named resources and data sources](../architecture/07-bootstrap-and-terraform-module.md#3-official-hashicorptfe-provider-inventory) | Additional versions after qualification, OpenTofu, private module and provider registries |
+| One organization, projects, workspaces, direct and inherited team grants, remote and local execution | Multi-tenant hosting, billing, external agent pools |
+| GitHub Actions with inbound OIDC and separate plan and apply conditions | GitHub App, inbound webhooks, native VCS connections, policy sets, run tasks, cost estimation |
+| Managed Cloudflare workload identity with AWS and Google Cloud | Anthropic, OpenAI and custom credential exchanges |
+| Per-object encryption, single active root key, independent seed escrow and offline recovery | Automatic key rotation |
 
-## 2. Target Users & Personas
+## 3. A usable installation
 
-Single organization (no multi-tenant billing, signup funnels, or SaaS metering):
-- **Platform / Infrastructure Admin (Org Owner):** Bootstraps the service via Terraform, configures Cloudflare Access groups, GitHub Actions OIDC trust rules, outbound OIDC trust policies, encryption root keys, and operator CLI break-glass recovery procedures.
-- **Project Lead / Tech Lead:** Owns a Project (e.g., `core-networking`, `payments`), manages project-scoped Variable Sets, Run Triggers, Drift schedules, and approves production applies.
-- **Application / Product Engineer:** Opens GitHub PRs to trigger speculative plans via GitHub Actions, runs local `terraform plan` via `cloud {}`, inspects streaming plan logs and resource diffs in the UI, and applies to non-production environments.
-- **Automation / CI Identity:** GitHub Actions workflows exchanging short-lived GitHub OIDC JWTs for 15-minute `tfc_ci_` Bearer tokens (or internal automation using scoped Team/Org API tokens) to upload configurations, trigger plans/applies, read outputs (`tfe_outputs`), or manage workspaces via `hashicorp/tfe`.
+Start on a trusted operator machine. The [installer](../../infra/bootstrap/README.md) must distinguish uninitialized, locally provisioned, deployed, domain-attached, configured, revoked and migrated installations. Resume from observed state and receipts after a lost response. Preserve the only good copy of the state until a migrated pull and a no-change plan verify the cutover.
 
----
+- Protect browser and OAuth consent paths with Cloudflare Access. Keep discovery and the exact machine routes in [chapter 09](../architecture/09-implementation-contracts.md#access-streams-and-protocol-r13r15-r30r39) reachable without an interactive login. Verify credentials at the service on every protected path.
+- Retire the day-zero credential. Use separate run and phase authority for management after cutover. Only an approved bootstrap apply with token-management scope or the authorized owner may mint team and organization tokens. Keep releases and infrastructure credentials separate.
+- **Merged bootstrap code can read Cloudflare write tokens in state during planning.** Keep the token resources in Terraform. Protect the merge, workflow and provider inputs accordingly. The owner approval gates the apply and cannot prevent code execution during planning.
+- Support maintenance drain, interruption, lockout, authenticated offline export, repair, verification and teardown. Keep the root seed separate from storage access. Preserve independent evidence of the committed head. Never infer success from an upload or an object listing.
 
-## 3. Scope Cutline: v1.0 vs. Post-1.0
+## 4. Product behavior
 
-| Capability Area | **In Scope (v1.0)** | **Deferred (Post-1.0)** |
-| --- | --- | --- |
-| **IaC Engine** | Stock HashiCorp Terraform `>=1.17.3` (pinned per workspace; resolved and SHA-256 + signature verified on startup by a single lean runner image, with optional R2 binary cache) | OpenTofu support (`tofu`), legacy Terraform `<1.17` |
-| **TFC API & CLI** | `/.well-known/terraform.json` (`tfe.v2`, `tfe.v2.1`, `tfe.v2.2`, `state.v2`, `login.v1`), `cloud {}` remote & local execution, `terraform login` PKCE, `hashicorp/tfe` provider compatibility for all 1.0 resources | Private Module Registry (`modules.v1`), Private Provider Registry (`providers.v1`), No-Code modules |
-| **Organization Model** | Single organization with Projects, Workspaces, Tags, Execution Modes (`remote`, `local`), Working Directories, Auto-Apply | Multi-org tenancy, billing, subscription tiers |
-| **Runs & Execution** | Queued FIFO per-workspace runs, concurrent speculative plans, streaming live logs (`RunDO` + R2), human confirmation gate, discard/cancel/force-cancel, Run Triggers (DAG-validated, state-delta guarded) | Self-hosted external Agent Pools *(runner interface is abstracted in 1.0 so external providers plug in cleanly later)* |
-| **Runners** | Single lean ephemeral **Cloudflare Container** image (`linux/amd64`, scale-to-zero, destroyed after each phase) that installs the workspace's pinned Terraform `>=1.17.3` binary on startup (SHA-256 + signature verified, optional R2 cache) behind a clean `RunnerProvider` abstraction | Kubernetes / ECS / Fly / external self-hosted agents |
-| **State & Recovery** | Encrypted versioned state in **R2** (native SSE-C with per-object wrapped keys), serialized locking & `serial`/`lineage` CAS in `WorkspaceDO`, redacted server-side state diff, non-destructive rollback, refused-state recovery staging, cross-workspace outputs (`tfe_outputs`) | Pluggable S3/GCS/Azure Blob state storage backends |
-| **Variables** | Workspace variables (`terraform` & `env`, HCL, write-only `sensitive` encrypted at rest), Global/Project/Workspace **Variable Sets** with deterministic precedence | Ephemeral external vault secret injection beyond OIDC |
-| **Drift & Schedules** | Scheduled drift detection (`-refresh-only` against the latest committed Configuration Version tarball already saved in R2 — zero GitHub credentials needed) and scheduled runs via Cloudflare Workflow schedules, drift health dashboard, auto-pause after N consecutive failures | Automatic self-healing auto-remediation apply without approval |
-| **VCS / GitHub** | **GitHub Actions + Inbound OIDC Token Exchange** (`POST /api/v1/ci/token-exchange` -> 15-min `tfc_ci_` token) + first-party `actions/terroir-auth` & `actions/terroir-run` (native GitHub `paths:` filtering, speculative PR plans, PR summary comments & Check Runs via `GITHUB_TOKEN`, auto-apply on merge to default branch; zero GitHub App private keys or inbound webhooks). See [08-github-actions-and-inbound-oidc.md](../architecture/08-github-actions-and-inbound-oidc.md) | GitHub App / inbound webhooks (`RepoDO`) for zero-workflow-file triggers, GitLab, Bitbucket, Azure DevOps, `/plan` & `/apply` PR comment-ops |
-| **Policy & Hooks** | *Deferred* | OPA / Sentinel Policy Sets, Run Tasks, pre/post-plan webhooks, Cost Estimation |
-| **Auth & RBAC** | **Cloudflare Access** as sole Web UI & `terraform login` SSO provider; granular **3-tier RBAC** (Org Role -> Teams -> Project Access -> Workspace Access); User, Team & Org API tokens | Multiple IdPs, built-in password auth, SAML SP without Access |
-| **OIDC / Credentials** | **Cloudflare Managed OIDC Authority** (`https://oidc.cloudflare.com/accounts/<ACCOUNT_ID>`) via a dedicated isolated **OIDC Gateway Worker** (`apps/oidc-gateway`, zero self-hosted RSA signing keys or JWKS) performing gateway-side STS/OAuth2 token exchange into short-lived cloud session credentials for **AWS STS and GCP WIF** (raw OIDC JWTs never enter runner containers) | Built-in static cloud credential broker |
-| **Security & Crypto** | Hybrid Post-Quantum (`X-Wing`: `ML-KEM-768 + X25519`) envelope encryption for Secrets & per-object R2 native SSE-C state keys using a single active Secrets Store root key (`PQ_KEK_PRIV_V1`) with `pq_kek_id` column schema-ready, structured Audit Log | Automated Secrets Store KEK / Hybrid PQ key rotation (`KeyRotationWorkflow` + rotation UI — **v1.1**), External HSM/BYOK KMS adapters |
-| **Bootstrap & Recovery** | Terraform `bootstrap` module + helper CLI: local apply w/ `cf` CLI token -> flip `cloud {}` backend & migrate state -> GitOps self-management + R2 break-glass state recovery CLI | GUI-only setup wizard |
+### 4.1 CLI and provider
 
----
+Support [Terraform discovery and the client contract](../research/terraform-client-contract.md), including `login.v1` with PKCE, `tfe.v2`, `tfe.v2.1`, `tfe.v2.2` and `state.v2`. Keep JSON:API IDs, relationships, pagination, errors, signatures and framing compatible with the pinned clients. Qualify a new version before it becomes selectable.
 
-## 4. Detailed Feature Specifications (v1.0)
+| Workflow | Required behavior |
+| --- | --- |
+| `login` and `init` | Browser consent and loopback callback, named or tag-based selection, interactive migration and safe retry |
+| `workspace list/select/new` | Respect the selected mapping, project and case-sensitive tag bindings |
+| `plan` | Speculative and saved plans, targets, replacements, destroy, refresh options, CLI variables and version checks |
+| `apply` and `destroy` | Interactive or authorized automatic apply. Review the same run in the CLI or browser. Reject a stale saved plan. Respect the destroy setting |
+| `show`, `output` and `import` | Preserve client results and error codes. Distinguish protected summaries from sensitive machine-readable data |
+| `state list/show/pull/push/mv/rm` and `force-unlock` | Respect read vs write permissions, version identity, conflicting holders, lock generations and explicit force authority |
+| `hashicorp/tfe` | CRUD, refresh, import where supported and a clean second plan for the [provider targets](../architecture/07-bootstrap-and-terraform-module.md). Reject `vcs-repo` with actionable guidance |
 
-### 4.1 Native Terraform CLI (`cloud {}`) & `hashicorp/tfe` Compatibility
-- **Service Discovery:** `GET /.well-known/terraform.json` advertises `tfe.v2`, `tfe.v2.1`, `tfe.v2.2`, `state.v2`, and `login.v1` (OAuth 2.0 + PKCE).
-- **CLI Commands Supported:**
-  - `terraform login <hostname>` (opens browser -> Cloudflare Access SSO -> PKCE authorization screen -> loopback token handoff).
-  - `terraform init` (including interactive cloud migration, workspace tags, uppercase key/value tag matching from Terraform 1.16+).
-  - `terraform plan` (speculative, normal, `-out`, `-target`, `-replace`, `-refresh-only`, `-destroy`, `-var`, `-minimal-refresh` from 1.17+).
-  - `terraform apply` (interactive confirmation in terminal OR web UI approval; saved-plan apply & stale-plan rejection).
-  - `terraform destroy`, `terraform output`, `terraform import`.
-  - `terraform state list | show | pull | push | mv | rm` and `terraform force-unlock <lock-id>`.
-  - `terraform workspace list | select | new`.
-- **Official Provider (`hashicorp/tfe`):** Full CRUD support for `tfe_project`, `tfe_workspace` (**API/CLI-driven** — created without `vcs_repo {}`; passing `vcs-repo` on `POST`/`PATCH` `/api/v2/workspaces` returns a clean JSON:API `422 Unprocessable Entity` directing callers to GitHub Actions Inbound OIDC trust rules), `tfe_workspace_settings`, `tfe_variable`, `tfe_variable_set`, `tfe_workspace_variable_set`, `tfe_project_variable_set`, `tfe_run_trigger`, `tfe_team`, `tfe_team_access`, `tfe_team_project_access`, `tfe_team_token`, `tfe_organization_token`, and `data.tfe_outputs` / `ephemeral.tfe_outputs`. (`tfe_oauth_client` / `data.tfe_oauth_client` are deferred post-1.0 alongside GitHub App webhooks.)
+**Execution boundary.** In remote execution the runner injects Terraform's HTTP backend. Inside that phase `terraform.workspace` is `default`. Pass the deployment target explicitly to configurations that select infrastructure by workspace. In local execution the user's CLI and environment run Terraform. A remote provider session or a server-side variable must never be assumed available locally.
 
-### 4.2 Organization, Projects & Workspaces
-- **Single Organization:** Named in `bootstrap` config; all resources belong to this organization.
-- **Projects:** Logical grouping of workspaces (e.g., `platform-bootstrap`, `core-networking`, `data-platform`, `product-api`). Projects are the primary boundary for RBAC grants and Variable Set scoping.
-- **Project & Workspace Management Policy:** Projects and Workspaces can be created, edited, and moved either **declaratively in Terraform** (`platform-bootstrap` / per-project Workspace Factories via `hashicorp/tfe`) **OR interactively via the Web UI / `/api/v2/*` API**. Neither path is locked out; when a Project or Workspace is owned by Terraform, the UI displays a clear **`"IaC-Managed"`** indicator to signal declarative ownership and discourage accidental manual drift.
-- **Workspaces:**
-  - Attributes: name, description, project, tags, Terraform version (`>=1.17.3`, e.g., `1.17.3`, `1.18.0` — dynamically installed & SHA-256/signature verified at container startup with zero image rebuilds or `cf deploy` required for new Terraform releases), execution mode (`remote` | `local`), auto-apply (`true` | `false`), speculative plans enabled, working directory, queue-all-runs, allow-destroy-plan, structured run output, remote state sharing (all / specific workspaces / none). Workspaces are **API/CLI-driven** in v1.0 (no `vcs_repo {}` webhook binding; CI triggers come via GitHub Actions Inbound OIDC).
-  - Lock State: manual lock with reason, run-acquired automatic lock, audited unlock & force-unlock.
-  - IaC-Managed Indicator: workspaces, projects, and teams managed declaratively by Terraform display a clear `"IaC-Managed"` badge in the UI.
+### 4.2 Projects, workspaces and permissions
 
-### 4.3 Runs, Streaming Console, Approvals & Run Triggers
-- **Run Lifecycle State Machine:**
-  `pending` -> `plan_queued` -> `planning` -> `planned` -> (`planned_and_finished` | `confirmed` -> `apply_queued` -> `applying` -> `applied`) + terminal error/cancel states (`errored`, `discarded`, `canceled`, `force_canceled`).
-- **Concurrency & Queueing:**
-  - Mutating runs (`plan + apply`, `destroy`) execute strictly FIFO per workspace (at most one active mutating run holds the workspace lock).
-  - **Speculative plans** (PR plans, CLI `terraform plan` without apply) bypass the mutating queue and run concurrently against the latest committed state without holding the workspace write lock.
-- **Live Streaming Plan & Apply Logs:**
-  - Real-time chunked streaming in Web UI via `RunDO` WebSocket (resumable with sequence cursors) and in Terraform CLI via `log-read-url` (`STX`/`ETX` framed).
-  - Structured resource change summary (`+N add`, `~N change`, `-N destroy`, `±N replace`) parsed from Terraform's JSON plan output alongside raw ANSI console logs, search, jump-to-error, and archived R2 byte-range scrolling.
-- **Approval Gate:**
-  - Runs requiring confirmation pause durably in Cloudflare Workflows (`waitForEvent`, configurable timeout up to 30 days) with zero compute billed while waiting.
-  - Users with workspace `apply` permission can **Confirm & Apply** (with optional/required comment) or **Discard** from either Web UI or Terraform CLI.
-  - **Cancel** sends graceful interrupt; **Force Cancel** explicitly destroys the container, terminates the Workflow instance, and releases the workspace lock.
-- **Run Triggers:**
-  - Connect upstream source workspaces to downstream target workspaces.
-  - Cycle detection enforced via DAG validation on creation (including disabled edges).
-  - Triggers fire only when an upstream `apply` succeeds **and** produces a state delta (new serial/MD5), preventing unnecessary cascading no-op runs.
+A workspace belongs to one project. Users can manage settings declaratively or in the browser. Show the managed indicator and warn when a later Terraform apply can reverse an edit. Preserve IDs across renames and moves. Support descriptions, working directory, tags, execution mode and inheritance, pinned version, speculative plans, automatic apply, destroy policy and assessment settings. Keep `platform-bootstrap` fixed in its project.
 
-### 4.4 State Management, Encryption & Recovery
-- **Encrypted R2 storage.** Preserve raw state bytes with a fresh native SSE-C key per version. Persist the wrapped key with every version and recovery artifact.
-- **Monotonicity & Locking:** All state commits pass through `WorkspaceDO` single-threaded `transactionSync()`, enforcing lock ownership, `lineage` match, and strictly monotonic `serial`.
-- **State Explorer & Redacted Diffs:**
-  - Browse state version history (serial, lineage, encryption KEK version, SHA-256 digest, originating run, outputs).
-  - Compare any two state versions via a **server-computed redacted diff** (sensitive values and full raw secrets are never shipped to the browser).
-- **Recovery Capabilities:**
-  - **Non-Destructive Rollback:** Restore any prior state version by creating a new state version (`serial = current_max + 1`) with full audit trail.
-  - **Interrupted-Run Recovery:** If a runner crashes mid-apply or a write is refused due to lock/serial mismatch, any recovered/refused state artifact is staged safely for operator inspection and manual reconciliation rather than silently discarded.
+The server evaluates permissions at each change and sensitive release. Show controls the caller can use. Reject stale edits even after a background refresh. A move changes inherited grants, variable sources, GitHub rules and cloud bindings. Require authorization at both ends. Safe deletion must refuse busy or nonempty workspaces.
 
-### 4.5 Variables & Variable Sets
-- **Categories:** `terraform` (tfvars, supporting plain string or HCL) and `env` (injected into runner container environment).
-- **Sensitive Variables:** Write-only once saved; encrypted at rest with envelope encryption (DEK wrapped by Secrets Store KEK) and AAD bound to variable + workspace/set ID. Plaintext is never returned via API or rendered in UI; redacted in runner log streams.
-- **Variable Sets:** Reusable variable collections scoped to **Global (all workspaces)**, **Selected Projects**, or **Selected Workspaces**.
-- **Deterministic Precedence & UI Inspector:**
-  `Global Variable Set` < `Project Variable Set` < `Workspace-assigned Variable Set` < `Workspace Variable` < `Run-specific CLI -var`. The UI displays an **Effective Variables** view showing exactly where each value originates and which overrides won.
+Access is the sole browser identity provider. Support subject binding, team membership from direct assignment or verified groups, admin delegation, personal and service credentials, and project and workspace presets or custom capabilities. **The read preset includes state.** Offer custom run-only review. Scope queries before pagination. Deny revoked access on refreshed reads and future protected stream deliveries. Discard stale browser data when identity or permissions change.
 
-### 4.6 Drift Detection & Scheduled Runs
-- **Schedules:** Configured per workspace using standard cron expressions (backed by Cloudflare Workflow native `schedules`).
-  - **Drift Check Schedule:** Runs `terraform plan -refresh-only` against the latest committed state and the latest committed Configuration Version tarball already saved in R2 (zero GitHub credentials needed) without acquiring a destructive write lock.
-  - **Scheduled Run:** Runs standard `plan` (and optional auto-apply if explicitly enabled for that schedule).
-- **Drift Rules (informed by Terrakube):**
-  - Drift status (`healthy`, `drifted`, `errored`, `unknown`) is updated only from non-destroy checks/runs.
-  - Failed runs do **not** erase a known `drifted` status.
-  - Schedules auto-pause after N consecutive failures (default 5) to prevent runaway container burn, surfacing a prominent banner in the Drift Dashboard.
-- **Drift Dashboard:** Org-wide view of drifted resources across all projects, with one-click "Inspect Drift Plan" and "Queue Remediation Run".
+### 4.3 Runs, logs and approval
 
-### 4.7 GitHub Actions & Inbound OIDC Token Exchange
-*(Full architecture specification: [08-github-actions-and-inbound-oidc.md](../architecture/08-github-actions-and-inbound-oidc.md))*
+- Serialize mutating work per workspace. Speculative plans may run concurrently against a committed state and cannot be promoted. A saved plan releases its turn. On confirmation it queues again and must pass every pin check.
+- Persist the [run state and independent admission decisions](../architecture/10-state-machines.md#run-and-workspace). Reauthorize each phase. Never execute the same apply receipt twice. Distinguish completion, no changes, discarded plan, error, cancellation and forced cancellation.
+- Keep manual decisions durable for seven days by default, configurable from one to 30. Support approval comments and an optional required-comment policy. Recheck the deadline, authorizations, configuration, state, variables, provider lock, platform, runner and cloud grants before execution.
+- Show plan and apply progress, change counts, drift details, log search, error navigation, interruption and incomplete-log indicators. Stream resumable UTF-8 logs to the browser and framed bytes to the CLI. Protected runs expose safe progress and counts. A state reader can open a separate redacted plan view showing resource changes, output actions and top-level attribute names. Hide values and quoted instance keys in that view. Avoid copying provider output or sensitive plan JSON into routine summaries.
+- Request a graceful stop first. After 30 seconds an authorized administrator may force cancellation of a still-executing phase. A stop request must close dispatch authority immediately. Verify termination separately and preserve uncertainty about real-world effects.
 
-- **Zero-Secret Inbound OIDC Federation (`POST /api/v1/ci/token-exchange`):**
-  - GitHub Actions jobs with `id-token: write` exchange a signed GitHub OIDC JWT at `POST /api/v1/ci/token-exchange`. Cloudflare Access bypasses this route so the Worker can verify the proof directly.
-  - The Worker cryptographically verifies the JWT against `https://token.actions.githubusercontent.com/.well-known/jwks`, evaluates declarative D1 `github_oidc_trust_rules` (matching repository, ref/branch, environment, workflow ref, and allowed workspace/project scopes), and mints a short-lived **15-minute `tfc_ci_` Bearer token** scoped strictly to the matched permissions.
-  - Eliminates GitHub App private keys, webhook signing secrets, and inbound webhook endpoints (`RepoDO` is deferred post-1.0 for orgs that later want zero-workflow-file triggers).
-- **First-Party Reusable Actions (`actions/terroir-auth` & `actions/terroir-run`):**
-  - `actions/terroir-auth` exchanges the GitHub OIDC JWT for a 15-minute `tfc_ci_` token and exports it (masked) for stock `terraform` CLI or `hashicorp/tfe` steps.
-  - `actions/terroir-run` uses standard TFC API endpoints (`/api/v2/workspaces/:id/configuration-versions` -> upload tarball -> `/api/v2/runs` -> stream status -> `/api/v2/plans/:id/json-output`), leveraging GitHub Actions' native `on.pull_request.paths` / `on.push.paths` filters for monorepo routing.
-- **Pull Request & Default Branch Merge Flows:**
-  - On `pull_request`, `actions/terroir-run` uploads the PR commit tarball, queues a speculative plan, reads the structured plan diff from `/api/v2/plans/:id/json-output`, and posts native **GitHub Check Runs** and an upserted **PR summary comment** (`+add / ~change / -destroy` + deep link to the Run Detail page) using the workflow's built-in `GITHUB_TOKEN`.
-  - On `push` to `main`, `actions/terroir-run` uploads the commit tarball and queues a mutating run. If `auto_apply = true`, clean non-empty plans proceed straight to apply; otherwise, the run pauses at the Confirmation Gate.
-- **Org & Per-Workspace OIDC Caller UI:**
-  - The Organization `GitHub` UI view manages org-wide `github_oidc_trust_rules` and displays a lean OIDC exchange & CI run activity log (**timestamp**, **repository/ref**, **matched rule**, **workspace**, **triggered run**, **status**, and **latency**).
-  - In addition to declarative Terraform configuration, each Workspace's **Settings** page includes a dedicated **GitHub Actions OIDC Callers** card displaying workspace + inherited project rules, a **`+ Allow Caller`** workflow, and a dry-run **Test OIDC Claims** simulator.
+### 4.4 State, confidentiality and recovery
 
-### 4.8 Identity, Granular RBAC, OIDC & Security
-- **Web UI & CLI Authentication:**
-  - **Cloudflare Access** is the sole SSO provider in v1.0. Every authenticated UI request and `/oauth/authorize` request cryptographically verifies `Cf-Access-Jwt-Assertion` against Cloudflare Access JWKS (`cdn-cgi/access/certs`).
-  - Access Groups map cleanly to Organization Teams.
-  - Path-scoped Access Bypass rules let machine clients reach the [chapter 09 routes](../architecture/09-implementation-contracts.md) without HTML login redirects. The Worker requires a scoped bearer token for protected TFC API operations and a signed GitHub OIDC JWT for CI token exchange.
-- **Granular RBAC (Presented Simply as `Projects & Permissions`):**
-  - Internally resolves permissions across Organization Roles (`Owner`, `Admin`, `Member`), Team -> Project Access (`Read`, `Write`, `Maintain`, `Admin`, or custom granular flags), and Team -> Workspace Access overrides. In the Web UI, this section is presented cleanly as **`Projects & Permissions`** (`Permissions`) without exposing "Tier 1 / Tier 2 / Tier 3" implementation jargon.
-  - **Strict `401` vs `403` & Server-Side Filtering:** Real-time sync streams and REST endpoints never emit unauthorized workspace/project records; revoking access immediately pushes delete tombstones to open browser sessions.
-- **Managed Outbound OIDC / Workload Identity (Zero Self-Hosted Signing Keys):**
-  - **Cloudflare Managed OIDC Authority + Isolated Gateway Worker (`terroir-oidc-gateway`):** Zero self-hosted OIDC RSA signing keys, zero `/.well-known/openid-configuration`, and zero `/.well-known/jwks.json`. 100% of outbound OIDC cryptographic authority is delegated to Cloudflare's managed issuer (`https://oidc.cloudflare.com/accounts/<ACCOUNT_ID>`, and `/federated` for built-in federated credential bindings) through a dedicated, private gateway Worker (`apps/oidc-gateway/`, `workersDev: false`, no public routes, reachable solely via a private Workers RPC Service Binding `env.OIDC_GATEWAY` from the control plane).
-  - **Gateway-Side STS Exchange & Scoped Audience Isolation:** The gateway declares static per-workspace + phase (or per-project + phase at >40 workspaces to stay within AWS's 100-audience and GCP's 50-audience provider limits) `oidc_tokens` bindings (`aud = terroir:<org>:<project>:<workspace>:<plan|apply>`). Before a phase runs — and on-demand via a run-scoped loopback credential refresh endpoint (`AWS_CONTAINER_CREDENTIALS_FULL_URI` / GCP executable credential source authenticated with `tfc_exec_`) for arbitrarily long applies — the gateway mints a 5-minute Cloudflare OIDC JWT and immediately exchanges it with **AWS STS (`AssumeRoleWithWebIdentity`, 15–60 min credentials)**, **GCP STS + IAM `generateAccessToken` (60 min token)**, or custom RFC 8693 providers, returning **only** short-lived cloud session credentials. **Raw Cloudflare OIDC JWTs never leave the gateway and never enter runner containers.**
-  - **Provider templates.** AWS and GCP only in v1. Validate refresh using each stock provider.
-- **Encryption Keying & Audit Log:**
-  - v1.0 uses a single active Secrets Store Hybrid PQ root key slot (`PQ_KEK_PRIV_V1`) while storing `pq_kek_id` on every encrypted metadata record so automated key rotation (`KeyRotationWorkflow` and rotation UI) plugs into **Post-1.0 (v1.1)** with **zero database schema migrations or breaking changes**.
-  - Append-only Audit Log recording auth events, token creation/revocation, RBAC changes, lock/force-unlock, state downloads/rollbacks, and run approvals/cancellations.
+Use a fresh encryption key and a bound, wrapped envelope for every state object. Validate actual bytes, digest, lineage, serial, expected head and live authorization. Support initial serial zero and explicit audited force writes. Fence every unlock, including a new lock by the same identity. Commit an upload once. Rejected bytes must never become current through a retry.
 
-### 4.9 Day-0 Bootstrap, Self-Hosting Cutover & Break-Glass Recovery
-1. **Phase 1 — Local Day-0 Bootstrap:**
-   - Operator runs `cf auth login` / generates an initial Cloudflare API token via the `cf` CLI and runs a small helper (`pnpm bootstrap init` or clones the starter template) to create their org's `bootstrap/` Terraform repo declaring Cloudflare resources, Access app/policies, Secrets Store initial KEK, Worker/Container deployment, GitHub Actions OIDC trust rules, Projects, Teams, RBAC, OIDC providers, and initial Workspaces.
-   - Operator runs `terraform init && terraform apply` **locally with local state**. The module provisions Cloudflare resources, deploys the control plane, creates the initial bootstrap org/admin token, and configures the service's own `platform-bootstrap` workspace via `hashicorp/tfe`.
-2. **Phase 2 — Backend Flip to Self-Hosting:**
-   - Operator switches `bootstrap/backend.tf` to `cloud { hostname = "tf.acme.internal" organization = "acme" workspaces { name = "platform-bootstrap" } }` and runs `terraform init`.
-   - The local bootstrap state is migrated into the running service's encrypted R2 state store. From this point onward, all changes to the Terraform Cloud platform itself are made via PRs to `main` in the `bootstrap` repo.
-3. **Phase 3 — Break-Glass Recovery (Operator CLI / Runbook Only):**
-   - Because state always lives encrypted in R2 under the Secrets Store root key, if Cloudflare Access, Workers, or the control plane is misconfigured and locks out administrators, an operator with Cloudflare credentials runs our documented break-glass recovery CLI/runbook (`pnpm recovery pull-state ...` / stock `aws s3api` SSE-C) to decrypt the latest `platform-bootstrap` state directly from R2, switch temporarily to local backend, apply the fix, and restore service. Break-glass recovery is **strictly an operator CLI/runbook procedure** and is **never** surfaced in the Web UI (the Organization `General` screen shows only simple `Local Bootstrap` vs `Cutover` status).
+Show state history, serial, lineage, digest, related run, outputs and a redacted comparison. Require separate authority to download raw state. Approved output consumers may read **all** outputs, including sensitive values. A grant confers no raw-state download. Warn that downstream state can retain values after revocation.
 
----
+A rollback or adoption creates an advancing version and preserves history. Keep refused checkpoints for inspection. An apply can change infrastructure before any checkpoint. Block automatic progression until the executor is fenced and an authorized administrator resolves the incident. Support adoption, explicit reconciliation, or **one warned retry with a fresh plan** even without prior reconciliation. Require a reason and record the actor, previous receipt and head. Only the owner may resolve bootstrap incidents.
 
-## 5. UX & Frontend Product Requirements
+Preserve state and audit history indefinitely. Expire closed-run logs and plans after 30 days by default, configurable. Protect active, drift and recovery references. Default to 95 MiB per request and permit increases only to a verified zone and transport limit. Explain [smaller limits for specific operations](../architecture/03-tfc-api-and-webhooks.md#4-wire-format-and-limits).
 
-- **Aesthetic & Feel:** Vercel / Linear-inspired high-density developer interface (crisp monochrome surfaces, 1px hairline borders, tabular numerals, dark mode default with full light mode support, zero clutter).
-- **Organization Navigation:** Left sidebar Organization section is kept minimal and scannable: `General` (simple `Local Bootstrap` vs `Cutover` status), `Projects & Permissions` (labeled `Permissions` without Tier 1/2/3 jargon), `OIDC` (Managed OIDC Issuer URL + provider configs only), `API Tokens`, `Audit Log`, and `GitHub` (OIDC trust rules + recent exchange/CI run log). CLI Login (`/oauth/authorize`) is a standalone consent screen (not in the sidebar), and Break-Glass recovery is CLI/runbook-only (not in the UI).
-- **UI Copy Hygiene Rule:** User-facing UI copy — including navigation labels, headings, badges, status indicators, empty states, tooltips, and error messages — must **NEVER** leak internal implementation details (`TanStack`, `OrgHubDO`, `WorkspaceDO`, `D1`, `R2`, `workerd`, `KEK`, `Tier 1/2/3`, etc.). Speak exclusively in domain terms engineers expect (`Workspaces`, `Projects`, `Runs`, `State`, `Permissions`, `Live`, `Synced`, `Encrypted`).
-- **Instant Local-First Reactivity:** Powered under the hood by **TanStack Start + TanStack DB** over a single multiplexed Hibernated WebSocket (`OrgHubDO`), delivering instant project/workspace filtering, cross-collection joins, optimistic lock/variable/approval actions, and live run status transitions across tabs.
-- **Command-First Navigation (`⌘K`):** Global keyboard palette jumping to any Workspace, Project, Run, Variable Set, or action ("Lock workspace", "Queue plan", "Trigger drift check").
-- **Streaming-Native Run Console:** Dedicated `RunDO` WebSocket + R2 byte-range virtualized log viewer capable of smoothly rendering 50,000+ lines of ANSI Terraform output without freezing the browser or bloating relational sync state.
+### 4.5 Variables
 
----
+Support Terraform and environment variables, HCL expressions, write-only sensitive values, metadata-only edits and reusable sets. Show which source wins without revealing secrets. Distinguish the same key in different categories. Bind an accepted plan to the effective revision.
+
+Ordinary assignments favor workspace values and more specific sets. CLI overrides outrank ordinary Terraform variables. Priority sets outrank CLI inputs and reverse the normal set ordering. Resolve equal ranks deterministically by name and ID. See [the resolver](../../apps/control-plane/src/variables/resolve.ts) for owner and bootstrap rules. Treat CLI overrides as sensitive. Once a sensitive apply could have written state, later runs must continue to protect its values even after variable deletion.
+
+### 4.6 Drift, schedules and run triggers
+
+Use separate five-field UTC schedules for drift checks and ordinary runs. Claim each due slot once and recover a lost acknowledgement. A drift check uses a refresh-only plan against the last applied configuration. Never remediate automatically from a drift result. Show the affected resources and link the plan. A failed check preserves known drift. Pause after five failures and surface the condition. Require explicit opt-in to automatic apply for a scheduled run.
+
+Reject cycles in the trigger graph, including disabled edges. One successful upstream apply that commits changed state can deliver once per edge and upstream version. A failed, speculative or unchanged result cannot cause a cascade. Give failed deliveries a visible retry. A manual retry or changed destination requires approval.
+
+### 4.7 GitHub workflows
+
+Require explicit conditions for each workspace's plan and apply authority. Show direct and inherited trust rules, workflow, repository and owner identity, event, ref, environment, permitted capabilities and recent decisions. Simulate decoded claims with the same evaluator used for exchange. No matching rule means denial. Never mint a token during simulation.
+
+Use the [first-party actions](../../actions/README.md) with a trusted workflow, short-lived proof, run link and optional sanitized checks and comments. Restrict ordinary speculative plans to trusted contributors by default. Administrators own branch, checkout and environment controls. A plan executes arbitrary code with its available inputs. Never permit PR apply.
+
+A protected merge can queue a plan for review or explicitly authorize automatic apply for an ordinary workspace. **Bootstrap skips PR plans and automatic apply.** On merge queue a plan, finish the GitHub job once the outcome and link are published, and require an organization owner to approve that run in Terroir. Expiry of the originating job cannot approve, discard or cancel the waiting run.
+
+### 4.8 Workload identity and audit
+
+Only the private gateway in this installation may hold the managed Cloudflare issuer binding. Bind destinations, audiences, project, workspace and phase to a verified deployment manifest. Exchange at the gateway. Supply short-lived provider credentials to the admitted runner and refresh locally. Revoke future refresh promptly and retain the latest outstanding expiry. Verify AWS and GCP with real identity and refresh checks before release.
+
+Keep a durable audit trail for sensitive reads, authorization, credentials, configuration, locks, state changes, approval and recovery. Preserve uncertain outcomes. Never include raw state, secrets, bearer tokens or signed links in an audit event.
+
+## 5. User experience
+
+Use a dense, readable layout, clear type, hairline dividers and tabular numbers. Provide dark and light modes, keyboard navigation and accessible forms on narrow screens. Use domain language in user-facing copy. Keep storage, synchronization and framework names out of the application.
+
+Make `⌘K` or `Ctrl+K` useful for navigation, workspaces, projects, run lookup, variable sets and permitted actions. Keep filter and live views responsive. A gap or reconnect must refresh the authorized snapshot. Keep the run console responsive through 50,000 lines, resumable byte delivery and archival. Distinguish a live directory from an interrupted log stream.
 
 ## 6. Release requirements
 
-[Implementation contracts](../architecture/09-implementation-contracts.md) define the agreed defaults. Ordinary PR plans are configurable by workspace and repository. Bootstrap skips speculative runs and plans on protected merge. Only an org owner can approve the apply. A warned, explicitly authorized retry can follow an uncertain apply. Approved output consumers may read sensitive outputs.
-
-Follow the [test plan](../sprint/testing.md). Complete the applicable SDK and provider checks with original assertions, stock Terraform scenarios, real AWS and Google credential refresh, and an isolated clean Cloudflare install through migration, interruption, offline repair and teardown. Record unmodified and fixture-adapted results separately. Measure final performance at 100 workspaces, ten viewers, five parallel plans and 50,000 log lines. Correctness failures and hangs block release. Timing is a baseline.
+Use [milestone checks](../sprint/testing.md). Preserve upstream assertions and report original and adapted fixtures separately. Require the supported CLI and provider workflows, AWS and GCP live refresh, a clean isolated installation, migration, interruption, offline repair, a verified no-change plan and teardown. The approved isolated Cloudflare installation is sufficient. Measure a baseline with 100 workspaces, ten viewers, five concurrent plans and 50,000 lines. Wrong results and hangs block release. Timing alone sets no pass threshold.

@@ -1,160 +1,89 @@
-# Core User Flows & Information Architecture (v1.0)
+# Core user flows
 
-This document maps the web UI navigation architecture, URL structure, and end-to-end user flows that bridge the 1.0 PRD ([prd-1.0.md](./prd-1.0.md)), the interactive HTML/Tailwind wireframes ([wireframes/index.html](./wireframes/index.html)), and the engineering design documents.
+These journeys describe what the operator should see, when a job can end and how to resume after an interruption. Use [chapter 10](../architecture/10-state-machines.md) for durable records and guards. The [validation record](../sprint/validation.md) distinguishes local demonstrations from hosted tests.
 
----
+## 1. Finding your work
 
-## 1. Web UI Information Architecture & Route Map
+| Place | Path | What you can do |
+| --- | --- | --- |
+| Workspaces and projects | `/workspaces`, `/projects/:id` | Search by name, project or tag. Create or edit within your grants. |
+| A workspace | `/workspaces/:id` | Inspect the last run and outputs. Review a lock, queue work or check upstream triggers. |
+| History and details | `/runs`, `/workspaces/:id/runs`, `/workspaces/:id/runs/:run` | Inspect a plan or apply, follow logs and act on the exact run. |
+| Workspace data | `/workspaces/:id/state`, `/workspaces/:id/variables` | Compare versions, inspect staged writes and review the sources of effective variables. |
+| Workspace settings | `/workspaces/:id/settings` | Set execution policy, change sharing and inspect permitted workload or GitHub callers. |
+| Automation | `/drift`, `/variables` | Review schedules, failed checks and reusable variable sets. |
+| Organization | `/general`, `/permissions`, `/oidc`, `/tokens`, `/audit`, `/github` | Configure the installation, users, teams, credentials and workflow trust as allowed. |
+| CLI consent | `/oauth/authorize` | Authorize the CLI login you started. There is no navigation link to this callback. |
 
-All routes run under TanStack Start with persistent left navigation, top breadcrumb + live sync indicator, and global `⌘K` Command Palette.
+Open the command palette with `⌘K` or `Ctrl+K`. Use a run link or exact ID to find work outside recent results. A link from a client may contain organization and workspace names. Terroir checks access and resolves it to the current workspace ID. An unavailable or unauthorized destination must not reveal other records.
 
-**Organization Sidebar Navigation:** The Organization section in the left sidebar exposes six focused destinations: `General` (simple `Local Bootstrap` vs `Cutover` status), `Projects & Permissions` (labeled `Permissions` without Tier 1/2/3 jargon), `OIDC` (Managed OIDC Issuer URL + provider configs only; no self-hosted JWKS, mint-rate, custody, or rotation metrics), `API Tokens`, `Audit Log`, and `GitHub` (GitHub Actions OIDC trust rules + recent token exchange / CI run log — see [08-github-actions-and-inbound-oidc.md](../architecture/08-github-actions-and-inbound-oidc.md)). **CLI Login** (`/oauth/authorize`) is a standalone consent screen (never in the sidebar), and **Break-Glass R2 recovery** is strictly an operator CLI/runbook procedure (never exposed in the Web UI).
+**Live** reports the directory connection. A log has its own connection. A missed update or a change of identity can close an open dialog and refresh the view. A conflict means someone changed the reviewed data. Reopen the dialog and check the new settings before saving. If access disappears, stop retrying and ask an administrator to check the grant.
 
-| Section | Route | Primary Screen / Wireframe | Key Real-Time Data (TanStack DB / `RunDO`) |
-| --- | --- | --- | --- |
-| **Workspaces** | `/` & `/workspaces` | [01-overview-workspaces.html](./wireframes/01-overview-workspaces.html) | `projects`, `workspaces`, `runs` (latest), `driftStatus`, `locks` |
-| **Workspace Detail** | `/projects/:project/workspaces/:workspace` | [02-workspace-overview.html](./wireframes/02-workspace-overview.html) | Workspace metadata, lock owner, drift health, outputs, run triggers DAG, Settings **GitHub Actions OIDC Callers** card (workspace + inherited project rules, `+ Allow Caller`, dry-run **Test OIDC Claims** simulator) |
-| **Run Detail & Console** | `/runs/:runId` | [03-run-detail-streaming.html](./wireframes/03-run-detail-streaming.html) | Run state machine (`OrgHubDO`) + live streaming ANSI/JSON logs (`RunDO` / R2) |
-| **State & Recovery** | `/workspaces/:workspace/state` | [04-state-versions-recovery.html](./wireframes/04-state-versions-recovery.html) | State versions (`serial`, `lineage`), server-redacted diff, non-destructive rollback, refused-state staging *(break-glass is CLI/runbook-only)* |
-| **Variables & Sets** | `/workspaces/:workspace/variables` & `/variable-sets` | [05-variables-and-sets.html](./wireframes/05-variables-and-sets.html) | Merged precedence view, write-only sensitive vars, Global/Project/Workspace sets |
-| **Drift & Schedules** | `/drift` | [06-drift-and-schedules.html](./wireframes/06-drift-and-schedules.html) | Org-wide drift health, drifted resource list, Workflow cron schedules, auto-pause alerts |
-| **Org -> General** | `/settings/general` | [09-github-vcs-and-bootstrap.html](./wireframes/09-github-vcs-and-bootstrap.html) | Organization metadata & simple `Local Bootstrap` vs `Cutover` status *(no Break-Glass UI)* |
-| **Org -> Projects & Permissions** | `/settings/permissions` | [07-rbac-teams-projects.html](./wireframes/07-rbac-teams-projects.html) | Cloudflare Access group mappings, `Permissions` grants across projects/workspaces (no Tier 1/2/3 jargon), effective access inspector |
-| **Org -> OIDC / API Tokens / Audit Log** | `/settings/oidc`, `/settings/tokens`, `/settings/audit` | [08-oidc-security-keys.html](./wireframes/08-oidc-security-keys.html) | Managed OIDC Issuer URL (`https://oidc.cloudflare.com/accounts/<ACCOUNT_ID>`) + AWS/GCP/Custom provider configs (no self-hosted JWKS, mint-rate/custody/rotation metrics; KEK rotation deferred to v1.1), User/Team/Org API tokens, R2 Audit Log |
-| **Org -> GitHub** | `/settings/github` | [09-github-vcs-and-bootstrap.html](./wireframes/09-github-vcs-and-bootstrap.html) | GitHub Actions OIDC trust rules (`github_oidc_trust_rules`) + recent token exchange & CI run log (`timestamp`, `repo/ref`, `matched rule`, `workspace`, `triggered run`, `status`, `latency`) |
-| **CLI OAuth Login** *(Standalone)* | `/oauth/authorize` | [10-cli-login-device-auth.html](./wireframes/10-cli-login-device-auth.html) | Standalone PKCE consent screen (not in sidebar): Cloudflare Access identity + loopback redirect |
+## 2. From installation to recovery
 
----
+### Flow 1 · Install and transfer ownership
 
-## 2. Core User Flows
+1. Start with a private working directory, a dedicated account or isolated namespace and a controlled hostname. Follow [the installer](../../infra/bootstrap/README.md). Generate a root, escrow the seed separately and record its fingerprint. Never commit local state, tokens, receipts or the seed.
+2. Provision infrastructure, load the seed, deploy the services and attach the domain. Run the external probe before sending credentials. Expect browser redirects, public discovery and a machine-readable denial for an invalid bearer. A redirect on a machine path is a configuration error.
+3. Configure the organization while the temporary credential is live. Verify that `platform-bootstrap` is remote, fixed in its project, and has no speculative plan or automatic apply. Revoke the initial platform and operator credentials. Reconcile any uncertain step from its receipt before resuming.
+4. Sign in as owner and migrate under a writer fence. Verify the migrated bytes and destination using the [cutover checks](../../infra/bootstrap/README.md#migrate-once). Request a normal remote run and expect zero changes. A plain speculative `terraform plan` is intentionally disabled here. Stop if the plan changes anything.
+5. Protect the repository before enabling a merge rule. Anyone able to change the merged configuration can run code with credentials held in bootstrap state. Only the organization owner can approve the resulting apply.
 
-### Flow 1: Day-0 Bootstrap, Backend Cutover & Break-Glass Recovery
+**After a lockout**, fence writers independently. Identify the exact version and digest from external receipts and audit. Follow [offline recovery](../../apps/cli/README.md) with scoped read access and the escrowed seed. Stop on a missing marker, contradictory history or uncertain head. Work from a protected copy, repair under a lock and check a no-change plan before restoring access to writers.
 
-```mermaid
-flowchart LR
-    A["1. cf CLI login & API token"] --> B["2. Local terraform apply<br/>(bootstrap repo, local state)"]
-    B --> C["3. Provisions Cloudflare infra:<br/>Workers, D1, R2, Secrets Store KEK,<br/>Access, Containers, bootstrap workspace"]
-    C --> D["4. Flip backend.tf to cloud {}<br/>terraform init"]
-    D --> E["5. Self-Hosted GitOps<br/>PR -> Speculative Plan -> Merge -> Apply"]
-    E -.->|"Lockout / Access misconfig"| F["Break-Glass CLI:<br/>Decrypt state from R2 w/ KEK<br/>-> Local repair apply"]
-    F -.-> E
-```
+### Flow 2 · Sign in and make the first change
 
-### Flow 2: `terraform login` (Cloudflare Access SSO + OAuth2 PKCE)
+1. Follow the [local walkthrough](../../README.md#try-it-locally) with synthetic data or use the real installation hostname. In **Workspaces**, create a remote workspace in a permitted project. Confirm the name in the `cloud` block.
+2. Run `terraform login HOST`. The CLI opens a browser. Complete Access sign-in, verify the host and user, and approve the pending login. The CLI redeems the one-time code over its loopback callback and stores a user credential. If the code expires or the callback fails, start a new login.
+3. Run `terraform init` and `terraform plan`. Follow the run link. A speculative plan cannot be promoted. For an exact saved plan use `terraform plan -out=FILE` followed by `terraform apply FILE`. A changed state or input invalidates the saved plan.
+4. Run `terraform apply` for a normal plan. Review the target, inputs, counts and logs. With state-read permission, open **Review proposed changes** to see the affected objects and top-level attribute names. Values and quoted instance keys are hidden in this view. Approve once, in the CLI or the browser. Open **State** to check the serial and digest, then verify `terraform output`. A workspace in local mode stores the checkpoint without a remote run.
 
-```mermaid
-sequenceDiagram
-    actor Dev as Developer CLI (tf >1.17)
-    participant Browser as Browser
-    participant Access as Cloudflare Access
-    participant Worker as Control Plane Worker
-    participant D1 as D1 (Tokens & Audit)
+Use an explicit target variable for deployment selection. The injected HTTP backend makes `terraform.workspace` equal to `default` during a remote phase.
 
-    Dev->>Worker: GET /.well-known/terraform.json (Access Bypass)
-    Worker-->>Dev: login.v1 { authz: /oauth/authorize, token: /oauth/token, ports }
-    Dev->>Browser: Open /oauth/authorize?code_challenge=...&redirect_uri=http://127.0.0.1:PORT/login
-    Browser->>Access: Authenticate via Org IdP (SSO / MFA)
-    Access->>Worker: Forward with Cf-Access-Jwt-Assertion header
-    Worker->>Worker: Verify Access JWT against cdn-cgi/access/certs
-    Worker-->>Browser: Render CLI Consent Screen (Wireframe #10)
-    Browser->>Worker: POST /oauth/authorize (Approve)
-    Worker->>D1: Store short-lived PKCE auth code (60s TTL)
-    Worker-->>Browser: 302 Redirect -> http://127.0.0.1:PORT/login?code=...&state=...
-    Dev->>Worker: POST /oauth/token (code + code_verifier, Access Bypass)
-    Worker->>D1: Verify PKCE SHA-256, mint User API Token (store SHA-256 hash), audit log
-    Worker-->>Dev: { access_token: "tfc_u_..." }
-```
+### Flow 3 · Plan a pull request and hand off an apply
 
-### Flow 3: GitHub Actions Inbound OIDC -> PR Speculative Plan -> Merge -> Approval / Auto-Apply
+1. An owner configures separate plan and merge rules. Check the repository and owner IDs, event, exact workflow, audience, ref, environment and target. Use **Test claims** with synthetic decoded claims. A simulation issues no token.
+2. Protect the repository and checkout. The [example workflow](../../actions/README.md) limits PRs to trusted contributors on same-repository branches. Administrators decide which authors, workflows and refs can obtain a proof. Planning runs arbitrary code with state and input access.
+3. The action obtains fresh GitHub proof, exchanges it for bounded access, uploads the selected configuration and publishes the run link. The speculative job ends after its result. Optional comments or checks contain counts and a link. Never paste a bearer, signed URL or raw plan into a PR.
+4. A protected push queues a new run. Under manual policy the job completes when the plan and link are available. The operator reviews and approves in Terroir later. A deadline before the plan is ready leaves an incomplete job with a link. Inspect the existing run before retrying.
+5. For an ordinary workspace with explicit automatic approval, follow the same run through apply. A lost confirmation reply is an unknown outcome. Never submit a second approval just because the first response went missing. Bootstrap accepts only the protected-merge, owner-approved flow.
 
-*(Full specification: [08-github-actions-and-inbound-oidc.md](../architecture/08-github-actions-and-inbound-oidc.md))*
+### Flow 4 · Diagnose drift and downstream work
 
-```mermaid
-sequenceDiagram
-    actor Dev as Developer
-    participant GHA as GitHub Actions<br/>(actions/terroir-run)
-    participant Worker as Control Plane Worker<br/>(/api/v1/ci & /api/v2/*)
-    participant WSDO as WorkspaceDO
-    participant WF as RunWorkflow
-    participant Runner as Cloudflare Container
-    participant RunDO as RunDO
-    participant UI as Web UI (TanStack DB)
+In **Drift & schedules**, select a workspace with an applied configuration. Set a UTC check schedule or request a check now. A refresh-only plan reads the applied configuration. Inspect the plan and affected resources. A failed check preserves the last known drift. After five failures, repair the cause and explicitly resume the paused schedule.
 
-    Dev->>GHA: Open / Push PR #482 (native GHA paths: filter)
-    GHA->>Worker: POST /api/v1/ci/token-exchange (GitHub OIDC RS256 JWT)
-    Worker->>Worker: Verify JWT against GitHub JWKS + match D1 github_oidc_trust_rules
-    Worker-->>GHA: 200 OK { token: "tfc_ci_...", expires_in: 900 }
-    GHA->>Worker: POST /api/v2/workspaces/:id/configuration-versions + PUT tarball (Bearer tfc_ci_)
-    GHA->>Worker: POST /api/v2/runs (speculative=true, Bearer tfc_ci_)
-    Worker->>WSDO: Enqueue Speculative Run (bypasses write lock)
-    WSDO-->>UI: Push run delta via OrgHubDO WebSocket
-    Worker->>WF: Start RunWorkflow(speculative=true)
-    WF->>Runner: Start Phase (Plan) w/ decrypted vars + Gateway-exchanged STS creds (plan phase; no raw OIDC JWT)
-    Runner->>RunDO: Stream chunked plan output
-    RunDO-->>UI: Live ANSI/JSON console stream
-    Runner-->>WF: Plan complete (+3 ~2 -1), flush logs & JSON plan to R2
-    GHA->>Worker: GET /api/v2/plans/:id/json-output (Bearer tfc_ci_)
-    GHA->>GHA: Post native GitHub Check Run & upsert PR summary comment (using GITHUB_TOKEN)
-    Dev->>GHA: Merge PR #482 to main
-    GHA->>Worker: POST /api/v1/ci/token-exchange -> tfc_ci_ -> upload Config Version + POST /api/v2/runs
-    Worker->>WSDO: Enqueue Mutating Run (acquires FIFO workspace lock)
-    WF->>Runner: Execute Plan Phase -> Save encrypted plan binary to R2
-    alt Auto-Apply Disabled
-        WF->>WF: step.waitForEvent("run_decision") [zero idle compute]
-        UI->>Worker: Approver clicks "Confirm & Apply" (RBAC verified)
-        Worker->>WF: sendEvent("run_decision", { action: "confirm" })
-    else Auto-Apply Enabled & Changes Present
-        WF->>WF: Auto-advance to Apply Phase
-    end
-    WF->>Runner: Start Phase (Apply) w/ saved plan + Gateway-exchanged STS creds & refresh URI (apply phase; no raw OIDC JWT)
-    Runner->>WSDO: Commit encrypted state to R2 -> transactionSync(serial+1)
-    WSDO->>WSDO: Release lock + evaluate downstream Run Triggers (if state delta)
-    WSDO-->>UI: Push applied state + trigger child workspace runs
-```
+Use **Queue remediation** to review a fresh plan. Checking drift does not apply it. An ordinary scheduled run has a separate clock and explicit approval setting. If both are due in the same minute, the scheduled run goes first and the drift slot stays due.
 
-### Flow 4: Scheduled Drift Detection & Remediation
+Configure a trigger on the downstream workspace. Only a changed, successfully applied upstream version qualifies. A cycle or a disabled edge cannot authorize new work. Inspect failed deliveries before choosing **Retry delivery**. A manual retry or changed target requires review.
 
-```mermaid
-flowchart TD
-    S["Cloudflare Workflow Cron Schedule<br/>(per-workspace interval)"] --> Q["Enqueue refresh-only Drift Check<br/>(non-blocking, no write lock)"]
-    Q --> R["Ephemeral Container:<br/>terraform plan -refresh-only -json"]
-    R --> C{"Exit / Drift Result?"}
-    C -->|"No changes"| H["Mark workspace Healthy<br/>Reset consecutive_failures = 0"]
-    C -->|"Changes detected"| D["Mark workspace Drifted<br/>Store redacted drifted resource list<br/>Push live alert to Drift Dashboard"]
-    C -->|"Error"| E["Preserve prior Drift state<br/>Increment consecutive_failures"]
-    E --> P{"failures >= threshold?"}
-    P -->|"Yes"| PAUSE["Auto-pause schedule + alert Admin"]
-    P -->|"No"| NEXT["Retry on next schedule tick"]
-    D --> REM["Operator clicks 'Queue Remediation Run'<br/>-> Standard Plan -> Approval -> Apply"]
-```
+### Flow 5 · Resolve a lock or an uncertain apply
 
-### Flow 5: State Lock Contention, Interrupted Run & Non-Destructive Rollback
+| Observation | Safe next decision |
+| --- | --- |
+| A client holds the lock | Identify the holder, reason and current generation. Stop the writer first. A normal unlock belongs to the holder. Use an authorized force-unlock only against the exact stale lock. |
+| A plan is waiting | Review, confirm or discard. A normal plan can hold the next writer position. A saved plan will rejoin the queue. |
+| A phase is executing | Request **Cancel run**. If still executing after 30 seconds, an authorized admin may choose **Force cancel**. Verify termination. |
+| A stop is unverified | Keep writers fenced. Confirmation of a cancel request proves only that the request was accepted. Account for any issued provider credentials. |
+| An apply is uncertain | Compare actual infrastructure with the last confirmed checkpoint and any staged bytes. Record the receipt, head and reason. A provider can change infrastructure before Terraform writes state. |
+| A staged file is diagnostic only | An administrator with state-read permission can download it in a protected environment. Reconcile resources before repairing state. A rejected checkpoint never becomes current automatically. |
+| A previous state was correct | Review the redacted comparison. A rollback creates a new version. It leaves the real resources untouched. |
 
-```mermaid
-flowchart TD
-    INC["Interrupted Apply or Refused State Write"] --> STAGE["WorkspaceDO stages refused/partial state<br/>(encrypted in R2) + preserves Lock"]
-    STAGE --> INSPECT["Operator opens State & Recovery Screen<br/>(Wireframe #04)"]
-    INSPECT --> CHOICE{"Operator Action<br/>(requires manage_state_rollback)"}
-    CHOICE -->|"Inspect Diff"| DIFF["View Server-Computed Redacted Diff<br/>between Serial #N and #N-1"]
-    CHOICE -->|"Force Unlock"| UNLOCK["Audited Force-Unlock in WorkspaceDO<br/>(with required reason)"]
-    CHOICE -->|"Rollback"| ROLL["Non-Destructive Rollback to Serial #K<br/>Writes new R2 blob + commits Serial #(N+1)<br/>Original history preserved + Audit Log entry"]
-```
+For a stopped uncertain apply, a workspace admin or an owner may choose **one** of the following. Bootstrap requires the owner.
 
----
+- **Adopt** a verified eligible checkpoint under a fresh fence. Check the new serial and confirm the publication marker.
+- **Reconcile without retry** when the recorded state is appropriate. Record the evidence and reason before reopening the workspace.
+- **Retry with fresh plan** after explicitly accepting the possibility of duplicate or untracked resources, even if reconciliation is incomplete. Inspect the linked new run. The old receipt remains closed.
 
-## 3. Wireframe Index & Interactive Prototype
+If the reviewed head or incident has changed, stop and read again. Unlocking alone never approves another apply.
 
-Open [docs/product/wireframes/index.html](./wireframes/index.html) in any browser to explore the complete clickable prototype (no build step required):
+### Flow 6 · Share outputs deliberately
 
-- **Shared Shell & Controls:** Persistent left navigation, `⌘K` Command Palette, Dark/Light theme toggle, live sync latency indicator, and interactive modals/drawers on every screen.
-- **10 Core Product Screens:**
-  1. [01-overview-workspaces.html](./wireframes/01-overview-workspaces.html) — Workspaces & Projects Overview
-  2. [02-workspace-overview.html](./wireframes/02-workspace-overview.html) — Workspace Detail, Outputs, Lock & Run Triggers DAG
-  3. [03-run-detail-streaming.html](./wireframes/03-run-detail-streaming.html) — Run Detail, Live Streaming Log Console & Approval Gate
-  4. [04-state-versions-recovery.html](./wireframes/04-state-versions-recovery.html) — State Versions, Redacted Diff & Rollback Recovery
-  5. [05-variables-and-sets.html](./wireframes/05-variables-and-sets.html) — Variables, Precedence Inspector & Variable Sets
-  6. [06-drift-and-schedules.html](./wireframes/06-drift-and-schedules.html) — Drift Detection Dashboard & Workflow Schedules
-  7. [07-rbac-teams-projects.html](./wireframes/07-rbac-teams-projects.html) — Projects, Teams & Permissions (`Projects & Permissions`, no Tier 1/2/3 jargon)
-  8. [08-oidc-security-keys.html](./wireframes/08-oidc-security-keys.html) — OIDC (Managed Issuer URL + Provider Configs), API Tokens & Audit Log *(KEK rotation deferred to v1.1)*
-  9. [09-github-vcs-and-bootstrap.html](./wireframes/09-github-vcs-and-bootstrap.html) — Organization `General` (`Local Bootstrap` vs `Cutover` status) & `GitHub` (OIDC Trust Rules + Recent Exchange / CI Run Log)
-  10. [10-cli-login-device-auth.html](./wireframes/10-cli-login-device-auth.html) — Standalone `terraform login` PKCE Authorization Flow *(not in sidebar)*
+Open **Settings → Output sharing** on the producer. Prefer named consumers. Organization or project scope follows membership and replaces the explicit list. **All approved outputs include sensitive values.** Treat the downstream code, state and readers as trusted. A normal `tfe_outputs` data source can write those values into consumer state. Use the ephemeral resource for supported ephemeral contexts. Revoking the grant stops future reads. It does not recall previously copied values.
+
+### Flow 7 · Approve a service token change
+
+On the bootstrap run use **Review proposed changes**. Compare the token resource, related grants and proposed replacements with the reviewed commit. Terraform stores service tokens in state. An organization owner can delegate permission to change team and organization tokens in the approval dialog. Leave it clear for other runs. The choice is audited and expires with the phase. A retry always needs a fresh approval.
+
+## 3. Design references
+
+The [original interactive prototype](wireframes/index.html) illustrates the design direction. Its sample identities, settings, timestamps, navigation and success states are illustrative. Use the routes and safeguards above for actual operation. See [the current web application](../../apps/web/README.md) for synchronization behavior.

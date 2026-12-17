@@ -4,6 +4,14 @@ A run has a user-visible status. It also has a queue position, a runner receipt,
 
 This is the implementation map. [Chapter 09](09-implementation-contracts.md) defines the requirements. Prefer a guarded row update or a pure transition function at the owner of each decision. Do not add a parallel status field to describe a state already determined by a unique row, an immutable marker or a time bound.
 
+| Question | Consult | Why the other signals cannot decide it |
+| --- | --- | --- |
+| Can this phase start? | [Run decision](#run-and-workspace), [workspace grant](#admission-and-recovery), pins and live permissions | A Workflow event can be delivered twice |
+| Did this attempt already execute? | [Durable receipt](#runner-and-credential-lifetimes) and daemon result | A lost network reply proves nothing about execution |
+| Can another writer proceed? | [Lock, recovery generation and publication fence](#state-writes-and-archive-publication) | A stopped job or an unlocked browser view cannot resolve uncertainty |
+| May the GitHub job exit? | [Action observer](#job-handoff) | The job ends before a person approves a manual run |
+| Which state may be restored? | [Committed chain and independent proof](../../apps/cli/README.md) | Staging a valid object never makes it current |
+
 ## Run and workspace
 
 [RunDO](../../apps/control-plane/src/runs/actor.ts) persists the result of [nextRun](../../packages/domain/src/run.ts). Invalid events yield no next state. Timestamps and alarms are persisted with the transition. A Workflow starts a phase by receipt. Alarms inspect the same attempt after a lost response. Approval is idle in the actor and requires no open HTTP connection or running container.
@@ -39,8 +47,10 @@ stateDiagram-v2
 | Accept a run | Resolve workspace, permission, uploaded configuration, mode, options and recovery generation | Immutable input references, encrypted overrides, creator, policy, plan and apply receipt IDs |
 | Start a phase | Reauthorize the principal. Check the workspace grant, current head, generation, variable revision and cloud grant epochs | The dispatched receipt, phase and token hash. A duplicate start inspects that receipt |
 | Finish a plan | A speculative plan cannot apply. A saved plan parks without a writer lease. A normal apply-capable plan transfers its FIFO position | Saved plan, configuration and provider lock digests, Terraform version, platform, image and pinned state |
-| Confirm | Recheck permission, pins, stop decision, deadline and optional comment policy. Bootstrap requires the human owner | One approver decision. The apply also checks pins under its dispatch fence |
+| Confirm | Recheck permission, pins, stop decision, deadline and optional comment policy. Bootstrap requires an owner and explicit consent for service token changes | One approver decision captures any token delegation. The apply also checks pins under its dispatch fence |
 | Finish | Record the phase result, settle its workspace claim, publish decisions and notify automation | Terminal status, timestamps and retryable publication work. Replaying a completion cannot authorize another apply |
+
+A successful plan awaiting review durably sets `pendingPlanEvent`. [Decision publication](../../apps/control-plane/src/runs/actor.ts) retries the same event ID and original finish time even if approval already advanced the run. A missed audit reply cannot produce another approval. At planning, handoff and dispatch check the current admission, including the GitHub subject and rule where applicable. The automatic trigger decision can be downgraded to manual before approval. A changed destination after automatic approval prevents dispatch.
 
 ### Admission and recovery
 
@@ -77,7 +87,23 @@ The [daemon](../../containers/tf-runner/src/main.ts) deduplicates by receipt ins
 | Queue row | 24 hours, renewed on observation | Waiting and unused grants can expire. Recheck the persisted row on wake |
 | Manual decision | 7 days, configurable from 1 to 30 | Expiry discards the plan. Self-approval is allowed for an authorized user |
 | Plan / apply | 60 / 120 minutes. Apply is configurable from 1 to 1,440 | Deadline requests a stop. A five-minute outer margin bounds phase credentials and recovery transport. Closing revokes normal authority earlier |
+| Signed log read | Three hours. For an unfinished apply use the larger of three hours and the timeout plus one hour | A reader may fetch a fresh phase URL. Recheck current authority on each read. No link extends the retention period |
 | Closed outputs of a run | 30 days, configurable | Mark expired before deleting logs and saved-plan artifacts in batches. Keep recovery evidence, active references, state and audit history |
+
+### Job handoff
+
+The [Action observer](../../actions/terroir-run/src/lifecycle.ts) can miss intermediate run transitions. Each poll is interpreted against the job's own mode.
+
+| Job | Observation | Decision |
+| --- | --- | --- |
+| Speculative | Finished without an apply | Success. A confirmable or applied result is inconsistent and ends incomplete |
+| Manual | Reviewable plan, approval in progress or applied | Publish the result and link. The job can finish without an apply |
+| Automatic | Reviewable plan with confirmation available | Enter `applying` before sending one approval. Follow the existing run |
+| Applying | Stale approval prompt | Continue polling. Do not approve again |
+| Any | Error, cancellation or discard | Fail with the terminal outcome |
+| Any | Deadline, unrecognized status, lost confirmation reply or inconsistent result | Mark incomplete. Keep the known run link and inspect it before another job |
+
+Renew a bearer only from a fresh proof matching the original identity and permission. A completed manual handoff leaves no cancellation for the post hook. A changed trust rule can still invalidate a later confirmation. See [the workflow guide](../../actions/README.md#read-the-result).
 
 ## State writes and archive publication
 
@@ -100,16 +126,24 @@ Only the commit edge changes the head. Recheck holder, permissions, generation, 
 
 Each reserved object has a wrapped key bound to its bucket, key and exact bytes. The immutable envelope can exist before the body. Alarms reconcile incomplete writes and retry the outbox. Keep publication fenced until the required marker exists. The [offline reader](../../apps/cli/README.md) checks a continuous authenticated chain against an independently known head. Missing or contradictory evidence stops recovery. Neither the newest object name nor a valid decryption is a commit.
 
+The [maintenance alarm](../../apps/control-plane/src/state/actor.ts) retries the committed head first, then rotates bounded pages of pending writes, outbox work, aborts, auxiliary failures and scratch objects. A blocked first page cannot starve every later item. A late body found after expiry can become staged evidence. A missing body after the grace period can be fenced as aborted. An alarm can never choose a new head from expired bytes.
+
+Log protection is an independent, monotonic decision. The [workspace](../../apps/control-plane/src/state/admission.ts) records protection before a sensitive apply can mutate anything. A checkpoint containing sensitive metadata also turns it on. Existing state without a recorded policy defaults to protected. Removing a variable or rolling back does not prove old values have gone. The [runner](../../containers/tf-runner/src/phase.ts) projects machine events to safe progress and counts for protected phases, including sensitive plan inputs. [Display of a saved plan](../../apps/control-plane/src/runs/display.ts) has separate state-read authorization and a limited redacted renderer. Raw state and machine-readable plans are confidential.
+
 ## Configuration, directory and automation
 
 | Owner | Lifecycle and invariant |
 | --- | --- |
 | [Configuration](../../apps/control-plane/src/runs/configuration.ts) | Reserve → upload → publish digest → optionally queue by deterministic ID. A reservation expires in 15 minutes. Reads cannot renew it. Automatic dispatch expires 15 minutes after acceptance. Repair publication after that deadline without starting a run. A repeated PUT must agree on bytes. Only a non-speculative, non-provisional upload can advance latest. A successful applied configuration is the independent default for browser reruns and drift |
-| [Directory](../../apps/control-plane/src/directory/store.ts) | A revision guards rename, move and deletion. Delete reserves a token, fences the actor and removes the directory row. A conflict releases the reservation. A lost acknowledgement resumes with the same token. Project moves clear project-bound gateway grants |
+| [Directory](../../apps/control-plane/src/directory/store.ts) | A revision guards rename, move and deletion. Browser dialogs submit the revision originally displayed. A stale snapshot requires another review. Delete reserves a token, fences the actor and removes the directory row. A conflict releases the reservation. A lost acknowledgement resumes with the same token. Project moves clear project-bound gateway grants |
+| [History index](../../apps/control-plane/src/runs/references.ts) | Reserve an append position → compare and publish → acknowledge. Only a committed full page can roll over. A lost reply checks the same ordinal in the immutable earlier page before appending. Read a single linked chain per workspace for each request |
+| [Output sharing](../../apps/control-plane/src/directory.ts) | Explicit consumers, current project or entire organization. Broad sharing clears named grants. A return to explicit mode starts empty. Browser replacement requires the reviewed revision and the complete prior set. A no-op grant preserves the revision. A project move changes effective sharing on the next access |
 | [Variables](../../apps/control-plane/src/variables/resolve.ts) | Create, replace, change metadata or delete by revision. A metadata edit preserves a write-only value. Attachment updates depend on the winning set revision. A changed effective revision invalidates a plan. Decrypt only for the live phase |
-| [Schedule](../../apps/control-plane/src/automation/lifecycle.ts) | Idle → claim earliest UTC slot → dispatch → observe run → complete by matching slot. Scheduled wins a tie. Only its cursor advances. A crash resumes pending work before examining the next slot. Five failures pause the schedule. Preserve known drift evidence on failure |
+| [Schedule](../../apps/control-plane/src/automation/lifecycle.ts) | Idle → claim earliest UTC slot → dispatch → observe run → complete by matching slot. Scheduled wins a tie. Only its cursor advances. A crash resumes pending work before examining the next slot. Five failures pause the schedule and invalidate a stale editor. Preserve known drift evidence on failure |
 | [Run trigger](../../apps/control-plane/src/automation.ts) | Successful state change → unique edge and upstream delivery → two-minute lease → acknowledged or delayed. Expired leases can be reclaimed. After five failures expose an explicit retry. Keep the original run key. A manual retry or changed destination requires approval |
 | [Deployment](../../apps/control-plane/MAINTENANCE.md) | Open → draining → ready → open. The same persisted revision must cover every clean page. New admissions check the primary gate inside the actor barrier. Existing writers can checkpoint, stop and release. Errors, partial scans and unverified stops block deployment |
+
+The provider treats one missing-configuration error as a successful destroy. A [workspace](../../apps/control-plane/src/state/actor.ts) must prove it is pristine before emitting it. A reservation or unconfirmed archive is evidence of work. Separately, an absent or zero-byte provider lock on a valid built-in-only plan pins the empty digest with no artifact key. A missing object for a nonempty lock fails verification.
 
 ## Identity, delegation and audit
 
