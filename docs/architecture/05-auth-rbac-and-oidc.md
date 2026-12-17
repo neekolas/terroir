@@ -39,7 +39,7 @@ A session bookmark gives a lower bound on the writes a reader has observed. Anot
 
 ### 2.3 Bounded D1 schema (identity, RBAC directory, tokens & OIDC)
 
-Use the [migrations](../../apps/control-plane/migrations/) in order. The [identity schema](../../apps/control-plane/migrations/0002_identity.sql) stores users, team relationships, grants, token hashes, OAuth codes, GitHub trust and replay records, and day-zero revocations. Later migrations add [delegated roles](../../apps/control-plane/migrations/0008_identity_roles.sql), [gateway activations](../../apps/control-plane/migrations/0007_gateway.sql) and [revocation on workspace moves](../../apps/control-plane/migrations/0012_gateway_membership.sql). D1 holds neither cloud session credentials nor the audit archive.
+The [initial schema](../../apps/control-plane/migrations/0001_initial.sql) stores users, delegated roles, team relationships, grants, token hashes, OAuth codes, GitHub trust and replay records, and day-zero revocations. A trigger revokes gateway grants when a workspace moves to another project. D1 holds neither cloud session credentials nor the audit archive.
 
 The [control plane](../../apps/control-plane/src/artifacts.ts) uses the Secrets Store seed to unwrap per-object R2 customer keys. The [X-Wing envelope](../../packages/crypto/src/index.ts) binds the bucket, object key and expected content. A bucket reader also needs the key material to recover state. A trusted run can read decrypted state through the backend without receiving R2 credentials or keys. Restrict both kinds of access.
 

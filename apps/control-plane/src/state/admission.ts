@@ -55,20 +55,22 @@ export class Admission extends Records {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS admission(
-      position INTEGER PRIMARY KEY,receiptId TEXT NOT NULL UNIQUE,runId TEXT NOT NULL, phase TEXT NOT NULL,
-      speculative INTEGER NOT NULL,state TEXT NOT NULL,tokenHash TEXT,expires INTEGER NOT NULL,headId TEXT
-    ); CREATE INDEX IF NOT EXISTS admission_expiry ON admission(expires);
+      position INTEGER PRIMARY KEY,
+      receiptId TEXT NOT NULL UNIQUE,
+      runId TEXT NOT NULL,
+      phase TEXT NOT NULL,
+      speculative INTEGER NOT NULL,
+      state TEXT NOT NULL,
+      tokenHash TEXT,
+      expires INTEGER NOT NULL,
+      headId TEXT,
+      transferredFrom TEXT
+    );
+    CREATE INDEX IF NOT EXISTS admission_expiry ON admission(expires);
     CREATE INDEX IF NOT EXISTS admission_run ON admission(runId);
     CREATE INDEX IF NOT EXISTS admission_executing ON admission(position) WHERE state IN ('dispatched','closing');
     CREATE INDEX IF NOT EXISTS admission_queue ON admission(position) WHERE state IN ('waiting','granted','dispatched');
     CREATE INDEX IF NOT EXISTS admission_live ON admission(position) WHERE state!='closed' AND speculative=0;`);
-    if (
-      !this.sql
-        .exec("PRAGMA table_info(admission)")
-        .toArray()
-        .some((column) => column.name === "transferredFrom")
-    )
-      this.sql.exec("ALTER TABLE admission ADD COLUMN transferredFrom TEXT");
     // Transfer is the sole identity change: replace a dispatched plan
     // with its apply grant at the same position and tombstone the plan.
     this.sql.exec(`CREATE TRIGGER IF NOT EXISTS admission_initial BEFORE INSERT ON admission
@@ -359,7 +361,7 @@ export class Admission extends Records {
     return this.liveReceipt(receiptId, phase)?.runId === runId;
   }
   protected protectedLogs() {
-    // An older installation has no provenance for its existing state.
+    // State without recorded provenance must keep its logs protected.
     return this.kv.get<boolean>("logs:protected") ?? this.current !== null;
   }
   executionPolicy(runId: string, phase: Phase, receiptId: string) {

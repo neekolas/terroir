@@ -46,16 +46,16 @@ OrgHubDO sends a sequence and an invalidation. On connection or a gap, reread th
 
 ### 4.1 Bounded D1 schema
 
-Apply the checked-in [migrations](../../apps/control-plane/migrations/) in filename order, including later alterations. The numbering has gaps. Keep constraints and triggers there so installs and upgrades use the same SQL.
+The [initial D1 schema](../../apps/control-plane/migrations/0001_initial.sql) creates the complete directory and its guards on first install. The installer and [SQLite test fixtures](../../tests/d1.ts) apply the same files in order.
 
-| Migrations | Records and guards |
+| Area | Records and guards |
 | --- | --- |
-| [0001](../../apps/control-plane/migrations/0001_directory.sql), [0013](../../apps/control-plane/migrations/0013_project_names.sql) | Organization defaults, project and workspace names, revisions, deletion tokens and output consumers. |
-| [0002](../../apps/control-plane/migrations/0002_identity.sql), [0008](../../apps/control-plane/migrations/0008_identity_roles.sql) | Users, roles, teams, memberships, grants, trust rules, replay IDs, API token hashes, login codes and bootstrap revocations. |
-| [0005](../../apps/control-plane/migrations/0005_variables.sql) | Variable-set metadata, attachments and workspace move guards. |
-| [0006](../../apps/control-plane/migrations/0006_automation.sql), [0009](../../apps/control-plane/migrations/0009_automation_cursors.sql), [0010](../../apps/control-plane/migrations/0010_drift.sql), [0014](../../apps/control-plane/migrations/0014_schedule_claims.sql) | Schedule cursors, the policy and revision of each pending claim, drift evidence, trigger edges and outstanding deliveries. Acknowledgement removes a delivery. |
-| [0007](../../apps/control-plane/migrations/0007_gateway.sql), [0012](../../apps/control-plane/migrations/0012_gateway_membership.sql) | Gateway grant epoch and manifest digest. A project move deletes the workspace grants. |
-| [0011](../../apps/control-plane/migrations/0011_maintenance.sql) | Deployment gate and scan revision. |
+| Organization and workspaces | Organization defaults, project and workspace names, revisions, deletion tokens and output consumers. |
+| Identity and authorization | Users, roles, teams, memberships, grants, trust rules, replay IDs, API token hashes, login codes and bootstrap revocations. |
+| Variable sets | Metadata, attachments and workspace move guards. |
+| Schedules and run triggers | Schedule cursors, the policy and revision of each pending claim, drift evidence, trigger edges and outstanding deliveries. Acknowledgement removes a delivery. |
+| Cloud grants | Gateway grant epoch and manifest digest. A project move deletes the workspace grants. |
+| Deployment gate | Maintenance state and scan revision. |
 
 Look up `api_tokens` by ID, compare `kind` and the SHA-256 `hash` of the entire bearer, check expiry and resolve the current subject. A token is returned once. `last_used` updates when missing or over five minutes old. It is approximate. Executor token hashes live with phase receipts. D1 has no per-run archive, keyring or audit segment manifest.
 

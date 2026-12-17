@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import * as fc from "fast-check";
 import { test, vi } from "vitest";
@@ -10,11 +9,7 @@ import { WorkspaceDO } from "../../apps/control-plane/src/state/actor";
 import type { WritingTicket } from "../../apps/control-plane/src/state/snapshot";
 import { withUpload } from "../../apps/control-plane/src/state/stream";
 import { id, type Env, type Principal } from "../../apps/control-plane/src/platform";
-
-const schema = readFileSync(
-  new URL("../../apps/control-plane/migrations/0011_maintenance.sql", import.meta.url),
-  "utf8",
-);
+import { directorySchema } from "../d1";
 
 vi.mock("cloudflare:workers", () => ({
   DurableObject: class {
@@ -81,7 +76,7 @@ function host(db: DatabaseSync) {
 }
 
 function workspaceHost(db: DatabaseSync) {
-  db.exec(schema);
+  db.exec(directorySchema);
   const session = { prepare: (text: string) => ({ first: () => db.prepare(text).get() }) };
   const { ctx } = host(db);
   const env = { DB: { withSession: () => session } } as unknown as Env;

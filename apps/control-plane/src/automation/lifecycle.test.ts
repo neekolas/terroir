@@ -1,7 +1,7 @@
-import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import * as fc from "fast-check";
 import { expect, test } from "vitest";
+import { directorySchema } from "../../../../tests/d1";
 import {
   scheduleStep,
   claimSlot,
@@ -22,16 +22,7 @@ import {
 
 function setup() {
   const db = new DatabaseSync(":memory:");
-  for (const migration of [
-    "0001_directory",
-    "0006_automation",
-    "0009_automation_cursors",
-    "0010_drift",
-    "0014_schedule_claims",
-  ])
-    db.exec(
-      readFileSync(new URL("../../migrations/" + migration + ".sql", import.meta.url), "utf8"),
-    );
+  db.exec(directorySchema);
   db.exec(`INSERT INTO workspaces(id,name,project_id,settings)
     SELECT 'ws','source',id,'{"assessmentsEnabled":true,"globalRemoteState":false,"projectRemoteState":false}' FROM projects;
     UPDATE schedules SET checked=0;`);

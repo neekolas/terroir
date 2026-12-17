@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import * as fc from "fast-check";
 import { Hono } from "hono";
 import { expect, test, vi } from "vitest";
+import { directorySchema } from "../../../../tests/d1";
 import type { AppEnv, Env } from "../platform";
 import {
   activeUserQuery,
@@ -23,10 +23,7 @@ vi.mock("cloudflare:workers", () => ({
 
 function directory() {
   const db = new DatabaseSync(":memory:");
-  for (const migration of ["0002_identity", "0008_identity_roles"])
-    db.exec(
-      readFileSync(new URL("../../migrations/" + migration + ".sql", import.meta.url), "utf8"),
-    );
+  db.exec(directorySchema);
   return db;
 }
 
