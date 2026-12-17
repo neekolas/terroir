@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>tfclone v1.0 — Wireframe Gallery &amp; Flow Navigator</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="./shared.css" />
+  <script src="./shared.js"></script>
+  <style>
+    .screen-card {
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      transition: border-color 140ms ease, background-color 140ms ease, transform 140ms ease;
+    }
+    .screen-card:hover {
+      border-color: var(--border-strong);
+      background-color: var(--bg-elevated);
+      transform: translateY(-1px);
+    }
+    .flow-tab {
+      padding: 5px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      border: 1px solid transparent;
+      background: transparent;
+      cursor: pointer;
+      transition: all 120ms ease;
+      white-space: nowrap;
+    }
+    .flow-tab:hover {
+      color: var(--text-primary);
+      background-color: var(--bg-elevated);
+    }
+    .flow-tab.active {
+      color: var(--text-primary);
+      background-color: var(--bg-elevated);
+      border-color: var(--border-strong);
+    }
+    .accent-dot {
+      background-color: var(--accent);
+    }
+  </style>
+</head>
+<body class="bg-canvas text-primary min-h-screen flex flex-col">
+
+  <!-- Top navigation bar -->
+  <header class="h-12 border-b border-subtle bg-canvas/90 backdrop-blur sticky top-0 z-30">
+    <div class="max-w-[1160px] mx-auto h-full px-5 flex items-center justify-between gap-4">
+      <div class="flex items-center gap-3 min-w-0">
+        <a href="./index.html" class="flex items-center gap-2 no-underline text-primary">
+          <span class="w-5 h-5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center font-mono text-[11px] font-semibold">T</span>
+          <span class="font-semibold text-[13px] tracking-tight">tfclone</span>
+        </a>
+        <span class="text-muted">/</span>
+        <span class="text-[12.5px] text-secondary truncate">Wireframe Gallery &amp; Flow Navigator</span>
+        <span class="badge badge-neutral font-mono text-[10px] hidden sm:inline-flex">v1.0</span>
+      </div>
+
+      <div class="flex items-center gap-2 shrink-0">
+        <a href="../prd-1.0.md" class="btn-secondary !text-[12px] !py-1 hidden md:inline-flex no-underline">PRD v1.0</a>
+        <a href="../user-flows.md" class="btn-secondary !text-[12px] !py-1 hidden md:inline-flex no-underline">User Flows</a>
+        <button onclick="openCmdPalette()" class="btn-secondary !text-[12px] !py-1" title="Open Command Palette">
+          <span>Jump</span>
+          <span class="kbd">⌘K</span>
+        </button>
+        <button onclick="toggleTheme()" class="btn-secondary !text-[12px] !py-1" title="Toggle Light/Dark theme">
+          <span id="theme-toggle-label">Light</span>
+        </button>
+        <a href="./01-overview-workspaces.html" class="btn-accent !text-[12px] !py-1 no-underline">
+          <span>Launch Prototype</span>
+          <span aria-hidden="true">-&gt;</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main class="flex-1 max-w-[1160px] w-full mx-auto px-5 py-8 space-y-8">
+
+    <!-- Hero header -->
+    <section class="border border-subtle rounded-xl bg-surface p-6 md:p-7">
+      <div class="flex flex-col lg:flex-row lg:items-end justify-between gap-6">
+        <div class="space-y-3 max-w-[700px]">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="badge badge-green">
+              <span class="w-1.5 h-1.5 rounded-full accent-dot"></span>
+              Interactive Prototype
+            </span>
+            <span class="badge badge-neutral font-mono">10 Screens</span>
+            <span class="badge badge-neutral font-mono">Terraform &gt;1.17</span>
+            <span class="badge badge-neutral font-mono">Cloudflare Edge Control Plane</span>
+          </div>
+          <h1 class="text-[24px] md:text-[28px] font-semibold tracking-tight text-primary leading-tight">
+            Self-Hosted Terraform Control Plane on Cloudflare
+          </h1>
+          <p class="text-[13.5px] text-secondary leading-relaxed">
+            High-density interactive wireframes covering all 10 product screens and 5 core user flows: GitOps speculative PR plans, live streaming <code class="font-mono text-[12px] text-primary">RunLogDO</code> execution consoles, <code class="font-mono text-[12px] text-primary">WorkspaceDO</code> lock &amp; rollback recovery, scheduled drift remediation, 3-tier RBAC, OIDC workload identity, and Day-0 self-hosting bootstrap.
+          </p>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2.5 shrink-0">
+          <a href="./01-overview-workspaces.html" class="btn-primary !px-4 !py-2 !text-[13px] no-underline">
+            <span>Launch Interactive Prototype</span>
+            <span class="font-mono text-[12px]" aria-hidden="true">-&gt;</span>
+          </a>
+          <a href="../prd-1.0.md" class="btn-secondary !px-3.5 !py-2 !text-[13px] no-underline">
+            Read 1.0 PRD
+          </a>
+          <a href="../user-flows.md" class="btn-secondary !px-3.5 !py-2 !text-[13px] no-underline">
+            Core Flows Spec
+          </a>
+        </div>
+      </div>
+
+      <!-- Compact spec strip -->
+      <div class="mt-6 pt-5 border-t border-subtle grid grid-cols-2 sm:grid-cols-5 gap-4">
+        <div>
+          <div class="text-[11px] uppercase tracking-wider text-muted">Runtime</div>
+          <div class="text-[13px] font-medium text-primary mt-0.5 font-mono">Workers + Containers</div>
+        </div>
+        <div>
+          <div class="text-[11px] uppercase tracking-wider text-muted">Coordination</div>
+          <div class="text-[13px] font-medium text-primary mt-0.5 font-mono">OrgHubDO · WorkspaceDO</div>
+        </div>
+        <div>
+          <div class="text-[11px] uppercase tracking-wider text-muted">State Encryption</div>
+          <div class="text-[13px] font-medium text-primary mt-0.5 font-mono">R2 AES-256-GCM</div>
+        </div>
+        <div>
+          <div class="text-[11px] uppercase tracking-wider text-muted">Client Sync</div>
+          <div class="text-[13px] font-medium text-primary mt-0.5 font-mono">TanStack DB · WS</div>
+        </div>
+        <div>
+          <div class="text-[11px] uppercase tracking-wider text-muted">Auth &amp; Identity</div>
+          <div class="text-[13px] font-medium text-primary mt-0.5 font-mono">Access SSO · PKCE</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Flow filter bar -->
+    <section class="space-y-4">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-subtle pb-3">
+        <div class="flex items-center gap-1 overflow-x-auto pb-1 sm:pb-0" id="flow-tabs">
+          <button class="flow-tab active" data-flow="all">All Flows (10)</button>
+          <button class="flow-tab" data-flow="gitops">GitOps Run Lifecycle (3)</button>
+          <button class="flow-tab" data-flow="resilience">State &amp; Drift Resilience (2)</button>
+          <button class="flow-tab" data-flow="governance">Config, RBAC &amp; OIDC (3)</button>
+          <button class="flow-tab" data-flow="bootstrap">Bootstrap &amp; CLI Login (2)</button>
+        </div>
+
+        <div class="flex items-center gap-2 shrink-0">
+          <input
+            id="screen-search"
+            type="text"
+            placeholder="Filter screens or routes..."
+            class="px-2.5 py-1.5 rounded-md bg-surface border border-subtle text-[12px] text-primary placeholder:text-muted outline-none focus:border-strong w-full sm:w-[210px]"
+          />
+        </div>
+      </div>
+
+      <!-- Flow sections container -->
+      <div id="flows-container" class="space-y-7"></div>
+    </section>
+
+    <!-- Quick Reference: Core Flows Matrix -->
+    <section class="border border-subtle rounded-xl bg-surface overflow-hidden">
+      <div class="px-4 py-3 border-b border-subtle flex items-center justify-between">
+        <div>
+          <h2 class="text-[13px] font-semibold text-primary">End-to-End User Flows Mapped to Wireframes</h2>
+          <p class="text-[11.5px] text-muted">Direct jump points for walking through every PRD v1.0 user journey</p>
+        </div>
+        <a href="../user-flows.md" class="text-[12px] text-secondary hover:text-primary no-underline font-mono">docs/product/user-flows.md -&gt;</a>
+      </div>
+      <div class="overflow-x-auto">
+        <table class="w-full text-left border-collapse">
+          <thead>
+            <tr class="border-b border-subtle text-[11px] uppercase tracking-wider text-muted bg-elevated/40">
+              <th class="py-2.5 px-4 font-medium">Flow</th>
+              <th class="py-2.5 px-4 font-medium">End-to-End Journey</th>
+              <th class="py-2.5 px-4 font-medium">Screens</th>
+              <th class="py-2.5 px-4 font-medium text-right">Entry</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-[var(--border-subtle)] text-[12.5px]">
+            <tr class="row-hover">
+              <td class="py-2.5 px-4 font-medium text-primary whitespace-nowrap">Flow 1 · Bootstrap &amp; Break-Glass</td>
+              <td class="py-2.5 px-4 text-secondary">Local apply -&gt; Cloudflare stack -&gt; <code class="font-mono text-[11.5px]">cloud {}</code> cutover -&gt; R2 KEK break-glass recovery</td>
+              <td class="py-2.5 px-4 font-mono text-[11.5px] text-muted">09, 01, 02</td>
+              <td class="py-2.5 px-4 text-right"><a href="./09-github-vcs-and-bootstrap.html" class="text-primary hover:underline font-mono text-[12px]">Open #09 -&gt;</a></td>
+            </tr>
+            <tr class="row-hover">
+              <td class="py-2.5 px-4 font-medium text-primary whitespace-nowrap">Flow 2 · CLI Login (PKCE)</td>
+              <td class="py-2.5 px-4 text-secondary"><code class="font-mono text-[11.5px]">terraform login</code> -&gt; Access SSO -&gt; PKCE consent -&gt; Loopback token mint</td>
+              <td class="py-2.5 px-4 font-mono text-[11.5px] text-muted">10, 08</td>
+              <td class="py-2.5 px-4 text-right"><a href="./10-cli-login-device-auth.html" class="text-primary hover:underline font-mono text-[12px]">Open #10 -&gt;</a></td>
+            </tr>
+            <tr class="row-hover">
+              <td class="py-2.5 px-4 font-medium text-primary whitespace-nowrap">Flow 3 · GitOps PR to Apply</td>
+              <td class="py-2.5 px-4 text-secondary">PR speculative plan -&gt; Merge FIFO queue -&gt; Live <code class="font-mono text-[11.5px]">RunLogDO</code> stream -&gt; Approval gate -&gt; Run Triggers</td>
+              <td class="py-2.5 px-4 font-mono text-[11.5px] text-muted">01, 02, 03</td>
+              <td class="py-2.5 px-4 text-right"><a href="./03-run-detail-streaming.html" class="text-primary hover:underline font-mono text-[12px]">Open #03 -&gt;</a></td>
+            </tr>
+            <tr class="row-hover">
+              <td class="py-2.5 px-4 font-medium text-primary whitespace-nowrap">Flow 4 · Scheduled Drift</td>
+              <td class="py-2.5 px-4 text-secondary">Workflow cron -&gt; Non-blocking refresh-only plan -&gt; Auto-pause on failures -&gt; Remediation run</td>
+              <td class="py-2.5 px-4 font-mono text-[11.5px] text-muted">06, 02, 03</td>
+              <td class="py-2.5 px-4 text-right"><a href="./06-drift-and-schedules.html" class="text-primary hover:underline font-mono text-[12px]">Open #06 -&gt;</a></td>
+            </tr>
+            <tr class="row-hover">
+              <td class="py-2.5 px-4 font-medium text-primary whitespace-nowrap">Flow 5 · Lock &amp; Rollback</td>
+              <td class="py-2.5 px-4 text-secondary">Interrupted apply -&gt; Staged refused state -&gt; Server-redacted diff -&gt; Audited force-unlock &amp; rollback</td>
+              <td class="py-2.5 px-4 font-mono text-[11.5px] text-muted">04, 02</td>
+              <td class="py-2.5 px-4 text-right"><a href="./04-state-versions-recovery.html" class="text-primary hover:underline font-mono text-[12px]">Open #04 -&gt;</a></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+  </main>
+
+  <footer class="border-t border-subtle py-4 px-5">
+    <div class="max-w-[1160px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-[11.5px] text-muted">
+      <span>tfclone v1.0 Product Wireframes · Zero-build interactive HTML + Tailwind prototype</span>
+      <div class="flex items-center gap-3">
+        <span>Press <span class="kbd">⌘K</span> on any screen to jump between wireframes</span>
+        <span>·</span>
+        <a href="./01-overview-workspaces.html" class="text-secondary hover:text-primary no-underline">Start at Screen 01 -&gt;</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    const FLOW_GROUPS = [
+      {
+        id: 'gitops',
+        tag: 'Core Flow 3',
+        title: 'Operate & GitOps Run Lifecycle',
+        description: 'Workspace inventory, per-workspace execution queues and Run Triggers DAG, live streaming RunLogDO console, structured Terraform diffs, and zero-idle approval gates.',
+        steps: ['Org Overview', 'Workspace & Queue', 'Live Plan/Apply & Approval'],
+        screens: [
+          {
+            num: '01',
+            title: 'Organization Overview & Workspaces',
+            href: './01-overview-workspaces.html',
+            route: '/workspaces',
+            status: 'Primary Entry',
+            statusTone: 'green',
+            summary: 'High-density workspace table across 4 projects with live drift/lock/approval filters, Terraform 1.17.2 runtime strip, and interactive New Workspace drawer.',
+            highlights: ['12 Workspaces', 'Live Filter Pills', 'New Workspace Drawer']
+          },
+          {
+            num: '02',
+            title: 'Workspace Detail, Outputs & Run Triggers',
+            href: './02-workspace-overview.html',
+            route: '/projects/:project/workspaces/:workspace',
+            status: 'Interactive',
+            statusTone: 'neutral',
+            summary: 'Workspace header with audited Lock/Force-Unlock modal, drift banner, FIFO vs speculative run queues, masked outputs, inline Settings, and Run Triggers mini-DAG.',
+            highlights: ['Force-Unlock Audit', 'Run Triggers DAG', 'Inline Settings']
+          },
+          {
+            num: '03',
+            title: 'Run Detail, Live Console & Approval Gate',
+            href: './03-run-detail-streaming.html',
+            route: '/runs/:runId',
+            status: 'Live Simulation',
+            statusTone: 'amber',
+            summary: '5-stage run stepper, Normal vs Speculative toggle, expandable AWS/Cloudflare diff blocks, live streaming RunLogDO terminal replay, and Confirm/Discard/Force Cancel gate.',
+            highlights: ['RunLogDO Replay', 'Structured Diff', 'Confirm & Apply Flow']
+          }
+        ]
+      },
+      {
+        id: 'resilience',
+        tag: 'Core Flows 4 & 5',
+        title: 'State Recovery, Drift Detection & Schedules',
+        description: 'Encrypted R2 state history with server-redacted diffs and non-destructive rollback, paired with Cloudflare Workflow cron drift checks and failure auto-pause protection.',
+        steps: ['Workflow Cron Check', 'Drift Triage & Remediation', 'State Diff & Rollback'],
+        screens: [
+          {
+            num: '04',
+            title: 'State Versions, Redacted Diff & Rollback',
+            href: './04-state-versions-recovery.html',
+            route: '/workspaces/:workspace/state',
+            status: 'Flow 5',
+            statusTone: 'neutral',
+            summary: 'Serial #142 history with R2 AES-256-GCM KEK badges, staged refused-state inspection, server-computed redacted JSON diff, and non-destructive rollback to Serial #N+1.',
+            highlights: ['Serial #142', 'Redacted Diff', 'Non-Destructive Rollback']
+          },
+          {
+            num: '06',
+            title: 'Drift Detection & Workflow Schedules',
+            href: './06-drift-and-schedules.html',
+            route: '/drift',
+            status: 'Flow 4',
+            statusTone: 'amber',
+            summary: 'Org-wide drift posture, out-of-sync resource inventory, per-workspace Cloudflare Workflow cron intervals, consecutive failure auto-pause alerts, and one-click remediation.',
+            highlights: ['2 Drifted', '1 Auto-Paused', 'Queue Remediation']
+          }
+        ]
+      },
+      {
+        id: 'governance',
+        tag: 'Configure & Security',
+        title: 'Variables, 3-Tier RBAC, OIDC & Key Rotation',
+        description: 'Layered variable precedence with write-only encrypted secrets, Cloudflare Access group mapping into Team/Project/Workspace RBAC, OIDC workload identity, and KEK rotation.',
+        steps: ['Variable Precedence', '3-Tier RBAC Matrix', 'OIDC & KEK Rotation'],
+        screens: [
+          {
+            num: '05',
+            title: 'Variables & Variable Sets',
+            href: './05-variables-and-sets.html',
+            route: '/variable-sets',
+            status: 'Configure',
+            statusTone: 'neutral',
+            summary: 'Merged precedence inspector across Global, Project, and Workspace scopes with write-only sensitive variables encrypted via Secrets Store KEK.',
+            highlights: ['Precedence Inspector', 'Write-Only Secrets', '6 Variable Sets']
+          },
+          {
+            num: '07',
+            title: 'Projects, Teams & 3-Tier RBAC Matrix',
+            href: './07-rbac-teams-projects.html',
+            route: '/settings/access',
+            status: 'Settings',
+            statusTone: 'neutral',
+            summary: 'Cloudflare Access IdP group bindings, Team -> Project -> Workspace permission inheritance matrix, and effective access inspector for debugging user privileges.',
+            highlights: ['Access Group Sync', '3-Tier Inheritance', 'Effective Access']
+          },
+          {
+            num: '08',
+            title: 'OIDC Workload Identity, KEK & Tokens',
+            href: './08-oidc-security-keys.html',
+            route: '/settings/security',
+            status: 'Security',
+            statusTone: 'green',
+            summary: 'TFC-compatible OIDC issuer & JWKS claims for AWS/GCP/Cloudflare/Anthropic, zero-downtime Secrets Store KEK_V2 rotation Workflow, and SHA-256 hashed API tokens.',
+            highlights: ['OIDC Templates', 'KEK_V2 Rotation', 'Scoped Tokens']
+          }
+        ]
+      },
+      {
+        id: 'bootstrap',
+        tag: 'Core Flows 1 & 2',
+        title: 'Day-0 Bootstrap, GitHub VCS & CLI Login',
+        description: 'GitHub webhook delivery diagnostics, self-hosted control-plane bootstrap status with R2 KEK break-glass runbook, and terraform login OAuth2 PKCE consent over Cloudflare Access.',
+        steps: ['GitHub Webhooks', 'Self-Hosted Cutover', 'CLI PKCE Consent'],
+        screens: [
+          {
+            num: '09',
+            title: 'GitHub VCS & Self-Hosting Bootstrap',
+            href: './09-github-vcs-and-bootstrap.html',
+            route: '/settings/integrations',
+            status: 'Flow 1',
+            statusTone: 'neutral',
+            summary: 'HMAC-verified GitHub webhook log, PR commit status settings, self-hosted platform-bootstrap workspace health, and break-glass R2 decryption recovery commands.',
+            highlights: ['Webhook Inspector', 'Self-Hosted Status', 'Break-Glass CLI']
+          },
+          {
+            num: '10',
+            title: 'CLI Login (terraform login PKCE)',
+            href: './10-cli-login-device-auth.html',
+            route: '/oauth/authorize',
+            status: 'Flow 2',
+            statusTone: 'blue',
+            summary: 'Standalone Cloudflare Access SSO consent screen for terraform login with PKCE S256 challenge fingerprint, scoped token TTL, and loopback 127.0.0.1 callback.',
+            highlights: ['Cloudflare Access', 'OAuth2 PKCE S256', 'Loopback Callback']
+          }
+        ]
+      }
+    ];
+
+    let activeFlow = 'all';
+    let searchQuery = '';
+
+    function renderFlows() {
+      const container = document.getElementById('flows-container');
+      const q = searchQuery.trim().toLowerCase();
+
+      const html = FLOW_GROUPS
+        .filter((g) => activeFlow === 'all' || g.id === activeFlow)
+        .map((group) => {
+          const screens = group.screens.filter((s) => {
+            if (!q) return true;
+            return (
+              s.title.toLowerCase().includes(q) ||
+              s.route.toLowerCase().includes(q) ||
+              s.summary.toLowerCase().includes(q) ||
+              s.num.includes(q) ||
+              s.highlights.some((h) => h.toLowerCase().includes(q))
+            );
+          });
+          if (screens.length === 0) return '';
+
+          const stepsHtml = group.steps
+            .map((step, i) => `
+              ${i > 0 ? '<span class="text-muted font-mono text-[11px]">-&gt;</span>' : ''}
+              <span class="text-[11px] font-mono text-secondary bg-elevated border border-subtle rounded px-1.5 py-0.5">${step}</span>
+            `)
+            .join('');
+
+          const cardsHtml = screens
+            .map((s) => `
+              <a href="${s.href}" class="screen-card p-4 flex flex-col justify-between gap-4 no-underline text-primary group">
+                <div class="space-y-2.5">
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-2">
+                      <span class="font-mono text-[11px] font-semibold px-1.5 py-0.5 rounded bg-elevated border border-strong text-primary tabular-nums">${s.num}</span>
+                      <span class="font-mono text-[11px] text-muted truncate">${s.route}</span>
+                    </div>
+                    <span class="badge badge-${s.statusTone}">${s.status}</span>
+                  </div>
+                  <div>
+                    <h3 class="text-[14px] font-semibold text-primary group-hover:text-emerald-400 transition-colors">${s.title}</h3>
+                    <p class="text-[12px] text-secondary mt-1 leading-relaxed">${s.summary}</p>
+                  </div>
+                </div>
+
+                <div class="pt-3 border-t border-subtle flex items-center justify-between gap-2">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    ${s.highlights.map((h) => `<span class="text-[10.5px] font-mono text-muted px-1.5 py-0.5 rounded bg-canvas border border-subtle">${h}</span>`).join('')}
+                  </div>
+                  <span class="font-mono text-[11.5px] text-secondary group-hover:text-primary shrink-0">-&gt;</span>
+                </div>
+              </a>
+            `)
+            .join('');
+
+          return `
+            <div class="space-y-3">
+              <div class="flex flex-col md:flex-row md:items-end justify-between gap-2">
+                <div>
+                  <div class="flex items-center gap-2">
+                    <span class="text-[11px] font-mono uppercase tracking-wider text-muted">${group.tag}</span>
+                  </div>
+                  <h2 class="text-[15px] font-semibold text-primary mt-0.5">${group.title}</h2>
+                  <p class="text-[12.5px] text-secondary mt-0.5 max-w-[740px]">${group.description}</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+                  ${stepsHtml}
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 md:grid-cols-2 ${screens.length === 3 ? 'lg:grid-cols-3' : 'lg:grid-cols-2'} gap-3.5">
+                ${cardsHtml}
+              </div>
+            </div>
+          `;
+        })
+        .filter(Boolean)
+        .join('');
+
+      container.innerHTML =
+        html ||
+        `<div class="border border-subtle rounded-xl bg-surface p-10 text-center text-muted text-[13px]">No wireframe screens match "${searchQuery}".</div>`;
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+      applySavedTheme();
+      mountCmdPalette();
+      const isLight = document.documentElement.classList.contains('light');
+      const label = document.getElementById('theme-toggle-label');
+      if (label) label.textContent = isLight ? 'Dark' : 'Light';
+
+      document.querySelectorAll('#flow-tabs .flow-tab').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('#flow-tabs .flow-tab').forEach((b) => b.classList.remove('active'));
+          btn.classList.add('active');
+          activeFlow = btn.dataset.flow;
+          renderFlows();
+        });
+      });
+
+      document.getElementById('screen-search').addEventListener('input', (e) => {
+        searchQuery = e.target.value;
+        renderFlows();
+      });
+
+      renderFlows();
+    });
+  </script>
+</body>
+</html>

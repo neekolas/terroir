@@ -1,0 +1,970 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>run-9f3a8c · prod-us-east-1 — tfclone</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="./shared.css" />
+  <script src="./shared.js"></script>
+  <style>
+    .seg-btn {
+      padding: 4px 10px;
+      border-radius: 5px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      background: transparent;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: all 120ms ease;
+      white-space: nowrap;
+    }
+    .seg-btn:hover { color: var(--text-primary); }
+    .seg-btn.active {
+      color: var(--text-primary);
+      background-color: var(--bg-elevated);
+      border-color: var(--border-strong);
+    }
+    .diff-line-add {
+      background-color: rgba(34, 197, 94, 0.10);
+      color: #4ade80;
+    }
+    html.light .diff-line-add {
+      background-color: rgba(34, 197, 94, 0.12);
+      color: #15803d;
+    }
+    .diff-line-del {
+      background-color: rgba(239, 68, 68, 0.10);
+      color: #f87171;
+    }
+    html.light .diff-line-del {
+      background-color: rgba(239, 68, 68, 0.10);
+      color: #b91c1c;
+    }
+    .diff-line-chg {
+      background-color: rgba(245, 158, 11, 0.10);
+      color: #fbbf24;
+    }
+    html.light .diff-line-chg {
+      background-color: rgba(245, 158, 11, 0.12);
+      color: #b45309;
+    }
+    /* Terminal ANSI colors (terminal surface stays dark in both themes) */
+    .term-text { color: #e4e4e7; }
+    .term-muted { color: #71717a; }
+    .term-green { color: #4ade80; }
+    .term-amber { color: #fbbf24; }
+    .term-red { color: #f87171; }
+    .term-blue { color: #38bdf8; }
+    .term-highlight {
+      background-color: rgba(245, 158, 11, 0.24);
+      outline: 1px solid rgba(245, 158, 11, 0.55);
+    }
+    .term-search-hit {
+      background-color: rgba(56, 189, 248, 0.22);
+    }
+    .step-connector {
+      height: 1px;
+      flex: 1;
+      background-color: var(--border-strong);
+      min-width: 16px;
+    }
+    .step-connector.done {
+      background-color: var(--accent);
+    }
+  </style>
+</head>
+<body class="bg-canvas text-primary min-h-screen">
+  <div class="flex min-h-screen">
+    <div id="app-sidebar" class="shrink-0 sticky top-0 h-screen overflow-y-auto"></div>
+
+    <div class="flex-1 min-w-0 flex flex-col">
+      <div id="app-topbar"></div>
+
+      <main class="flex-1 px-6 pt-5 pb-24 max-w-[1440px] w-full mx-auto space-y-5">
+
+        <!-- Run Header -->
+        <section class="space-y-3">
+          <div class="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+            <div class="space-y-1.5 min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                <h1 class="text-[19px] font-semibold tracking-tight font-mono text-primary">run-9f3a8c</h1>
+                <span id="run-status-badge" class="badge badge-amber">
+                  <span class="w-1.5 h-1.5 rounded-full bg-amber-400 pulse-dot"></span>
+                  <span>Awaiting Confirmation</span>
+                </span>
+                <span id="run-mode-pill" class="badge badge-neutral font-mono">Mutating · Write Lock Held</span>
+                <span class="text-muted">on</span>
+                <a href="./02-workspace-overview.html" class="font-mono text-[12.5px] text-primary hover:text-emerald-400 no-underline">
+                  core-networking / prod-us-east-1
+                </a>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-secondary">
+                <span>Triggered by <span class="text-primary font-medium">GitHub PR #482</span></span>
+                <span class="text-muted">·</span>
+                <span class="text-primary">feat: add r2 backup lifecycle</span>
+                <span class="text-muted">·</span>
+                <code class="font-mono text-[12px] text-primary bg-elevated border border-subtle px-1.5 py-0.5 rounded">a4f8c1d</code>
+                <span>by <span class="text-primary">@sarah</span></span>
+              </div>
+            </div>
+
+            <!-- Speculative vs Normal mode inspector toggle -->
+            <div class="flex items-center gap-2 shrink-0">
+              <div class="inline-flex items-center p-0.5 rounded-md bg-surface border border-subtle" role="group" aria-label="Inspect run mode">
+                <button id="mode-normal-btn" onclick="setRunMode('normal')" class="seg-btn active">Normal Run</button>
+                <button id="mode-spec-btn" onclick="setRunMode('speculative')" class="seg-btn">Speculative PR Mode</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Runtime & OIDC telemetry strip -->
+          <div class="flex flex-wrap items-center gap-2 pt-1">
+            <span class="badge badge-neutral font-mono">Cloudflare Container · standard-1 · tf 1.17.2 · linux/amd64</span>
+            <span class="badge badge-green font-mono" title="Workload Identity JWT injected as TFC_AWS_RUN_IDENTITY_TOKEN">OIDC: aws-prod-deploy</span>
+            <span class="badge badge-green font-mono" title="Workload Identity JWT injected for Cloudflare provider">OIDC: cloudflare-ops</span>
+            <span class="badge badge-neutral font-mono">RunWorkflow #wf-781e2c</span>
+            <span class="badge badge-neutral font-mono">Plan Artifact: R2 AES-256-GCM</span>
+          </div>
+        </section>
+
+        <!-- Visual Run Lifecycle Stepper -->
+        <section class="border border-subtle rounded-lg bg-surface px-4 py-3.5">
+          <div id="lifecycle-stepper" class="flex items-center gap-2 overflow-x-auto pb-0.5"></div>
+        </section>
+
+        <!-- Diff Summary & View Mode Switcher -->
+        <section class="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-[12px] font-medium text-secondary mr-1">Planned Changes:</span>
+            <button onclick="filterDiffAction('all')" data-diff-filter="all" class="seg-btn active !border-strong font-mono tabular-nums">All (6)</button>
+            <button onclick="filterDiffAction('create')" data-diff-filter="create" class="seg-btn font-mono tabular-nums" style="color: var(--tf-add)">+3 to add</button>
+            <button onclick="filterDiffAction('update')" data-diff-filter="update" class="seg-btn font-mono tabular-nums" style="color: var(--tf-change)">~2 to change</button>
+            <button onclick="filterDiffAction('delete')" data-diff-filter="delete" class="seg-btn font-mono tabular-nums" style="color: var(--tf-destroy)">-1 to destroy</button>
+          </div>
+
+          <div class="flex items-center gap-2 shrink-0">
+            <div class="inline-flex items-center p-0.5 rounded-md bg-surface border border-subtle">
+              <button id="view-diff-btn" onclick="setActiveView('diff')" class="seg-btn active">Structured Diff</button>
+              <button id="view-console-btn" onclick="setActiveView('console')" class="seg-btn">
+                <span>Live ANSI Console</span>
+                <span id="console-tab-seq" class="font-mono text-[10.5px] text-muted ml-1">#seq=418</span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 1: STRUCTURED RESOURCE CHANGES PANEL -->
+        <section id="structured-diff-view" class="space-y-3">
+          <div class="flex items-center justify-between text-[12px] text-muted">
+            <span>Parsed from <code class="font-mono text-secondary">terraform show -json plan.tfplan</code> · Sensitive values redacted server-side</span>
+            <div class="flex items-center gap-2">
+              <button onclick="toggleAllDiffs(true)" class="btn-secondary !py-1 !px-2 !text-[11px]">Expand All</button>
+              <button onclick="toggleAllDiffs(false)" class="btn-secondary !py-1 !px-2 !text-[11px]">Collapse All</button>
+            </div>
+          </div>
+
+          <div id="diff-resources-list" class="space-y-2.5"></div>
+        </section>
+
+        <!-- VIEW 2: LIVE STREAMING ANSI CONSOLE (RunLogDO) -->
+        <section id="live-console-view" class="hidden rounded-lg border border-strong bg-terminal overflow-hidden shadow-xl">
+          <!-- Console Toolbar -->
+          <div class="px-3.5 py-2.5 border-b border-zinc-800 bg-zinc-950/90 flex flex-wrap items-center justify-between gap-2.5">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-400 text-[11px] font-mono">
+                <span id="ws-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+                <span id="ws-status-label">RunLogDO Connected</span>
+              </span>
+              <span id="log-seq-badge" class="font-mono text-[11px] px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-300 tabular-nums">#seq=418</span>
+              <button
+                onclick="showToast('Logs streamed live via RunLogDO WebSocket and archived to R2 with byte-range indexing', 'neutral')"
+                class="font-mono text-[11px] px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-zinc-200 cursor-pointer"
+                title="Click for archive details"
+              >
+                R2 Range Archive
+              </button>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+              <div class="flex items-center gap-1.5 bg-zinc-900 border border-zinc-800 rounded-md px-2 py-1">
+                <input
+                  id="log-search-input"
+                  type="text"
+                  placeholder="Search logs..."
+                  class="bg-transparent border-0 outline-none text-[11.5px] font-mono text-zinc-200 placeholder:text-zinc-500 w-[135px]"
+                />
+                <span id="log-search-count" class="font-mono text-[10.5px] text-zinc-500 tabular-nums"></span>
+              </div>
+
+              <button onclick="jumpToWarning()" class="px-2.5 py-1 rounded-md bg-amber-500/15 border border-amber-500/35 text-amber-300 hover:bg-amber-500/25 text-[11.5px] font-medium cursor-pointer">
+                Jump to Warning/Error
+              </button>
+
+              <button id="wrap-toggle-btn" onclick="toggleLogWrap()" class="px-2.5 py-1 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-300 hover:bg-zinc-800 text-[11.5px] font-mono cursor-pointer">
+                Wrap: Off
+              </button>
+
+              <button id="replay-stream-btn" onclick="replayLiveStream()" class="px-2.5 py-1 rounded-md bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/30 text-[11.5px] font-medium cursor-pointer">
+                Replay Live Stream
+              </button>
+
+              <button onclick="copyRawLogs()" class="px-2.5 py-1 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-300 hover:bg-zinc-800 text-[11.5px] cursor-pointer">
+                Copy
+              </button>
+            </div>
+          </div>
+
+          <!-- Terminal Output Area -->
+          <div id="terminal-body" class="p-3.5 font-mono text-[12px] leading-[1.6] max-h-[520px] overflow-y-auto overflow-x-auto bg-terminal"></div>
+
+          <!-- Terminal Footer -->
+          <div class="px-3.5 py-2 border-t border-zinc-800 bg-zinc-950/90 flex items-center justify-between text-[11px] font-mono text-zinc-500">
+            <span id="term-footer-left">Stream cursor: offset 18.4 KB · chunk size 4 KB · ANSI 256-color</span>
+            <span>Terraform v1.17.2 on linux_amd64</span>
+          </div>
+        </section>
+
+      </main>
+
+      <!-- STICKY BOTTOM APPROVAL BAR -->
+      <div id="approval-bar" class="sticky bottom-0 z-20 border-t border-strong bg-surface/95 backdrop-blur px-6 py-3">
+        <div id="approval-bar-inner" class="max-w-[1440px] mx-auto flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div class="flex items-center gap-3 flex-1 min-w-0">
+            <span class="badge badge-amber shrink-0">Approval Gate</span>
+            <input
+              id="approval-comment"
+              type="text"
+              placeholder="Add approval comment (recorded in D1 audit log)..."
+              class="w-full max-w-[440px] px-3 py-1.5 rounded-md bg-canvas border border-strong text-[12.5px] text-primary placeholder:text-muted outline-none"
+            />
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2 shrink-0">
+            <button onclick="openForceCancelModal()" class="btn-danger">Force Cancel</button>
+            <button onclick="discardRun()" class="btn-secondary">Discard Run</button>
+            <button onclick="confirmAndApply()" class="btn-accent">Confirm &amp; Apply (+3 ~2 -1)</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Force Cancel Confirmation Modal -->
+  <div id="force-cancel-modal" class="modal-backdrop wireframe-modal" onclick="closeForceCancelModal()">
+    <div class="w-full max-w-[500px] mx-4 rounded-xl bg-surface border border-strong shadow-2xl overflow-hidden" onclick="event.stopPropagation()">
+      <div class="px-5 py-4 border-b border-subtle flex items-center justify-between">
+        <div>
+          <h2 class="text-[14.5px] font-semibold text-primary">Force Cancel Run <span class="font-mono">run-9f3a8c</span>?</h2>
+          <p class="text-[11.5px] text-muted mt-0.5">Destructive interruption — use only if run is stuck or unsafe.</p>
+        </div>
+        <button onclick="closeForceCancelModal()" class="btn-secondary !px-2 !py-1 !text-[11px]">ESC</button>
+      </div>
+
+      <div class="p-5 space-y-4">
+        <div class="p-3.5 rounded-lg border border-red-500/35 bg-red-500/10 space-y-2 text-[12.5px]">
+          <div class="font-semibold text-primary">Force Cancel immediately executes three irreversible actions:</div>
+          <ul class="list-disc pl-5 space-y-1 text-secondary text-[12px]">
+            <li>Destroys the active <code class="font-mono text-primary">Cloudflare Container</code> (<code class="font-mono">standard-1</code>) without graceful Terraform SIGINT shutdown.</li>
+            <li>Terminates <code class="font-mono text-primary">RunWorkflow #wf-781e2c</code> mid-flight.</li>
+            <li>Releases the write lock on <code class="font-mono text-primary">WorkspaceDO</code>. Any partial state emitted will be staged in R2 for inspection on the State Recovery screen.</li>
+          </ul>
+        </div>
+
+        <div>
+          <label class="block text-[12px] font-medium text-primary mb-1.5">Type <code class="font-mono text-red-400">run-9f3a8c</code> to confirm</label>
+          <input
+            id="force-cancel-confirm-input"
+            type="text"
+            placeholder="run-9f3a8c"
+            class="w-full px-3 py-2 rounded-md bg-canvas border border-strong text-[12.5px] font-mono text-primary placeholder:text-muted outline-none"
+          />
+        </div>
+      </div>
+
+      <div class="px-5 py-3.5 border-t border-subtle bg-elevated/30 flex items-center justify-end gap-2">
+        <button onclick="closeForceCancelModal()" class="btn-secondary">Cancel</button>
+        <button onclick="executeForceCancel()" class="btn-danger">Destroy Container &amp; Force Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let runMode = 'normal'; // 'normal' | 'speculative'
+    let runState = 'awaiting'; // 'awaiting' | 'applying' | 'applied' | 'discarded' | 'cancelled'
+    let activeView = 'diff'; // 'diff' | 'console'
+    let diffActionFilter = 'all';
+    let wrapLogs = false;
+    let streamTimer = null;
+    let applyTimer = null;
+    let currentSeq = 418;
+
+    const DIFF_RESOURCES = [
+      {
+        id: 'res-1',
+        action: 'create',
+        symbol: '+',
+        badge: 'badge-green',
+        actionLabel: 'create',
+        address: 'cloudflare_r2_bucket_lifecycle.state_backups',
+        provider: 'cloudflare/cloudflare v5.3.0',
+        expanded: true,
+        lines: [
+          { t: 'add', text: '+ resource "cloudflare_r2_bucket_lifecycle" "state_backups" {' },
+          { t: 'add', text: '+   account_id  = "9a4f2c10e8b34d1189c0f412a8e19b02"' },
+          { t: 'add', text: '+   bucket_name = "acme-prod-r2-mirror"' },
+          { t: 'add', text: '+   rules = [' },
+          { t: 'add', text: '+     {' },
+          { t: 'add', text: '+       id                               = "archive-old-state-blobs"' },
+          { t: 'add', text: '+       enabled                          = true' },
+          { t: 'add', text: '+       prefix                           = "states/core-networking/"' },
+          { t: 'add', text: '+       transition_to_infrequent_access  = 30' },
+          { t: 'add', text: '+       expire_after_days                = 365' },
+          { t: 'add', text: '+     }' },
+          { t: 'add', text: '+   ]' },
+          { t: 'add', text: '+ }' }
+        ]
+      },
+      {
+        id: 'res-2',
+        action: 'update',
+        symbol: '~',
+        badge: 'badge-amber',
+        actionLabel: 'update in-place',
+        address: 'aws_security_group.ingress_edge',
+        provider: 'hashicorp/aws v5.94.0',
+        expanded: true,
+        lines: [
+          { t: 'ctx', text: '  resource "aws_security_group" "ingress_edge" {' },
+          { t: 'ctx', text: '      id     = "sg-0842f1c9a3d10b7e2"' },
+          { t: 'ctx', text: '      name   = "acme-prod-east-edge-ingress"' },
+          { t: 'ctx', text: '      vpc_id = "vpc-0a91f4c82b3e11d04"' },
+          { t: 'chg', text: '    ~ ingress {' },
+          { t: 'del', text: '        - cidr_blocks = ["10.42.0.0/16"]' },
+          { t: 'add', text: '        + cidr_blocks = ["10.42.0.0/16", "10.48.0.0/16"]' },
+          { t: 'ctx', text: '          from_port   = 443' },
+          { t: 'ctx', text: '          protocol    = "tcp"' },
+          { t: 'ctx', text: '          to_port     = 443' },
+          { t: 'ctx', text: '      }' },
+          { t: 'ctx', text: '  }' }
+        ]
+      },
+      {
+        id: 'res-3',
+        action: 'create',
+        symbol: '+',
+        badge: 'badge-green',
+        actionLabel: 'create',
+        address: 'aws_iam_role_policy.r2_replication_read',
+        provider: 'hashicorp/aws v5.94.0',
+        expanded: false,
+        lines: [
+          { t: 'add', text: '+ resource "aws_iam_role_policy" "r2_replication_read" {' },
+          { t: 'add', text: '+   id     = (known after apply)' },
+          { t: 'add', text: '+   name   = "r2-backup-read-only"' },
+          { t: 'add', text: '+   role   = "acme-prod-replication"' },
+          { t: 'add', text: '+   policy = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Action = ["s3:GetObject", "s3:ListBucket"] }] })' },
+          { t: 'add', text: '+ }' }
+        ]
+      },
+      {
+        id: 'res-4',
+        action: 'create',
+        symbol: '+',
+        badge: 'badge-green',
+        actionLabel: 'create',
+        address: 'cloudflare_workers_route.backup_webhook',
+        provider: 'cloudflare/cloudflare v5.3.0',
+        expanded: false,
+        lines: [
+          { t: 'add', text: '+ resource "cloudflare_workers_route" "backup_webhook" {' },
+          { t: 'add', text: '+   id      = (known after apply)' },
+          { t: 'add', text: '+   zone_id = "023e105f4ecef8ad9ca31a8372d0c353"' },
+          { t: 'add', text: '+   pattern = "hooks.acme.internal/r2-backup/*"' },
+          { t: 'add', text: '+   script  = "r2-backup-notifier-prod"' },
+          { t: 'add', text: '+ }' }
+        ]
+      },
+      {
+        id: 'res-5',
+        action: 'update',
+        symbol: '~',
+        badge: 'badge-amber',
+        actionLabel: 'update in-place',
+        address: 'cloudflare_zero_trust_tunnel_cloudflared_config.prod_east',
+        provider: 'cloudflare/cloudflare v5.3.0',
+        expanded: false,
+        lines: [
+          { t: 'ctx', text: '  resource "cloudflare_zero_trust_tunnel_cloudflared_config" "prod_east" {' },
+          { t: 'ctx', text: '      tunnel_id = "c8f3b21a-9d1e-4b02-8871-4a92f01c8e21"' },
+          { t: 'chg', text: '    ~ config {' },
+          { t: 'chg', text: '        ~ origin_request {' },
+          { t: 'chg', text: '            ~ connect_timeout = "15s" -> "30s"' },
+          { t: 'chg', text: '            ~ http2_origin    = false -> true' },
+          { t: 'ctx', text: '          }' },
+          { t: 'ctx', text: '      }' },
+          { t: 'ctx', text: '  }' }
+        ]
+      },
+      {
+        id: 'res-6',
+        action: 'delete',
+        symbol: '-',
+        badge: 'badge-red',
+        actionLabel: 'destroy',
+        address: 'aws_route53_record.legacy_nat_a',
+        provider: 'hashicorp/aws v5.94.0',
+        expanded: false,
+        lines: [
+          { t: 'del', text: '- resource "aws_route53_record" "legacy_nat_a" {' },
+          { t: 'del', text: '-   fqdn    = "nat-legacy.east.acme.internal"' },
+          { t: 'del', text: '-   name    = "nat-legacy.east.acme.internal"' },
+          { t: 'del', text: '-   records = ["54.210.12.9"]' },
+          { t: 'del', text: '-   ttl     = 300' },
+          { t: 'del', text: '-   type    = "A"' },
+          { t: 'del', text: '-   zone_id = "Z0192837465ACMEEAST"' },
+          { t: 'del', text: '- }' }
+        ]
+      }
+    ];
+
+    const PLAN_LOG_LINES = [
+      { ts: '22:14:01.042', tone: 'blue', text: '[tfclone-runner] Container standard-1 ready (linux/amd64) · Terraform v1.17.2' },
+      { ts: '22:14:01.188', tone: 'blue', text: '[tfclone-oidc]   Injected short-lived JWTs: aws-prod-deploy (plan), cloudflare-ops (plan)' },
+      { ts: '22:14:01.310', tone: 'muted', text: '[tfclone-state]  Fetched encrypted state Serial #142 from R2 (AES-256-GCM · KEK_V2) in 41ms' },
+      { ts: '22:14:01.890', tone: 'text', text: '$ terraform init -input=false -no-color=false' },
+      { ts: '22:14:02.412', tone: 'text', text: 'Initializing provider plugins...' },
+      { ts: '22:14:02.605', tone: 'muted', text: '- Using hashicorp/aws v5.94.0 from container cache' },
+      { ts: '22:14:02.711', tone: 'muted', text: '- Using cloudflare/cloudflare v5.3.0 from container cache' },
+      { ts: '22:14:02.840', tone: 'green', text: 'Terraform has been successfully initialized!' },
+      { ts: '22:14:03.004', tone: 'text', text: '$ terraform plan -out=/tmp/run-9f3a8c.tfplan -input=false' },
+      { ts: '22:14:04.120', tone: 'muted', text: 'aws_vpc.prod_east: Refreshing state... [id=vpc-0a91f4c82b3e11d04]' },
+      { ts: '22:14:05.308', tone: 'muted', text: 'aws_security_group.ingress_edge: Refreshing state... [id=sg-0842f1c9a3d10b7e2]' },
+      { ts: '22:14:06.112', tone: 'muted', text: 'aws_route53_record.legacy_nat_a: Refreshing state... [id=Z0192837465ACMEEAST_nat-legacy_A]' },
+      { ts: '22:14:07.490', tone: 'muted', text: 'cloudflare_zero_trust_tunnel_cloudflared_config.prod_east: Refreshing state...' },
+      { ts: '22:14:11.022', tone: 'amber', warn: true, text: 'Warning: Argument is deprecated' },
+      { ts: '22:14:11.023', tone: 'amber', warn: true, text: '  on envs/prod/us-east-1/ingress.tf line 44, in resource "aws_security_group" "ingress_edge":' },
+      { ts: '22:14:11.024', tone: 'amber', warn: true, text: '  44:   ingress { ... } — inline ingress blocks will be superseded by aws_vpc_security_group_ingress_rule.' },
+      { ts: '22:14:13.840', tone: 'text', text: 'Terraform will perform the following actions:' },
+      { ts: '22:14:13.901', tone: 'green', text: '  # cloudflare_r2_bucket_lifecycle.state_backups will be created' },
+      { ts: '22:14:13.944', tone: 'green', text: '  # aws_iam_role_policy.r2_replication_read will be created' },
+      { ts: '22:14:13.988', tone: 'green', text: '  # cloudflare_workers_route.backup_webhook will be created' },
+      { ts: '22:14:14.041', tone: 'amber', text: '  # aws_security_group.ingress_edge will be updated in-place' },
+      { ts: '22:14:14.092', tone: 'amber', text: '  # cloudflare_zero_trust_tunnel_cloudflared_config.prod_east will be updated in-place' },
+      { ts: '22:14:14.135', tone: 'red', text: '  # aws_route53_record.legacy_nat_a will be destroyed' },
+      { ts: '22:14:18.920', tone: 'text', text: 'Plan: 3 to add, 2 to change, 1 to destroy.' },
+      { ts: '22:14:19.210', tone: 'blue', text: '[tfclone-workflow] Plan binary encrypted & stored in R2. Entering step.waitForEvent("run_decision")...' }
+    ];
+
+    const APPLY_LOG_LINES = [
+      { ts: '22:18:04.110', tone: 'blue', text: '[tfclone-workflow] Received run_decision=confirm from nick@acme.internal (RBAC: apply_run)' },
+      { ts: '22:18:04.395', tone: 'blue', text: '[tfclone-oidc]     Minted apply-phase JWTs: aws-prod-deploy (apply), cloudflare-ops (apply)' },
+      { ts: '22:18:04.620', tone: 'text', text: '$ terraform apply -input=false -auto-approve /tmp/run-9f3a8c.tfplan' },
+      { ts: '22:18:05.104', tone: 'red', text: 'aws_route53_record.legacy_nat_a: Destroying... [id=Z0192837465ACMEEAST_nat-legacy_A]' },
+      { ts: '22:18:05.840', tone: 'green', text: 'cloudflare_r2_bucket_lifecycle.state_backups: Creating...' },
+      { ts: '22:18:06.118', tone: 'green', text: 'aws_iam_role_policy.r2_replication_read: Creating...' },
+      { ts: '22:18:06.590', tone: 'amber', text: 'aws_security_group.ingress_edge: Modifying... [id=sg-0842f1c9a3d10b7e2]' },
+      { ts: '22:18:07.412', tone: 'green', text: 'cloudflare_r2_bucket_lifecycle.state_backups: Creation complete after 1s [id=acme-prod-r2-mirror]' },
+      { ts: '22:18:07.980', tone: 'green', text: 'aws_iam_role_policy.r2_replication_read: Creation complete after 2s' },
+      { ts: '22:18:08.304', tone: 'green', text: 'cloudflare_workers_route.backup_webhook: Creation complete after 1s [id=92f1a0e8]' },
+      { ts: '22:18:09.115', tone: 'amber', text: 'aws_security_group.ingress_edge: Modifications complete after 3s' },
+      { ts: '22:18:09.780', tone: 'amber', text: 'cloudflare_zero_trust_tunnel_cloudflared_config.prod_east: Modifications complete after 2s' },
+      { ts: '22:18:10.422', tone: 'red', text: 'aws_route53_record.legacy_nat_a: Destruction complete after 5s' },
+      { ts: '22:18:11.008', tone: 'green', text: 'Apply complete! Resources: 3 added, 2 changed, 1 destroyed.' },
+      { ts: '22:18:11.290', tone: 'blue', text: '[tfclone-state]    Committed encrypted state Serial #143 to R2 (AES-256-GCM · KEK_V2) · WorkspaceDO lock released' },
+      { ts: '22:18:11.410', tone: 'blue', text: '[tfclone-triggers] State delta detected -> queued downstream runs on product-api/prod-us-east-1, data-platform/prod-analytics' }
+    ];
+
+    let renderedLogLines = [...PLAN_LOG_LINES];
+
+    function renderStepper() {
+      const host = document.getElementById('lifecycle-stepper');
+      let steps = [];
+
+      if (runMode === 'speculative') {
+        steps = [
+          { label: 'Queued', meta: '0.3s', state: 'done' },
+          { label: 'Planning', meta: '16.8s', state: 'done' },
+          { label: 'Plan Complete (Speculative)', meta: 'PR Check Posted', state: 'done' }
+        ];
+      } else {
+        const s3 =
+          runState === 'awaiting'
+            ? { label: 'Awaiting Confirmation', meta: 'waiting · 0ms compute', state: 'active-amber' }
+            : runState === 'discarded'
+            ? { label: 'Discarded', meta: 'by @nick', state: 'failed' }
+            : runState === 'cancelled'
+            ? { label: 'Force Cancelled', meta: 'container killed', state: 'failed' }
+            : { label: 'Confirmed', meta: 'by @nick', state: 'done' };
+
+        const s4 =
+          runState === 'applying'
+            ? { label: 'Applying', meta: 'streaming live...', state: 'active-green' }
+            : runState === 'applied'
+            ? { label: 'Applying', meta: '7.3s', state: 'done' }
+            : { label: 'Applying', meta: '—', state: 'pending' };
+
+        const s5 =
+          runState === 'applied'
+            ? { label: 'Applied', meta: 'Serial #143', state: 'done' }
+            : { label: 'Applied', meta: '—', state: 'pending' };
+
+        steps = [
+          { label: 'Queued', meta: '0.4s', state: 'done' },
+          { label: 'Planning', meta: '18.2s', state: 'done' },
+          s3,
+          s4,
+          s5
+        ];
+      }
+
+      host.innerHTML = steps
+        .map((st, i) => {
+          let dot = '<span class="w-2.5 h-2.5 rounded-full bg-zinc-600 shrink-0"></span>';
+          let labelCls = 'text-muted';
+          if (st.state === 'done') {
+            dot = '<span class="w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0"></span>';
+            labelCls = 'text-primary';
+          } else if (st.state === 'active-amber') {
+            dot = '<span class="w-2.5 h-2.5 rounded-full bg-amber-400 pulse-dot shrink-0"></span>';
+            labelCls = 'text-primary font-semibold';
+          } else if (st.state === 'active-green') {
+            dot = '<span class="w-2.5 h-2.5 rounded-full bg-emerald-400 pulse-dot shrink-0"></span>';
+            labelCls = 'text-primary font-semibold';
+          } else if (st.state === 'failed') {
+            dot = '<span class="w-2.5 h-2.5 rounded-full bg-red-400 shrink-0"></span>';
+            labelCls = 'text-primary font-semibold';
+          }
+
+          const connector =
+            i < steps.length - 1
+              ? `<div class="step-connector ${st.state === 'done' ? 'done' : ''}"></div>`
+              : '';
+
+          return `
+            <div class="flex items-center gap-2 shrink-0">
+              ${dot}
+              <div>
+                <div class="text-[12px] ${labelCls} whitespace-nowrap">${st.label}</div>
+                <div class="text-[10.5px] font-mono text-muted tabular-nums whitespace-nowrap">${st.meta}</div>
+              </div>
+            </div>
+            ${connector}
+          `;
+        })
+        .join('');
+    }
+
+    function renderHeaderStatus() {
+      const badge = document.getElementById('run-status-badge');
+      const modePill = document.getElementById('run-mode-pill');
+
+      if (runMode === 'speculative') {
+        badge.className = 'badge badge-blue';
+        badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-sky-400"></span><span>Speculative Plan Complete</span>';
+        modePill.textContent = 'Read-Only · No Write Lock';
+        return;
+      }
+
+      modePill.textContent =
+        runState === 'applied' || runState === 'discarded' || runState === 'cancelled'
+          ? 'Mutating · Lock Released'
+          : 'Mutating · Write Lock Held';
+
+      if (runState === 'awaiting') {
+        badge.className = 'badge badge-amber';
+        badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-amber-400 pulse-dot"></span><span>Awaiting Confirmation</span>';
+      } else if (runState === 'applying') {
+        badge.className = 'badge badge-green';
+        badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-emerald-400 pulse-dot"></span><span>Applying...</span>';
+      } else if (runState === 'applied') {
+        badge.className = 'badge badge-green';
+        badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span><span>Applied · Serial #143</span>';
+      } else if (runState === 'discarded') {
+        badge.className = 'badge badge-neutral';
+        badge.innerHTML = '<span>Discarded</span>';
+      } else if (runState === 'cancelled') {
+        badge.className = 'badge badge-red';
+        badge.innerHTML = '<span>Force Cancelled</span>';
+      }
+    }
+
+    function renderApprovalBar() {
+      const inner = document.getElementById('approval-bar-inner');
+
+      if (runMode === 'speculative') {
+        inner.innerHTML = `
+          <div class="flex items-center gap-2.5 text-[12.5px] text-secondary">
+            <span class="badge badge-blue">Speculative Run</span>
+            <span>Read-only PR plan. Commit status <code class="font-mono text-primary">tfclone/plan: +3 ~2 -1</code> posted to GitHub PR #482. Merge to <code class="font-mono">main</code> to apply.</span>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <button onclick="setRunMode('normal')" class="btn-secondary !text-[12px]">Switch to Normal Run Mode</button>
+          </div>
+        `;
+        return;
+      }
+
+      if (runState === 'awaiting') {
+        inner.innerHTML = `
+          <div class="flex items-center gap-3 flex-1 min-w-0">
+            <span class="badge badge-amber shrink-0">Approval Gate</span>
+            <input
+              id="approval-comment"
+              type="text"
+              placeholder="Add approval comment (recorded in D1 audit log)..."
+              class="w-full max-w-[440px] px-3 py-1.5 rounded-md bg-canvas border border-strong text-[12.5px] text-primary placeholder:text-muted outline-none"
+            />
+          </div>
+          <div class="flex flex-wrap items-center gap-2 shrink-0">
+            <button onclick="openForceCancelModal()" class="btn-danger">Force Cancel</button>
+            <button onclick="discardRun()" class="btn-secondary">Discard Run</button>
+            <button onclick="confirmAndApply()" class="btn-accent">Confirm &amp; Apply (+3 ~2 -1)</button>
+          </div>
+        `;
+      } else if (runState === 'applying') {
+        inner.innerHTML = `
+          <div class="flex items-center gap-2.5 text-[12.5px] text-primary">
+            <span class="w-2 h-2 rounded-full bg-emerald-400 pulse-dot"></span>
+            <span class="font-medium">Applying saved plan inside Cloudflare Container (standard-1)...</span>
+            <span class="font-mono text-[11.5px] text-muted">RunLogDO live streaming</span>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <button onclick="openForceCancelModal()" class="btn-danger">Force Cancel</button>
+          </div>
+        `;
+      } else if (runState === 'applied') {
+        inner.innerHTML = `
+          <div class="flex flex-wrap items-center gap-2.5 text-[12.5px] text-primary">
+            <span class="badge badge-green">Applied</span>
+            <span>3 added, 2 changed, 1 destroyed · State committed as <a href="./04-state-versions-recovery.html" class="font-mono underline text-emerald-400">Serial #143</a> · 2 downstream Run Triggers queued.</span>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <a href="./04-state-versions-recovery.html" class="btn-secondary !text-[12px] no-underline">View State #143</a>
+            <button onclick="resetDemoState()" class="btn-secondary !text-[12px]">Reset Demo</button>
+          </div>
+        `;
+      } else if (runState === 'discarded') {
+        inner.innerHTML = `
+          <div class="flex items-center gap-2.5 text-[12.5px] text-secondary">
+            <span class="badge badge-neutral">Discarded</span>
+            <span>Run discarded before apply. <code class="font-mono text-primary">WorkspaceDO</code> write lock released and next queued run promoted.</span>
+          </div>
+          <button onclick="resetDemoState()" class="btn-secondary !text-[12px]">Reset Demo</button>
+        `;
+      } else if (runState === 'cancelled') {
+        inner.innerHTML = `
+          <div class="flex items-center gap-2.5 text-[12.5px] text-secondary">
+            <span class="badge badge-red">Force Cancelled</span>
+            <span>Container destroyed, <code class="font-mono text-primary">RunWorkflow</code> terminated, and <code class="font-mono text-primary">WorkspaceDO</code> unlocked.</span>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <a href="./04-state-versions-recovery.html" class="btn-secondary !text-[12px] no-underline">Inspect State Recovery</a>
+            <button onclick="resetDemoState()" class="btn-secondary !text-[12px]">Reset Demo</button>
+          </div>
+        `;
+      }
+    }
+
+    function renderDiffResources() {
+      const host = document.getElementById('diff-resources-list');
+      const visible = DIFF_RESOURCES.filter((r) => diffActionFilter === 'all' || r.action === diffActionFilter);
+
+      host.innerHTML = visible
+        .map((r) => {
+          const linesHtml = r.lines
+            .map((l) => {
+              const cls =
+                l.t === 'add'
+                  ? 'diff-line-add'
+                  : l.t === 'del'
+                  ? 'diff-line-del'
+                  : l.t === 'chg'
+                  ? 'diff-line-chg'
+                  : 'text-secondary';
+              return `<div class="px-4 py-0.5 font-mono text-[12px] whitespace-pre ${cls}">${escapeHtml(l.text)}</div>`;
+            })
+            .join('');
+
+          return `
+            <div class="border border-subtle rounded-lg bg-surface overflow-hidden">
+              <button
+                onclick="toggleDiffCard('${r.id}')"
+                class="w-full px-4 py-2.5 flex items-center justify-between gap-3 row-hover bg-transparent border-0 cursor-pointer text-left"
+              >
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <span class="font-mono text-[12px] text-muted w-3">${r.expanded ? 'v' : '>'}</span>
+                  <span class="badge ${r.badge} font-mono !text-[10.5px]">${r.symbol} ${r.actionLabel}</span>
+                  <span class="font-mono text-[12.5px] font-medium text-primary truncate">${r.address}</span>
+                </div>
+                <span class="font-mono text-[11px] text-muted shrink-0 hidden sm:inline">${r.provider}</span>
+              </button>
+              ${r.expanded ? `<div class="border-t border-subtle py-2 bg-canvas overflow-x-auto">${linesHtml}</div>` : ''}
+            </div>
+          `;
+        })
+        .join('');
+    }
+
+    function escapeHtml(str) {
+      return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+
+    function toggleDiffCard(id) {
+      const item = DIFF_RESOURCES.find((r) => r.id === id);
+      if (item) {
+        item.expanded = !item.expanded;
+        renderDiffResources();
+      }
+    }
+
+    function toggleAllDiffs(expand) {
+      DIFF_RESOURCES.forEach((r) => (r.expanded = expand));
+      renderDiffResources();
+    }
+
+    function filterDiffAction(action) {
+      diffActionFilter = action;
+      document.querySelectorAll('[data-diff-filter]').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.diffFilter === action);
+      });
+      if (activeView !== 'diff') setActiveView('diff');
+      renderDiffResources();
+    }
+
+    function setActiveView(view) {
+      activeView = view;
+      document.getElementById('structured-diff-view').classList.toggle('hidden', view !== 'diff');
+      document.getElementById('live-console-view').classList.toggle('hidden', view !== 'console');
+      document.getElementById('view-diff-btn').classList.toggle('active', view === 'diff');
+      document.getElementById('view-console-btn').classList.toggle('active', view === 'console');
+    }
+
+    function setRunMode(mode) {
+      runMode = mode;
+      document.getElementById('mode-normal-btn').classList.toggle('active', mode === 'normal');
+      document.getElementById('mode-spec-btn').classList.toggle('active', mode === 'speculative');
+      renderHeaderStatus();
+      renderStepper();
+      renderApprovalBar();
+    }
+
+    /* Live Streaming Terminal */
+    function renderTerminal(lines, searchQuery = '') {
+      const body = document.getElementById('terminal-body');
+      const q = searchQuery.trim().toLowerCase();
+      let matches = 0;
+
+      body.innerHTML = lines
+        .map((line, i) => {
+          const hit = q && line.text.toLowerCase().includes(q);
+          if (hit) matches++;
+          const toneCls =
+            line.tone === 'green'
+              ? 'term-green'
+              : line.tone === 'amber'
+              ? 'term-amber'
+              : line.tone === 'red'
+              ? 'term-red'
+              : line.tone === 'blue'
+              ? 'term-blue'
+              : line.tone === 'muted'
+              ? 'term-muted'
+              : 'term-text';
+
+          return `
+            <div data-log-idx="${i}" ${line.warn ? 'data-log-warn="true"' : ''} class="flex gap-3 px-1.5 rounded ${hit ? 'term-search-hit' : ''}">
+              <span class="text-zinc-600 select-none tabular-nums shrink-0 w-7 text-right">${i + 1}</span>
+              <span class="text-zinc-500 select-none tabular-nums shrink-0">${line.ts}</span>
+              <span class="${toneCls} ${wrapLogs ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'}">${escapeHtml(line.text)}</span>
+            </div>
+          `;
+        })
+        .join('');
+
+      document.getElementById('log-search-count').textContent = q ? `${matches} hits` : '';
+      body.scrollTop = body.scrollHeight;
+    }
+
+    function updateSeq(seq) {
+      currentSeq = seq;
+      document.getElementById('log-seq-badge').textContent = `#seq=${seq}`;
+      document.getElementById('console-tab-seq').textContent = `#seq=${seq}`;
+    }
+
+    function replayLiveStream() {
+      if (streamTimer) clearInterval(streamTimer);
+      setActiveView('console');
+      const source = runState === 'applied' ? [...PLAN_LOG_LINES, ...APPLY_LOG_LINES] : [...PLAN_LOG_LINES];
+      renderedLogLines = [];
+      let idx = 0;
+      let seq = 390;
+      document.getElementById('ws-status-label').textContent = 'Streaming chunks...';
+      document.getElementById('ws-dot').classList.add('pulse-dot');
+      renderTerminal([]);
+
+      streamTimer = setInterval(() => {
+        if (idx >= source.length) {
+          clearInterval(streamTimer);
+          streamTimer = null;
+          document.getElementById('ws-status-label').textContent = 'RunLogDO Connected';
+          document.getElementById('ws-dot').classList.remove('pulse-dot');
+          showToast(`Replay complete (#seq=${seq})`, 'neutral');
+          return;
+        }
+        renderedLogLines.push(source[idx]);
+        idx++;
+        seq += 1;
+        updateSeq(seq);
+        renderTerminal(renderedLogLines, document.getElementById('log-search-input').value);
+      }, 95);
+    }
+
+    function jumpToWarning() {
+      setActiveView('console');
+      const warnRow = document.querySelector('#terminal-body [data-log-warn="true"]');
+      if (!warnRow) {
+        showToast('No warnings or errors in current stream', 'neutral');
+        return;
+      }
+      warnRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      warnRow.classList.add('term-highlight');
+      setTimeout(() => warnRow.classList.remove('term-highlight'), 1800);
+      showToast('Jumped to Warning on line 14', 'amber');
+    }
+
+    function toggleLogWrap() {
+      wrapLogs = !wrapLogs;
+      document.getElementById('wrap-toggle-btn').textContent = `Wrap: ${wrapLogs ? 'On' : 'Off'}`;
+      renderTerminal(renderedLogLines, document.getElementById('log-search-input').value);
+    }
+
+    function copyRawLogs() {
+      const raw = renderedLogLines.map((l) => `${l.ts} ${l.text}`).join('\n');
+      if (navigator.clipboard) navigator.clipboard.writeText(raw).catch(() => {});
+      showToast('Copied console log output to clipboard', 'green');
+    }
+
+    /* Approval Actions */
+    function confirmAndApply() {
+      if (runState !== 'awaiting') return;
+      const comment = document.getElementById('approval-comment')?.value.trim();
+      runState = 'applying';
+      renderHeaderStatus();
+      renderStepper();
+      renderApprovalBar();
+      setActiveView('console');
+
+      showToast(
+        comment ? `Confirmed ("${comment}") · Starting Apply container` : 'Run confirmed · Starting Apply in Cloudflare Container',
+        'green'
+      );
+
+      if (streamTimer) clearInterval(streamTimer);
+      if (applyTimer) clearInterval(applyTimer);
+
+      renderedLogLines = [...PLAN_LOG_LINES];
+      renderTerminal(renderedLogLines);
+      let idx = 0;
+      let seq = 419;
+      document.getElementById('ws-status-label').textContent = 'Streaming apply...';
+      document.getElementById('ws-dot').classList.add('pulse-dot');
+
+      applyTimer = setInterval(() => {
+        if (idx >= APPLY_LOG_LINES.length) {
+          clearInterval(applyTimer);
+          applyTimer = null;
+          runState = 'applied';
+          document.getElementById('ws-status-label').textContent = 'RunLogDO Archived to R2';
+          document.getElementById('ws-dot').classList.remove('pulse-dot');
+          renderHeaderStatus();
+          renderStepper();
+          renderApprovalBar();
+          showToast('Run run-9f3a8c applied · State Serial #143 committed', 'green');
+          return;
+        }
+        renderedLogLines.push(APPLY_LOG_LINES[idx]);
+        idx++;
+        seq += 2;
+        updateSeq(seq);
+        renderTerminal(renderedLogLines, document.getElementById('log-search-input').value);
+      }, 180);
+    }
+
+    function discardRun() {
+      if (applyTimer) clearInterval(applyTimer);
+      runState = 'discarded';
+      renderHeaderStatus();
+      renderStepper();
+      renderApprovalBar();
+      showToast('Run run-9f3a8c discarded · WorkspaceDO lock released', 'neutral');
+    }
+
+    function openForceCancelModal() {
+      document.getElementById('force-cancel-confirm-input').value = '';
+      document.getElementById('force-cancel-modal').classList.add('open');
+      setTimeout(() => document.getElementById('force-cancel-confirm-input').focus(), 20);
+    }
+
+    function closeForceCancelModal() {
+      document.getElementById('force-cancel-modal').classList.remove('open');
+    }
+
+    function executeForceCancel() {
+      const val = document.getElementById('force-cancel-confirm-input').value.trim();
+      if (val !== 'run-9f3a8c') {
+        showToast('Type "run-9f3a8c" to confirm Force Cancel', 'red');
+        return;
+      }
+      if (streamTimer) clearInterval(streamTimer);
+      if (applyTimer) clearInterval(applyTimer);
+      runState = 'cancelled';
+      closeForceCancelModal();
+      renderHeaderStatus();
+      renderStepper();
+      renderApprovalBar();
+      showToast('Force Cancel executed · Container destroyed & WorkspaceDO unlocked', 'red');
+    }
+
+    function resetDemoState() {
+      if (streamTimer) clearInterval(streamTimer);
+      if (applyTimer) clearInterval(applyTimer);
+      runState = 'awaiting';
+      renderedLogLines = [...PLAN_LOG_LINES];
+      updateSeq(418);
+      document.getElementById('ws-status-label').textContent = 'RunLogDO Connected';
+      document.getElementById('ws-dot').classList.remove('pulse-dot');
+      renderHeaderStatus();
+      renderStepper();
+      renderApprovalBar();
+      renderTerminal(renderedLogLines);
+      showToast('Run demo reset to Awaiting Confirmation', 'neutral');
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+      initAppShell({
+        activeNav: 'runs',
+        breadcrumbs: [
+          { label: 'acme-infra', href: './01-overview-workspaces.html' },
+          { label: 'core-networking', href: './01-overview-workspaces.html?project=core-networking' },
+          { label: 'prod-us-east-1', href: './02-workspace-overview.html' },
+          { label: 'run-9f3a8c' }
+        ],
+        rightSlotHtml: '<a href="./02-workspace-overview.html" class="btn-secondary !py-1 !text-[12px] no-underline">&lt;- Workspace</a>'
+      });
+
+      document.getElementById('log-search-input').addEventListener('input', (e) => {
+        renderTerminal(renderedLogLines, e.target.value);
+      });
+
+      renderHeaderStatus();
+      renderStepper();
+      renderDiffResources();
+      renderTerminal(renderedLogLines);
+      renderApprovalBar();
+    });
+  </script>
+</body>
+</html>

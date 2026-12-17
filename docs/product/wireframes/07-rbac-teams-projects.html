@@ -1,0 +1,639 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Projects, Teams &amp; RBAC — acme-infra</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="./shared.css" />
+  <script src="./shared.js"></script>
+  <style>
+    .proj-tab {
+      padding: 6px 12px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      font-family: "Geist Mono", ui-monospace, monospace;
+      color: var(--text-secondary);
+      background: transparent;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: all 100ms ease;
+    }
+    .proj-tab:hover { color: var(--text-primary); background-color: var(--bg-hover); }
+    .proj-tab.active {
+      color: var(--text-primary);
+      background-color: var(--bg-elevated);
+      border-color: var(--border-strong);
+    }
+    .perm-toggle {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      font-family: "Geist Mono", ui-monospace, monospace;
+      cursor: pointer;
+      transition: all 100ms ease;
+      border: 1px solid var(--border-subtle);
+      background-color: var(--bg-canvas);
+      color: var(--text-muted);
+    }
+    .perm-toggle:hover:not(:disabled) {
+      border-color: var(--border-strong);
+      color: var(--text-primary);
+    }
+    .perm-toggle.granted {
+      background-color: rgba(16, 185, 129, 0.14);
+      border-color: rgba(16, 185, 129, 0.42);
+      color: #34d399;
+      font-weight: 600;
+    }
+    html.light .perm-toggle.granted {
+      background-color: rgba(5, 150, 105, 0.12);
+      border-color: rgba(5, 150, 105, 0.4);
+      color: #047857;
+    }
+    .perm-toggle:disabled {
+      opacity: 0.7;
+      cursor: not-allowed;
+    }
+  </style>
+</head>
+<body class="bg-canvas text-primary min-h-screen flex">
+  <div id="app-sidebar"></div>
+
+  <div class="flex-1 min-w-0 flex flex-col min-h-screen">
+    <div id="app-topbar"></div>
+
+    <!-- Header -->
+    <div class="border-b border-subtle bg-surface/60 px-6 py-4">
+      <div class="max-w-[1440px] mx-auto flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <div class="flex items-center gap-2.5 flex-wrap">
+            <h1 class="text-[17px] font-semibold tracking-tight text-primary m-0">Projects, Teams &amp; 3-Tier RBAC</h1>
+            <span class="badge badge-green font-mono">Cloudflare Access SSO</span>
+            <span class="badge badge-neutral font-mono">Strict 401/403 Sync Filtering</span>
+          </div>
+          <p class="text-[12px] text-secondary mt-1 mb-0">
+            Additive 3-tier authorization (<span class="font-mono text-primary">Org Role &rarr; Project Access &rarr; Workspace Override</span>). Revoking access pushes delete tombstones immediately over <span class="font-mono text-primary">OrgHubDO</span>.
+          </p>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <button onclick="syncAccessGroups()" class="btn-secondary">Re-verify Access JWKS</button>
+          <a href="./09-github-vcs-and-bootstrap.html" class="btn-primary no-underline">View Bootstrap HCL</a>
+        </div>
+      </div>
+    </div>
+
+    <main class="flex-1 px-6 py-5">
+      <div class="max-w-[1440px] mx-auto space-y-5">
+
+        <!-- Cloudflare Access IdP Sync & Terraform Bootstrap Banner -->
+        <section class="rounded-xl bg-surface border border-subtle p-4 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5 flex-wrap">
+              <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+              <span class="text-[13px] font-semibold text-primary">Cloudflare Access IdP Group Sync Active</span>
+              <span class="text-[11.5px] font-mono text-muted">cdn-cgi/access/certs &middot; Cf-Access-Jwt-Assertion</span>
+            </div>
+            <div class="flex items-center gap-2">
+              <span class="badge badge-amber font-mono">Managed via platform-bootstrap Terraform</span>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+            <div class="rounded-lg bg-canvas border border-subtle px-3 py-2 flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <div class="font-mono text-[11.5px] text-primary truncate">cf-access:platform-owners</div>
+                <div class="text-[11px] text-muted">Platform Owners &middot; 2 users</div>
+              </div>
+              <span class="badge badge-green !text-[10px]">Owner</span>
+            </div>
+            <div class="rounded-lg bg-canvas border border-subtle px-3 py-2 flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <div class="font-mono text-[11.5px] text-primary truncate">cf-access:netops</div>
+                <div class="text-[11px] text-muted">NetOps &middot; 5 users</div>
+              </div>
+              <span class="badge badge-neutral !text-[10px]">Member</span>
+            </div>
+            <div class="rounded-lg bg-canvas border border-subtle px-3 py-2 flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <div class="font-mono text-[11.5px] text-primary truncate">cf-access:app-engineers</div>
+                <div class="text-[11px] text-muted">App Engineers &middot; 18 users</div>
+              </div>
+              <span class="badge badge-neutral !text-[10px]">Member</span>
+            </div>
+            <div class="rounded-lg bg-canvas border border-subtle px-3 py-2 flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <div class="font-mono text-[11.5px] text-primary truncate">cf-access:readonly-auditors</div>
+                <div class="text-[11px] text-muted">Read-Only Auditors &middot; 3 users</div>
+              </div>
+              <span class="badge badge-neutral !text-[10px]">Member</span>
+            </div>
+          </div>
+
+          <div class="text-[11.5px] text-muted flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-subtle">
+            <span>Declarative resources: <code class="text-secondary">tfe_team</code>, <code class="text-secondary">tfe_team_project_access</code>, <code class="text-secondary">tfe_team_access</code> synced from <code class="text-secondary">acme/tfclone-bootstrap</code>.</span>
+            <span>Interactive changes below update the live Permission Simulator in real time.</span>
+          </div>
+        </section>
+
+        <!-- 3-Tier Permission Matrix -->
+        <section class="rounded-xl bg-surface border border-subtle overflow-hidden">
+          <div class="px-5 py-3.5 border-b border-subtle flex flex-wrap items-center justify-between gap-3 bg-elevated/40">
+            <div>
+              <div class="flex items-center gap-2 flex-wrap">
+                <h2 class="text-[14px] font-semibold text-primary m-0">3-Tier Permission Matrix</h2>
+                <span class="text-[11.5px] font-mono text-muted">Tier 1: Org Role &rarr; Tier 2: Project Access &rarr; Tier 3: Workspace Overrides</span>
+              </div>
+            </div>
+
+            <!-- Project Selector Tabs -->
+            <div class="flex items-center gap-1 flex-wrap bg-canvas p-1 rounded-lg border border-subtle">
+              <button id="ptab-core-networking" onclick="selectProject('core-networking')" class="proj-tab active">core-networking</button>
+              <button id="ptab-data-platform" onclick="selectProject('data-platform')" class="proj-tab">data-platform</button>
+              <button id="ptab-product-api" onclick="selectProject('product-api')" class="proj-tab">product-api</button>
+              <button id="ptab-platform-bootstrap" onclick="selectProject('platform-bootstrap')" class="proj-tab">platform-bootstrap</button>
+            </div>
+          </div>
+
+          <!-- Project Matrix Table -->
+          <div class="overflow-x-auto">
+            <table class="w-full text-left border-collapse text-[12.5px]">
+              <thead class="bg-elevated/50 border-b border-subtle text-[10.5px] uppercase tracking-wider text-muted">
+                <tr>
+                  <th class="py-2.5 px-4 font-medium">Team &amp; Access Group</th>
+                  <th class="py-2.5 px-3 font-medium">Tier 1: Org Role</th>
+                  <th class="py-2.5 px-3 font-medium">Tier 2: Project Preset</th>
+                  <th class="py-2.5 px-2 font-medium text-center">Read</th>
+                  <th class="py-2.5 px-2 font-medium text-center">Plan</th>
+                  <th class="py-2.5 px-2 font-medium text-center">Apply</th>
+                  <th class="py-2.5 px-2 font-medium text-center">Lock/Unlock</th>
+                  <th class="py-2.5 px-2 font-medium text-center">Variables</th>
+                  <th class="py-2.5 px-2 font-medium text-center">State Rollback</th>
+                  <th class="py-2.5 px-2 font-medium text-center">Admin</th>
+                </tr>
+              </thead>
+              <tbody id="matrix-table-body" class="divide-y divide-[var(--border-subtle)]"></tbody>
+            </table>
+          </div>
+
+          <!-- Tier 3: Workspace Overrides Sub-strip -->
+          <div class="px-5 py-3.5 border-t border-subtle bg-canvas/50">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+              <div class="flex items-center gap-2">
+                <span class="badge badge-blue font-mono">Tier 3</span>
+                <span class="text-[12.5px] font-semibold text-primary">Explicit Workspace Overrides</span>
+                <span id="override-proj-label" class="text-[11.5px] font-mono text-muted">in core-networking</span>
+              </div>
+              <span class="text-[11px] text-muted">Toggle an override on/off to test its impact in the Simulator below</span>
+            </div>
+            <div id="workspace-overrides-list" class="grid grid-cols-1 md:grid-cols-2 gap-2.5"></div>
+          </div>
+        </section>
+
+        <!-- Interactive Effective Permission Simulator -->
+        <section class="rounded-xl bg-surface border border-strong overflow-hidden">
+          <div class="px-5 py-3.5 border-b border-subtle bg-elevated/50 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div class="flex items-center gap-2">
+                <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+                <h2 class="text-[14px] font-semibold text-primary m-0">Interactive Effective Permission Simulator</h2>
+                <span class="badge badge-neutral font-mono">Live Policy Evaluator</span>
+              </div>
+              <p class="text-[11.5px] text-secondary m-0 mt-0.5">
+                Select any identity and target workspace to inspect the resolved allow/deny matrix and exact winning RBAC tier.
+              </p>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2.5">
+              <div class="flex items-center gap-1.5">
+                <label for="sim-user" class="text-[11.5px] text-muted font-medium">User:</label>
+                <select id="sim-user" onchange="renderSimulator()" class="rounded-md bg-canvas border border-strong px-2.5 py-1.5 text-[12px] font-mono text-primary outline-none">
+                  <option value="nick">nick@acme.internal</option>
+                  <option value="sarah" selected>sarah@acme.internal</option>
+                  <option value="dev-bot">dev-bot@acme.internal</option>
+                  <option value="auditor">auditor@acme.internal</option>
+                </select>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <label for="sim-workspace" class="text-[11.5px] text-muted font-medium">Workspace:</label>
+                <select id="sim-workspace" onchange="renderSimulator()" class="rounded-md bg-canvas border border-strong px-2.5 py-1.5 text-[12px] font-mono text-primary outline-none">
+                  <option value="prod-us-east-1" selected>core-networking / prod-us-east-1</option>
+                  <option value="staging-us-east-1">core-networking / staging-us-east-1</option>
+                  <option value="platform-bootstrap">platform-bootstrap / platform-bootstrap</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div id="simulator-output" class="p-5 space-y-4"></div>
+        </section>
+
+      </div>
+    </main>
+  </div>
+
+  <script>
+    const CAPABILITIES = [
+      { key: 'read', label: 'Read', flag: 'read_workspaces', desc: 'View workspace, state metadata, outputs & run logs' },
+      { key: 'plan', label: 'Plan', flag: 'plan', desc: 'Queue speculative or standard terraform plan runs' },
+      { key: 'apply', label: 'Apply', flag: 'apply', desc: 'Confirm & apply mutating runs at approval gate' },
+      { key: 'lock', label: 'Lock/Unlock', flag: 'lock_unlock', desc: 'Lock, unlock, or force-unlock workspace state' },
+      { key: 'variables', label: 'Variables', flag: 'manage_variables', desc: 'Create/replace workspace variables & secrets' },
+      { key: 'rollback', label: 'State Rollback', flag: 'manage_state_rollback', desc: 'Commit non-destructive rollback serial in R2' },
+      { key: 'admin', label: 'Admin', flag: 'admin_workspace', desc: 'Edit settings, schedules, VCS bindings & delete' }
+    ];
+
+    const PRESET_FLAGS = {
+      None:     { read: false, plan: false, apply: false, lock: false, variables: false, rollback: false, admin: false },
+      Read:     { read: true,  plan: false, apply: false, lock: false, variables: false, rollback: false, admin: false },
+      Write:    { read: true,  plan: true,  apply: true,  lock: true,  variables: false, rollback: false, admin: false },
+      Maintain: { read: true,  plan: true,  apply: true,  lock: true,  variables: true,  rollback: true,  admin: false },
+      Admin:    { read: true,  plan: true,  apply: true,  lock: true,  variables: true,  rollback: true,  admin: true  }
+    };
+
+    const TEAMS = [
+      { id: 'owners', name: 'Platform Owners', accessGroup: 'cf-access:platform-owners', orgRole: 'Owner' },
+      { id: 'netops', name: 'NetOps', accessGroup: 'cf-access:netops', orgRole: 'Member' },
+      { id: 'appeng', name: 'App Engineers', accessGroup: 'cf-access:app-engineers', orgRole: 'Member' },
+      { id: 'auditors', name: 'Read-Only Auditors', accessGroup: 'cf-access:readonly-auditors', orgRole: 'Member' }
+    ];
+
+    const USERS = {
+      nick: {
+        email: 'nick@acme.internal',
+        name: 'Nick Molnar',
+        orgRole: 'Owner',
+        teams: ['owners'],
+        authType: 'Cloudflare Access SSO (JWT)'
+      },
+      sarah: {
+        email: 'sarah@acme.internal',
+        name: 'Sarah Chen',
+        orgRole: 'Member',
+        teams: ['netops'],
+        authType: 'Cloudflare Access SSO (JWT)'
+      },
+      'dev-bot': {
+        email: 'dev-bot@acme.internal',
+        name: 'CI Automation Bot',
+        orgRole: 'Member',
+        teams: ['appeng'],
+        authType: 'Scoped Team API Token (Bearer)'
+      },
+      auditor: {
+        email: 'auditor@acme.internal',
+        name: 'Priya Patel (Security Audit)',
+        orgRole: 'Member',
+        teams: ['auditors'],
+        authType: 'Cloudflare Access SSO (JWT)'
+      }
+    };
+
+    const WORKSPACES_META = {
+      'prod-us-east-1': { name: 'prod-us-east-1', project: 'core-networking', env: 'production' },
+      'staging-us-east-1': { name: 'staging-us-east-1', project: 'core-networking', env: 'staging' },
+      'platform-bootstrap': { name: 'platform-bootstrap', project: 'platform-bootstrap', env: 'control-plane' }
+    };
+
+    // Tier 2 Project Grants (mutable via UI)
+    const PROJECT_GRANTS = {
+      'core-networking': {
+        owners:   { preset: 'Admin',    flags: { ...PRESET_FLAGS.Admin } },
+        netops:   { preset: 'Maintain', flags: { ...PRESET_FLAGS.Maintain } },
+        appeng:   { preset: 'Custom',   flags: { read: true, plan: true, apply: false, lock: false, variables: false, rollback: false, admin: false } },
+        auditors: { preset: 'Read',     flags: { ...PRESET_FLAGS.Read } }
+      },
+      'data-platform': {
+        owners:   { preset: 'Admin',  flags: { ...PRESET_FLAGS.Admin } },
+        netops:   { preset: 'Read',   flags: { ...PRESET_FLAGS.Read } },
+        appeng:   { preset: 'Write',  flags: { ...PRESET_FLAGS.Write } },
+        auditors: { preset: 'Read',   flags: { ...PRESET_FLAGS.Read } }
+      },
+      'product-api': {
+        owners:   { preset: 'Admin',    flags: { ...PRESET_FLAGS.Admin } },
+        netops:   { preset: 'Read',     flags: { ...PRESET_FLAGS.Read } },
+        appeng:   { preset: 'Maintain', flags: { ...PRESET_FLAGS.Maintain } },
+        auditors: { preset: 'Read',     flags: { ...PRESET_FLAGS.Read } }
+      },
+      'platform-bootstrap': {
+        owners:   { preset: 'Admin', flags: { ...PRESET_FLAGS.Admin } },
+        netops:   { preset: 'None',  flags: { ...PRESET_FLAGS.None } },
+        appeng:   { preset: 'None',  flags: { ...PRESET_FLAGS.None } },
+        auditors: { preset: 'Read',  flags: { ...PRESET_FLAGS.Read } }
+      }
+    };
+
+    // Tier 3 Workspace Overrides (mutable toggle)
+    const WORKSPACE_OVERRIDES = [
+      {
+        id: 'ov-1',
+        project: 'core-networking',
+        workspace: 'staging-us-east-1',
+        teamId: 'appeng',
+        teamName: 'App Engineers',
+        active: true,
+        grants: { apply: true, lock: true, variables: true },
+        note: 'Allow self-service staging applies & variable testing without NetOps approval'
+      },
+      {
+        id: 'ov-2',
+        project: 'core-networking',
+        workspace: 'prod-us-east-1',
+        teamId: 'netops',
+        teamName: 'NetOps',
+        active: true,
+        grants: { admin: true },
+        note: 'Delegate prod-us-east-1 schedule & webhook settings to NetOps on-call'
+      },
+      {
+        id: 'ov-3',
+        project: 'platform-bootstrap',
+        workspace: 'platform-bootstrap',
+        teamId: 'netops',
+        teamName: 'NetOps',
+        active: false,
+        grants: { read: true, plan: true },
+        note: 'Temporary break-glass plan review access for NetOps leads'
+      }
+    ];
+
+    let activeProject = 'core-networking';
+
+    function selectProject(proj) {
+      activeProject = proj;
+      ['core-networking', 'data-platform', 'product-api', 'platform-bootstrap'].forEach(p => {
+        document.getElementById(`ptab-${p}`).classList.toggle('active', p === proj);
+      });
+      renderMatrix();
+    }
+
+    function onPresetChange(teamId, presetVal) {
+      if (presetVal === 'Custom') return;
+      PROJECT_GRANTS[activeProject][teamId] = {
+        preset: presetVal,
+        flags: { ...PRESET_FLAGS[presetVal] }
+      };
+      renderMatrix();
+      renderSimulator();
+      showToast(`Updated ${teamId} on ${activeProject} to preset "${presetVal}" (simulator refreshed)`, 'green');
+    }
+
+    function toggleFlag(teamId, capKey) {
+      const entry = PROJECT_GRANTS[activeProject][teamId];
+      entry.flags[capKey] = !entry.flags[capKey];
+      // Check if matches any named preset
+      let matched = 'Custom';
+      for (const [pName, pFlags] of Object.entries(PRESET_FLAGS)) {
+        if (CAPABILITIES.every(c => Boolean(pFlags[c.key]) === Boolean(entry.flags[c.key]))) {
+          matched = pName;
+          break;
+        }
+      }
+      entry.preset = matched;
+      renderMatrix();
+      renderSimulator();
+    }
+
+    function toggleOverride(ovId) {
+      const ov = WORKSPACE_OVERRIDES.find(o => o.id === ovId);
+      if (!ov) return;
+      ov.active = !ov.active;
+      renderMatrix();
+      renderSimulator();
+      showToast(`${ov.active ? 'Enabled' : 'Disabled'} workspace override on ${ov.workspace} for ${ov.teamName}`, 'neutral');
+    }
+
+    function renderMatrix() {
+      const tbody = document.getElementById('matrix-table-body');
+      const grants = PROJECT_GRANTS[activeProject];
+
+      tbody.innerHTML = TEAMS.map(team => {
+        const isOwner = team.orgRole === 'Owner';
+        const g = grants[team.id];
+
+        const presetCell = isOwner
+          ? `<span class="badge badge-green font-mono">Org Owner (All)</span>`
+          : `
+            <select onchange="onPresetChange('${team.id}', this.value)" class="rounded-md bg-canvas border border-strong px-2 py-1 text-[12px] text-primary outline-none">
+              ${['None', 'Read', 'Write', 'Maintain', 'Admin', 'Custom'].map(p => `
+                <option value="${p}" ${g.preset === p ? 'selected' : ''}>${p}</option>
+              `).join('')}
+            </select>
+          `;
+
+        const flagCells = CAPABILITIES.map(cap => {
+          const val = isOwner ? true : Boolean(g.flags[cap.key]);
+          return `
+            <td class="py-3 px-2 text-center">
+              <button
+                type="button"
+                ${isOwner ? 'disabled title="Inherited from Tier 1 Org Owner"' : `onclick="toggleFlag('${team.id}', '${cap.key}')" title="Toggle ${cap.flag}"`}
+                class="perm-toggle ${val ? 'granted' : ''}"
+              >${val ? '&#10003;' : '&minus;'}</button>
+            </td>
+          `;
+        }).join('');
+
+        return `
+          <tr class="row-hover">
+            <td class="py-3 px-4">
+              <div class="font-medium text-primary">${team.name}</div>
+              <div class="text-[11px] font-mono text-muted">${team.accessGroup}</div>
+            </td>
+            <td class="py-3 px-3">
+              <span class="badge ${isOwner ? 'badge-green' : 'badge-neutral'}">${team.orgRole}</span>
+            </td>
+            <td class="py-3 px-3">${presetCell}</td>
+            ${flagCells}
+          </tr>
+        `;
+      }).join('');
+
+      // Render Tier 3 Workspace Overrides for active project
+      document.getElementById('override-proj-label').textContent = `in ${activeProject}`;
+      const ovHost = document.getElementById('workspace-overrides-list');
+      const relevantOvs = WORKSPACE_OVERRIDES.filter(o => o.project === activeProject);
+
+      if (relevantOvs.length === 0) {
+        ovHost.innerHTML = `<div class="col-span-full rounded-lg border border-subtle bg-surface px-3.5 py-2.5 text-[12px] text-muted">No workspace-level overrides configured for <span class="font-mono text-secondary">${activeProject}</span>. All workspaces inherit Tier 2 Project permissions cleanly.</div>`;
+      } else {
+        ovHost.innerHTML = relevantOvs.map(ov => {
+          const grantList = Object.keys(ov.grants).map(k => CAPABILITIES.find(c => c.key === k)?.label || k).join(', ');
+          return `
+            <div class="rounded-lg bg-surface border ${ov.active ? 'border-blue-500/35' : 'border-subtle opacity-60'} px-3.5 py-2.5 flex items-start justify-between gap-3">
+              <div class="min-w-0">
+                <div class="flex items-center gap-2 flex-wrap">
+                  <span class="font-mono text-[12px] font-semibold text-primary">${ov.workspace}</span>
+                  <span class="text-muted">&larr;</span>
+                  <span class="badge badge-neutral">${ov.teamName}</span>
+                  <span class="badge badge-blue font-mono !text-[10px]">+${grantList}</span>
+                </div>
+                <p class="text-[11.5px] text-secondary mt-1 mb-0">${ov.note}</p>
+              </div>
+              <label class="inline-flex items-center gap-1.5 text-[11px] text-secondary cursor-pointer shrink-0 pt-0.5">
+                <input type="checkbox" ${ov.active ? 'checked' : ''} onchange="toggleOverride('${ov.id}')" class="accent-emerald-500" />
+                <span>${ov.active ? 'Active' : 'Off'}</span>
+              </label>
+            </div>
+          `;
+        }).join('');
+      }
+    }
+
+    function renderSimulator() {
+      const userId = document.getElementById('sim-user').value;
+      const wsKey = document.getElementById('sim-workspace').value;
+      const user = USERS[userId];
+      const ws = WORKSPACES_META[wsKey];
+      const proj = ws.project;
+
+      // Compute per-capability decision + winning tier
+      const results = CAPABILITIES.map(cap => {
+        // Tier 1: Org Owner
+        if (user.orgRole === 'Owner') {
+          return {
+            cap,
+            allowed: true,
+            tier: 'Tier 1: Org Role',
+            tierTone: 'green',
+            reason: `Granted unconditionally via Organization Role "Owner" (cf-access:platform-owners).`
+          };
+        }
+
+        // Check Tier 2: Project grants across user's teams
+        let projTeamMatch = null;
+        for (const tId of user.teams) {
+          const g = PROJECT_GRANTS[proj][tId];
+          if (g && g.flags[cap.key]) {
+            const teamObj = TEAMS.find(t => t.id === tId);
+            projTeamMatch = { teamName: teamObj.name, preset: g.preset };
+            break;
+          }
+        }
+
+        // Check Tier 3: Workspace override
+        let wsOverrideMatch = null;
+        for (const ov of WORKSPACE_OVERRIDES) {
+          if (ov.active && ov.workspace === ws.name && ov.project === proj && user.teams.includes(ov.teamId) && ov.grants[cap.key]) {
+            wsOverrideMatch = ov;
+            break;
+          }
+        }
+
+        if (projTeamMatch) {
+          return {
+            cap,
+            allowed: true,
+            tier: 'Tier 2: Project',
+            tierTone: 'green',
+            reason: `Granted by Team "${projTeamMatch.teamName}" (${projTeamMatch.preset}) on project "${proj}".`
+          };
+        }
+
+        if (wsOverrideMatch) {
+          return {
+            cap,
+            allowed: true,
+            tier: 'Tier 3: Workspace Override',
+            tierTone: 'blue',
+            reason: `Elevated by explicit override on "${ws.name}" for Team "${wsOverrideMatch.teamName}".`
+          };
+        }
+
+        return {
+          cap,
+          allowed: false,
+          tier: 'Denied (HTTP 403)',
+          tierTone: 'red',
+          reason: `No grant in Org Role (${user.orgRole}), Project "${proj}", or Workspace "${ws.name}".`
+        };
+      });
+
+      const canRead = results.find(r => r.cap.key === 'read').allowed;
+      const allowCount = results.filter(r => r.allowed).length;
+      const teamNames = user.teams.map(id => TEAMS.find(t => t.id === id)?.name).join(', ');
+
+      const host = document.getElementById('simulator-output');
+      host.innerHTML = `
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-3">
+          <div class="rounded-lg bg-elevated/50 border border-subtle p-3">
+            <div class="text-[10.5px] uppercase tracking-wider text-muted font-medium">Evaluated Principal</div>
+            <div class="font-mono text-[13px] font-semibold text-primary mt-1">${user.email}</div>
+            <div class="text-[11.5px] text-secondary mt-0.5">${user.name} &middot; Teams: <span class="text-primary">${teamNames}</span></div>
+            <div class="text-[11px] font-mono text-muted mt-1">${user.authType}</div>
+          </div>
+          <div class="rounded-lg bg-elevated/50 border border-subtle p-3">
+            <div class="text-[10.5px] uppercase tracking-wider text-muted font-medium">Target Resource</div>
+            <div class="font-mono text-[13px] font-semibold text-primary mt-1">${ws.project} / ${ws.name}</div>
+            <div class="text-[11.5px] text-secondary mt-0.5">Environment: <span class="font-mono text-primary">${ws.env}</span></div>
+            <div class="text-[11px] font-mono text-muted mt-1">Org Role: ${user.orgRole} &middot; ${allowCount}/7 capabilities granted</div>
+          </div>
+          <div class="rounded-lg ${canRead ? 'bg-emerald-500/[0.06] border-emerald-500/30' : 'bg-red-500/[0.06] border-red-500/30'} border p-3">
+            <div class="text-[10.5px] uppercase tracking-wider text-muted font-medium">TanStack DB &amp; API Visibility</div>
+            <div class="flex items-center gap-2 mt-1">
+              <span class="badge ${canRead ? 'badge-green' : 'badge-red'} font-mono">${canRead ? 'VISIBLE IN SYNC STREAM' : 'HIDDEN · HTTP 403'}</span>
+            </div>
+            <p class="text-[11.5px] text-secondary mt-1.5 mb-0">
+              ${canRead
+                ? 'Workspace metadata and authorized runs stream over OrgHubDO WebSocket.'
+                : 'Workspace never emitted by OrgHubDO; direct API calls return strict 403 Forbidden.'}
+            </p>
+          </div>
+        </div>
+
+        <div class="rounded-lg border border-subtle overflow-hidden">
+          <table class="w-full text-left border-collapse text-[12px]">
+            <thead class="bg-elevated/60 border-b border-subtle text-[10.5px] uppercase tracking-wider text-muted">
+              <tr>
+                <th class="py-2 px-3.5 font-medium">Capability</th>
+                <th class="py-2 px-3 font-medium">Decision</th>
+                <th class="py-2 px-3 font-medium">Winning Tier</th>
+                <th class="py-2 px-3.5 font-medium">Resolution Trace</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-[var(--border-subtle)]">
+              ${results.map(r => `
+                <tr class="row-hover">
+                  <td class="py-2.5 px-3.5">
+                    <div class="font-medium text-primary">${r.cap.label}</div>
+                    <div class="text-[11px] font-mono text-muted">${r.cap.flag}</div>
+                  </td>
+                  <td class="py-2.5 px-3">
+                    <span class="badge ${r.allowed ? 'badge-green' : 'badge-red'} font-mono">${r.allowed ? 'ALLOW' : 'DENY'}</span>
+                  </td>
+                  <td class="py-2.5 px-3">
+                    <span class="badge ${r.tierTone === 'green' ? 'badge-green' : r.tierTone === 'blue' ? 'badge-blue' : 'badge-neutral'} font-mono !text-[10.5px]">${r.tier}</span>
+                  </td>
+                  <td class="py-2.5 px-3.5 text-secondary">${r.reason}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    function syncAccessGroups() {
+      showToast('Verified Cloudflare Access JWKS (cdn-cgi/access/certs) · 4 groups in sync', 'green');
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+      initAppShell({
+        activeNav: 'rbac',
+        breadcrumbs: [
+          { label: 'acme-infra', href: './01-overview-workspaces.html' },
+          { label: 'Organization', href: './07-rbac-teams-projects.html' },
+          { label: 'Projects, Teams & RBAC' }
+        ]
+      });
+      renderMatrix();
+      renderSimulator();
+    });
+  </script>
+</body>
+</html>

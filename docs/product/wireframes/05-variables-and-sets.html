@@ -1,0 +1,921 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Variables &amp; Variable Sets — acme-infra</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="./shared.css" />
+  <script src="./shared.js"></script>
+  <style>
+    .mode-tab {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 10px 2px;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      border-bottom: 2px solid transparent;
+      background: transparent;
+      border-top: 0;
+      border-left: 0;
+      border-right: 0;
+      cursor: pointer;
+      transition: color 120ms ease;
+    }
+    .mode-tab:hover { color: var(--text-primary); }
+    .mode-tab.active {
+      color: var(--text-primary);
+      border-bottom-color: var(--accent);
+    }
+    .filter-pill {
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      background: transparent;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: all 100ms ease;
+    }
+    .filter-pill:hover { color: var(--text-primary); background-color: var(--bg-hover); }
+    .filter-pill.active {
+      color: var(--text-primary);
+      background-color: var(--bg-elevated);
+      border-color: var(--border-strong);
+    }
+    .drawer-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.55);
+      backdrop-filter: blur(3px);
+      z-index: 65;
+      display: none;
+      justify-content: flex-end;
+    }
+    .drawer-backdrop.open { display: flex; }
+  </style>
+</head>
+<body class="bg-canvas text-primary min-h-screen flex">
+  <div id="app-sidebar"></div>
+
+  <div class="flex-1 min-w-0 flex flex-col min-h-screen">
+    <div id="app-topbar"></div>
+
+    <!-- Top Mode Header -->
+    <div class="border-b border-subtle bg-surface/60 px-6 pt-4">
+      <div class="max-w-[1440px] mx-auto">
+        <div class="flex flex-wrap items-start justify-between gap-4 pb-3">
+          <div>
+            <div class="flex items-center gap-2.5 flex-wrap">
+              <h1 class="text-[17px] font-semibold tracking-tight text-primary m-0">Variables &amp; Variable Sets</h1>
+              <span class="badge badge-green font-mono">Envelope Encrypted · KEK_V2</span>
+              <span class="badge badge-neutral font-mono">Write-Only Secrets</span>
+            </div>
+            <p class="text-[12px] text-secondary mt-1 mb-0">
+              Deterministic configuration precedence across Global, Project, and Workspace scopes. Sensitive values are encrypted at rest with per-variable DEKs and never returned after save.
+            </p>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <button onclick="openAddVarModal()" class="btn-accent">
+              <span>+</span>
+              Add Variable
+            </button>
+            <button onclick="openNewSetToast()" class="btn-secondary">+ New Variable Set</button>
+          </div>
+        </div>
+
+        <!-- Mode Tabs -->
+        <div class="flex items-center justify-between gap-4 flex-wrap -mb-px">
+          <div class="flex items-center gap-6">
+            <button id="mode-tab-workspace" onclick="switchMode('workspace')" class="mode-tab active">
+              <span>Workspace Variables</span>
+              <span class="font-mono text-[11px] px-1.5 py-0 rounded bg-elevated border border-strong text-primary">prod-us-east-1</span>
+            </button>
+            <button id="mode-tab-sets" onclick="switchMode('sets')" class="mode-tab">
+              <span>Organization Variable Sets</span>
+              <span class="font-mono text-[11px] px-1.5 py-0 rounded bg-elevated border border-subtle text-secondary tabular-nums">6 sets</span>
+            </button>
+          </div>
+
+          <div class="hidden sm:flex items-center gap-3 pb-2 text-[11.5px] text-muted">
+            <a href="./02-workspace-overview.html" class="text-secondary hover:text-primary no-underline">Overview</a>
+            <span>&middot;</span>
+            <a href="./03-run-detail-streaming.html" class="text-secondary hover:text-primary no-underline">Runs</a>
+            <span>&middot;</span>
+            <a href="./04-state-versions-recovery.html" class="text-secondary hover:text-primary no-underline">State (#142)</a>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Main Body -->
+    <main class="flex-1 px-6 py-5">
+      <div class="max-w-[1440px] mx-auto">
+
+        <!-- VIEW 1: WORKSPACE VARIABLES -->
+        <section id="view-workspace" class="space-y-4">
+
+          <!-- Precedence Inspector Banner & Toggle -->
+          <div class="rounded-xl bg-surface border border-subtle p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div class="space-y-1.5">
+              <div class="flex items-center gap-2 flex-wrap">
+                <span class="text-[12.5px] font-semibold text-primary">Precedence Resolution Chain</span>
+                <span class="badge badge-neutral font-mono">core-networking / prod-us-east-1</span>
+              </div>
+              <div class="flex items-center gap-1.5 flex-wrap text-[11.5px] font-mono">
+                <span class="px-2 py-0.5 rounded bg-elevated border border-subtle text-secondary">1. Global Set</span>
+                <span class="text-muted">&lt;</span>
+                <span class="px-2 py-0.5 rounded bg-elevated border border-subtle text-secondary">2. Project Set</span>
+                <span class="text-muted">&lt;</span>
+                <span class="px-2 py-0.5 rounded bg-elevated border border-subtle text-secondary">3. Workspace Set</span>
+                <span class="text-muted">&lt;</span>
+                <span class="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-400 font-medium">4. Workspace Override</span>
+                <span class="text-muted">&lt;</span>
+                <span class="px-2 py-0.5 rounded bg-canvas border border-subtle text-muted">5. CLI -var</span>
+              </div>
+            </div>
+
+            <!-- Toggle: Effective Precedence vs Workspace-only -->
+            <div class="flex items-center gap-3 shrink-0">
+              <div class="inline-flex items-center rounded-lg bg-canvas p-1 border border-subtle text-[12px]">
+                <button id="prec-btn-effective" onclick="setPrecedenceMode('effective')" class="px-3 py-1 rounded-md font-medium bg-elevated text-primary border border-strong cursor-pointer">
+                  Effective Precedence
+                </button>
+                <button id="prec-btn-workspace" onclick="setPrecedenceMode('workspace')" class="px-3 py-1 rounded-md font-medium text-secondary hover:text-primary border border-transparent bg-transparent cursor-pointer">
+                  Workspace-only
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Filter Toolbar -->
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-1 flex-wrap">
+              <button id="flt-all" onclick="setVarFilter('all')" class="filter-pill active">All <span id="cnt-all" class="font-mono text-[11px] text-muted ml-1 tabular-nums"></span></button>
+              <button id="flt-terraform" onclick="setVarFilter('terraform')" class="filter-pill">Terraform <span class="font-mono text-[10.5px] text-muted">(tfvars)</span></button>
+              <button id="flt-env" onclick="setVarFilter('env')" class="filter-pill">Environment <span class="font-mono text-[10.5px] text-muted">(env)</span></button>
+              <button id="flt-sensitive" onclick="setVarFilter('sensitive')" class="filter-pill">Sensitive only</button>
+            </div>
+
+            <div class="flex items-center gap-2.5">
+              <label class="inline-flex items-center gap-1.5 text-[11.5px] text-secondary cursor-pointer select-none">
+                <input id="toggle-show-shadowed" type="checkbox" checked onchange="renderVariablesTable()" class="accent-emerald-500" />
+                <span>Show shadowed definitions</span>
+              </label>
+              <input id="var-search-input" type="text" oninput="renderVariablesTable()" placeholder="Filter key or source..." class="w-[210px] rounded-md bg-surface border border-strong px-2.5 py-1.5 text-[12px] text-primary placeholder:text-muted outline-none focus:border-emerald-500/60" />
+            </div>
+          </div>
+
+          <!-- Variables Table -->
+          <div class="rounded-xl bg-surface border border-subtle overflow-hidden">
+            <div class="overflow-x-auto">
+              <table class="w-full text-left border-collapse text-[12.5px]">
+                <thead class="bg-elevated/60 border-b border-subtle text-[11px] uppercase tracking-wider text-muted">
+                  <tr>
+                    <th class="py-2.5 px-4 font-medium">Key</th>
+                    <th class="py-2.5 px-4 font-medium">Effective Value</th>
+                    <th class="py-2.5 px-3 font-medium">Category</th>
+                    <th class="py-2.5 px-3 font-medium">Source &amp; Tier</th>
+                    <th class="py-2.5 px-4 font-medium text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="variables-table-body" class="divide-y divide-[var(--border-subtle)]"></tbody>
+              </table>
+            </div>
+          </div>
+
+        </section>
+
+        <!-- VIEW 2: ORGANIZATION VARIABLE SETS -->
+        <section id="view-sets" class="hidden space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-[14px] font-semibold text-primary m-0">Organization Variable Sets (6)</h2>
+              <p class="text-[12px] text-secondary m-0 mt-0.5">Reusable variable bundles attached globally or scoped to specific Projects and Workspaces.</p>
+            </div>
+            <div class="flex items-center gap-2 text-[11.5px]">
+              <span class="badge badge-neutral font-mono">4 Managed via Terraform</span>
+              <span class="badge badge-neutral font-mono">2 UI-managed</span>
+            </div>
+          </div>
+
+          <div id="variable-sets-grid" class="grid grid-cols-1 lg:grid-cols-2 gap-4"></div>
+        </section>
+
+      </div>
+    </main>
+  </div>
+
+  <!-- Add Variable Modal -->
+  <div id="add-var-modal" class="modal-backdrop wireframe-modal" onclick="closeAddVarModal()">
+    <div class="w-full max-w-[520px] mx-4 rounded-xl bg-surface border border-strong shadow-2xl overflow-hidden" onclick="event.stopPropagation()">
+      <div class="px-5 py-3.5 border-b border-subtle flex items-center justify-between">
+        <div>
+          <h3 class="text-[14px] font-semibold text-primary m-0">Add Workspace Variable</h3>
+          <p class="text-[11.5px] text-muted m-0 mt-0.5">Target: <span class="font-mono text-secondary">core-networking / prod-us-east-1</span> (highest precedence tier)</p>
+        </div>
+        <button onclick="closeAddVarModal()" class="text-muted hover:text-primary bg-transparent border-0 cursor-pointer text-[16px]">&times;</button>
+      </div>
+
+      <div class="p-5 space-y-4">
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-[11.5px] font-medium text-secondary mb-1.5">Category</label>
+            <div class="grid grid-cols-2 gap-1.5">
+              <button type="button" id="cat-btn-tf" onclick="setModalCategory('terraform')" class="py-1.5 px-2 rounded-md border border-emerald-500/40 bg-emerald-500/10 text-primary text-[12px] font-mono cursor-pointer">terraform</button>
+              <button type="button" id="cat-btn-env" onclick="setModalCategory('env')" class="py-1.5 px-2 rounded-md border border-strong bg-canvas text-secondary text-[12px] font-mono cursor-pointer">env</button>
+            </div>
+          </div>
+          <div>
+            <label class="block text-[11.5px] font-medium text-secondary mb-1.5">Flags</label>
+            <div class="flex items-center gap-4 pt-1.5">
+              <label class="inline-flex items-center gap-1.5 text-[12px] text-primary cursor-pointer">
+                <input id="modal-var-hcl" type="checkbox" class="accent-emerald-500" />
+                <span class="font-mono">HCL</span>
+              </label>
+              <label class="inline-flex items-center gap-1.5 text-[12px] text-primary cursor-pointer">
+                <input id="modal-var-sensitive" type="checkbox" onchange="toggleSensitiveCallout()" class="accent-emerald-500" />
+                <span>Sensitive</span>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <label for="modal-var-key" class="block text-[11.5px] font-medium text-secondary mb-1">Key <span class="text-red-400">*</span></label>
+          <input id="modal-var-key" type="text" placeholder="e.g. edge_allowed_cidrs or TF_LOG" class="w-full rounded-md bg-canvas border border-strong px-3 py-2 text-[12.5px] font-mono text-primary placeholder:text-muted outline-none focus:border-emerald-500/60" />
+        </div>
+
+        <div>
+          <label for="modal-var-val" class="block text-[11.5px] font-medium text-secondary mb-1">Value <span class="text-red-400">*</span></label>
+          <textarea id="modal-var-val" rows="3" placeholder='Plain string or HCL expression (e.g. ["10.0.0.0/8"])' class="w-full rounded-md bg-canvas border border-strong px-3 py-2 text-[12.5px] font-mono text-primary placeholder:text-muted outline-none focus:border-emerald-500/60"></textarea>
+        </div>
+
+        <div id="modal-sensitive-callout" class="hidden rounded-lg border border-amber-500/35 bg-amber-500/[0.06] p-3 text-[11.5px] text-secondary space-y-1">
+          <div class="font-medium text-primary flex items-center gap-1.5">
+            <span class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>
+            Write-only envelope encryption enabled
+          </div>
+          <p class="m-0 leading-relaxed">
+            Once saved, this value is encrypted with a unique 256-bit DEK wrapped by <span class="font-mono text-primary">KEK_V2</span> (AAD bound to workspace + variable ID). Plaintext is never returned by API or displayed in UI, and is redacted from runner log streams.
+          </p>
+        </div>
+      </div>
+
+      <div class="px-5 py-3 border-t border-subtle bg-elevated/40 flex items-center justify-end gap-2">
+        <button onclick="closeAddVarModal()" class="btn-secondary">Cancel</button>
+        <button onclick="saveNewVariable()" class="btn-accent">Save Variable</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Replace Sensitive Value Modal (Write-only) -->
+  <div id="replace-secret-modal" class="modal-backdrop wireframe-modal" onclick="closeReplaceModal()">
+    <div class="w-full max-w-[460px] mx-4 rounded-xl bg-surface border border-strong shadow-2xl overflow-hidden" onclick="event.stopPropagation()">
+      <div class="px-5 py-3.5 border-b border-subtle flex items-center justify-between">
+        <div>
+          <h3 class="text-[14px] font-semibold text-primary m-0">Replace Sensitive Value</h3>
+          <p id="replace-secret-key-label" class="text-[11.5px] font-mono text-emerald-400 m-0 mt-0.5"></p>
+        </div>
+        <button onclick="closeReplaceModal()" class="text-muted hover:text-primary bg-transparent border-0 cursor-pointer text-[16px]">&times;</button>
+      </div>
+      <div class="p-5 space-y-3">
+        <div class="rounded-md bg-elevated border border-subtle px-3 py-2 text-[11.5px] text-secondary">
+          Existing plaintext cannot be revealed. Submitting a new value generates a fresh DEK wrapped under <span class="font-mono text-primary">KEK_V2</span> and overwrites ciphertext in D1.
+        </div>
+        <div>
+          <label for="replace-secret-input" class="block text-[11.5px] font-medium text-secondary mb-1">New secret value (write-only)</label>
+          <input id="replace-secret-input" type="password" placeholder="Enter replacement value..." class="w-full rounded-md bg-canvas border border-strong px-3 py-2 text-[12.5px] font-mono text-primary placeholder:text-muted outline-none focus:border-emerald-500/60" />
+        </div>
+      </div>
+      <div class="px-5 py-3 border-t border-subtle bg-elevated/40 flex items-center justify-end gap-2">
+        <button onclick="closeReplaceModal()" class="btn-secondary">Cancel</button>
+        <button onclick="confirmReplaceSecret()" class="btn-accent">Re-encrypt &amp; Replace</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Variable Set Scope Assignment Drawer -->
+  <div id="set-drawer" class="drawer-backdrop" onclick="closeSetDrawer()">
+    <div class="w-full max-w-[520px] h-full bg-surface border-l border-strong shadow-2xl flex flex-col" onclick="event.stopPropagation()">
+      <div class="px-5 py-4 border-b border-subtle flex items-center justify-between">
+        <div>
+          <div class="flex items-center gap-2">
+            <h3 id="drawer-set-name" class="text-[14px] font-semibold font-mono text-primary m-0"></h3>
+            <span id="drawer-set-iac" class="badge badge-neutral font-mono"></span>
+          </div>
+          <p id="drawer-set-desc" class="text-[11.5px] text-muted m-0 mt-0.5"></p>
+        </div>
+        <button onclick="closeSetDrawer()" class="text-muted hover:text-primary bg-transparent border-0 cursor-pointer text-[16px]">&times;</button>
+      </div>
+
+      <div id="drawer-set-body" class="flex-1 overflow-y-auto p-5 space-y-5"></div>
+
+      <div class="px-5 py-3 border-t border-subtle bg-elevated/40 flex items-center justify-between">
+        <span class="text-[11.5px] text-muted">Changes sync immediately via OrgHubDO</span>
+        <div class="flex items-center gap-2">
+          <button onclick="closeSetDrawer()" class="btn-secondary">Close</button>
+          <button onclick="saveSetScope()" class="btn-accent">Apply Scope</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const ALL_PROJECTS = ['core-networking', 'data-platform', 'product-api', 'platform-bootstrap'];
+    const ALL_WORKSPACES = [
+      'core-networking / prod-us-east-1',
+      'core-networking / staging-us-east-1',
+      'data-platform / prod-warehouse',
+      'product-api / prod-us-east-1',
+      'product-api / staging-api'
+    ];
+
+    const APP = {
+      mode: 'workspace',
+      precedenceMode: 'effective',
+      filter: 'all',
+      modalCategory: 'terraform',
+      replaceTargetId: null,
+      activeSetId: null,
+      variables: [
+        {
+          id: 'v1', key: 'vpc_cidr_block', value: '10.24.0.0/16', category: 'terraform', hcl: false, sensitive: false,
+          source: 'Workspace', tier: 4, tierLabel: 'Workspace Override', overrides: 'core-networking-defaults',
+          shadowedVal: '10.99.0.0/16'
+        },
+        {
+          id: 'v2', key: 'environment', value: 'production', category: 'terraform', hcl: false, sensitive: false,
+          source: 'Workspace', tier: 4, tierLabel: 'Workspace Override', overrides: 'global-org-tags',
+          shadowedVal: 'default'
+        },
+        {
+          id: 'v3', key: 'allowed_edge_cidrs', value: '["173.245.48.0/20", "103.21.244.0/22"]', category: 'terraform', hcl: true, sensitive: false,
+          source: 'Workspace', tier: 4, tierLabel: 'Workspace'
+        },
+        {
+          id: 'v4', key: 'cloudflare_origin_ca_key', value: null, category: 'terraform', hcl: false, sensitive: true, kek: 'KEK_V2',
+          source: 'Workspace', tier: 4, tierLabel: 'Workspace'
+        },
+        {
+          id: 'v5', key: 'CLOUDFLARE_API_TOKEN', value: null, category: 'env', hcl: false, sensitive: true, kek: 'KEK_V2',
+          source: 'Workspace', tier: 4, tierLabel: 'Workspace'
+        },
+        {
+          id: 'v6', key: 'TFC_AWS_PROVIDER_AUTH', value: 'true', category: 'env', hcl: false, sensitive: false,
+          source: 'aws-prod-oidc', tier: 3, tierLabel: 'Workspace Set'
+        },
+        {
+          id: 'v7', key: 'TFC_AWS_RUN_ROLE_ARN', value: 'arn:aws:iam::419204819201:role/tfclone-prod-netops', category: 'env', hcl: false, sensitive: false,
+          source: 'aws-prod-oidc', tier: 3, tierLabel: 'Workspace Set'
+        },
+        {
+          id: 'v8', key: 'nat_gateway_count', value: '3', category: 'terraform', hcl: true, sensitive: false,
+          source: 'core-networking-defaults', tier: 2, tierLabel: 'Project Set'
+        },
+        {
+          id: 'v9', key: 'vpc_cidr_block', value: '10.99.0.0/16', category: 'terraform', hcl: false, sensitive: false,
+          source: 'core-networking-defaults', tier: 2, tierLabel: 'Project Set', shadowedBy: 'Workspace'
+        },
+        {
+          id: 'v10', key: 'flow_log_retention_days', value: '180', category: 'terraform', hcl: true, sensitive: false,
+          source: 'core-networking-defaults', tier: 2, tierLabel: 'Project Set'
+        },
+        {
+          id: 'v11', key: 'default_tags', value: '{ managed_by = "tfclone", org = "acme-infra", cost_center = "infra-01" }', category: 'terraform', hcl: true, sensitive: false,
+          source: 'global-org-tags', tier: 1, tierLabel: 'Global Set'
+        },
+        {
+          id: 'v12', key: 'environment', value: 'default', category: 'terraform', hcl: false, sensitive: false,
+          source: 'global-org-tags', tier: 1, tierLabel: 'Global Set', shadowedBy: 'Workspace'
+        },
+        {
+          id: 'v13', key: 'DATADOG_API_KEY', value: null, category: 'env', hcl: false, sensitive: true, kek: 'KEK_V2',
+          source: 'global-org-tags', tier: 1, tierLabel: 'Global Set'
+        }
+      ],
+      variableSets: [
+        {
+          id: 'set-global',
+          name: 'global-org-tags',
+          desc: 'Organization-wide default Terraform tags, observability keys, and baseline environment name.',
+          global: true,
+          projects: [],
+          workspaces: [],
+          iacManaged: true,
+          vars: [
+            { key: 'default_tags', category: 'terraform', hcl: true, sensitive: false },
+            { key: 'environment', category: 'terraform', hcl: false, sensitive: false },
+            { key: 'org_domain', category: 'terraform', hcl: false, sensitive: false },
+            { key: 'DATADOG_API_KEY', category: 'env', hcl: false, sensitive: true }
+          ]
+        },
+        {
+          id: 'set-aws-oidc',
+          name: 'aws-prod-oidc',
+          desc: 'Short-lived AWS STS Workload Identity OIDC configuration for production AWS accounts.',
+          global: false,
+          projects: ['core-networking', 'data-platform'],
+          workspaces: ['product-api / prod-us-east-1'],
+          iacManaged: true,
+          vars: [
+            { key: 'TFC_AWS_PROVIDER_AUTH', category: 'env', hcl: false, sensitive: false },
+            { key: 'TFC_AWS_RUN_ROLE_ARN', category: 'env', hcl: false, sensitive: false },
+            { key: 'TFC_AWS_WORKLOAD_IDENTITY_AUDIENCE', category: 'env', hcl: false, sensitive: false },
+            { key: 'AWS_DEFAULT_REGION', category: 'env', hcl: false, sensitive: false },
+            { key: 'AWS_STS_EXTERNAL_ID', category: 'env', hcl: false, sensitive: true }
+          ]
+        },
+        {
+          id: 'set-gcp-oidc',
+          name: 'gcp-prod-oidc',
+          desc: 'GCP Workload Identity Federation pool and service account impersonation bindings.',
+          global: false,
+          projects: ['data-platform'],
+          workspaces: [],
+          iacManaged: true,
+          vars: [
+            { key: 'TFC_GCP_PROVIDER_AUTH', category: 'env', hcl: false, sensitive: false },
+            { key: 'TFC_GCP_WORKLOAD_PROVIDER_NAME', category: 'env', hcl: false, sensitive: false },
+            { key: 'TFC_GCP_RUN_SERVICE_ACCOUNT_EMAIL', category: 'env', hcl: false, sensitive: false },
+            { key: 'GOOGLE_PROJECT', category: 'env', hcl: false, sensitive: false }
+          ]
+        },
+        {
+          id: 'set-net-defaults',
+          name: 'core-networking-defaults',
+          desc: 'Standard VPC CIDR fallbacks, NAT gateway count, and flow-log retention for networking workspaces.',
+          global: false,
+          projects: ['core-networking'],
+          workspaces: [],
+          iacManaged: true,
+          vars: [
+            { key: 'vpc_cidr_block', category: 'terraform', hcl: false, sensitive: false },
+            { key: 'nat_gateway_count', category: 'terraform', hcl: true, sensitive: false },
+            { key: 'flow_log_retention_days', category: 'terraform', hcl: true, sensitive: false },
+            { key: 'enable_dns_hostnames', category: 'terraform', hcl: true, sensitive: false },
+            { key: 'transit_gateway_asn', category: 'terraform', hcl: true, sensitive: false },
+            { key: 'cloudflare_zone_id', category: 'terraform', hcl: false, sensitive: false }
+          ]
+        },
+        {
+          id: 'set-anthropic',
+          name: 'anthropic-provider-config',
+          desc: 'Anthropic OIDC token audience + fallback API credentials for AI platform workspaces.',
+          global: false,
+          projects: [],
+          workspaces: ['product-api / prod-us-east-1', 'product-api / staging-api', 'data-platform / prod-warehouse'],
+          iacManaged: false,
+          vars: [
+            { key: 'TFC_WORKLOAD_IDENTITY_AUDIENCE_ANTHROPIC', category: 'env', hcl: false, sensitive: false },
+            { key: 'ANTHROPIC_ADMIN_KEY', category: 'env', hcl: false, sensitive: true },
+            { key: 'ANTHROPIC_ORG_ID', category: 'terraform', hcl: false, sensitive: true }
+          ]
+        },
+        {
+          id: 'set-staging',
+          name: 'staging-overrides',
+          desc: 'Reduced instance sizing, shorter log retention, and relaxed auto-apply flags for staging.',
+          global: false,
+          projects: [],
+          workspaces: ['core-networking / staging-us-east-1', 'product-api / staging-api'],
+          iacManaged: false,
+          vars: [
+            { key: 'nat_gateway_count', category: 'terraform', hcl: true, sensitive: false },
+            { key: 'instance_class', category: 'terraform', hcl: false, sensitive: false },
+            { key: 'enable_deletion_protection', category: 'terraform', hcl: true, sensitive: false },
+            { key: 'TF_LOG', category: 'env', hcl: false, sensitive: false }
+          ]
+        }
+      ]
+    };
+
+    function switchMode(mode) {
+      APP.mode = mode;
+      document.getElementById('view-workspace').classList.toggle('hidden', mode !== 'workspace');
+      document.getElementById('view-sets').classList.toggle('hidden', mode !== 'sets');
+      document.getElementById('mode-tab-workspace').classList.toggle('active', mode === 'workspace');
+      document.getElementById('mode-tab-sets').classList.toggle('active', mode === 'sets');
+      if (mode === 'sets') renderVariableSets();
+    }
+
+    function setPrecedenceMode(mode) {
+      APP.precedenceMode = mode;
+      const effBtn = document.getElementById('prec-btn-effective');
+      const wsBtn = document.getElementById('prec-btn-workspace');
+      if (mode === 'effective') {
+        effBtn.className = 'px-3 py-1 rounded-md font-medium bg-elevated text-primary border border-strong cursor-pointer';
+        wsBtn.className = 'px-3 py-1 rounded-md font-medium text-secondary hover:text-primary border border-transparent bg-transparent cursor-pointer';
+      } else {
+        wsBtn.className = 'px-3 py-1 rounded-md font-medium bg-elevated text-primary border border-strong cursor-pointer';
+        effBtn.className = 'px-3 py-1 rounded-md font-medium text-secondary hover:text-primary border border-transparent bg-transparent cursor-pointer';
+      }
+      renderVariablesTable();
+    }
+
+    function setVarFilter(filter) {
+      APP.filter = filter;
+      ['all', 'terraform', 'env', 'sensitive'].forEach(f => {
+        document.getElementById(`flt-${f}`).classList.toggle('active', f === filter);
+      });
+      renderVariablesTable();
+    }
+
+    function renderVariablesTable() {
+      const showShadowed = document.getElementById('toggle-show-shadowed').checked;
+      const q = (document.getElementById('var-search-input').value || '').trim().toLowerCase();
+
+      const basePool = APP.variables.filter(v => {
+        if (APP.precedenceMode === 'workspace' && v.tier !== 4) return false;
+        if (APP.precedenceMode === 'effective' && v.shadowedBy && !showShadowed) return false;
+        return true;
+      });
+      document.getElementById('cnt-all').textContent = basePool.length;
+
+      const filtered = basePool.filter(v => {
+        if (APP.filter === 'terraform' && v.category !== 'terraform') return false;
+        if (APP.filter === 'env' && v.category !== 'env') return false;
+        if (APP.filter === 'sensitive' && !v.sensitive) return false;
+        if (q && !v.key.toLowerCase().includes(q) && !v.source.toLowerCase().includes(q)) return false;
+        return true;
+      });
+
+      const tbody = document.getElementById('variables-table-body');
+      if (filtered.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="5" class="py-10 text-center text-muted text-[12.5px]">No variables match the active filter.</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = filtered.map(v => {
+        const isShadowed = Boolean(v.shadowedBy);
+        const tierBadge = v.tier === 4
+          ? '<span class="badge badge-green font-mono !text-[10px]">Workspace</span>'
+          : v.tier === 3
+            ? '<span class="badge badge-blue font-mono !text-[10px]">WS Set</span>'
+            : v.tier === 2
+              ? '<span class="badge badge-neutral font-mono !text-[10px]">Project Set</span>'
+              : '<span class="badge badge-neutral font-mono !text-[10px]">Global Set</span>';
+
+        const valCell = v.sensitive
+          ? `
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="badge badge-amber font-mono">
+                <svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
+                Sensitive &middot; AES-256-GCM &middot; ${v.kek || 'KEK_V2'}
+              </span>
+              ${v.tier === 4 ? `<button onclick="openReplaceModal('${v.id}')" class="text-[11px] font-medium text-secondary hover:text-primary underline decoration-dotted bg-transparent border-0 cursor-pointer p-0">Replace Value</button>` : '<span class="text-[11px] text-muted">write-only</span>'}
+            </div>
+          `
+          : `<code class="text-[12px] ${isShadowed ? 'line-through text-muted' : 'text-primary'} break-all">${escapeHtml(v.value)}</code>`;
+
+        const actionCell = v.tier === 4
+          ? `
+            <div class="inline-flex items-center gap-1.5 justify-end">
+              ${v.sensitive
+                ? `<button onclick="openReplaceModal('${v.id}')" class="btn-secondary !px-2 !py-1 !text-[11px]">Replace</button>`
+                : `<button onclick="editPlainVar('${v.id}')" class="btn-secondary !px-2 !py-1 !text-[11px]">Edit</button>`}
+              <button onclick="deleteVar('${v.id}')" class="btn-danger !px-2 !py-1 !text-[11px]">Delete</button>
+            </div>
+          `
+          : isShadowed
+            ? `<span class="text-[11px] text-muted font-mono">Overridden</span>`
+            : `<button onclick="overrideInheritedVar('${v.id}')" class="btn-secondary !px-2 !py-1 !text-[11px]">Override in WS</button>`;
+
+        return `
+          <tr class="row-hover ${isShadowed ? 'opacity-55 bg-canvas/50' : ''}">
+            <td class="py-3 px-4 align-top">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="font-mono font-medium text-primary ${isShadowed ? 'line-through' : ''}">${v.key}</span>
+                ${v.hcl ? '<span class="badge badge-neutral font-mono !text-[10px]">HCL</span>' : ''}
+                ${v.overrides ? `<span class="badge badge-green !text-[10px]" title="Shadows ${v.overrides} (${v.shadowedVal})">Overrides ${v.overrides}</span>` : ''}
+                ${isShadowed ? `<span class="badge badge-amber !text-[10px]">Shadowed by ${v.shadowedBy}</span>` : ''}
+              </div>
+            </td>
+            <td class="py-3 px-4 align-top max-w-[380px]">${valCell}</td>
+            <td class="py-3 px-3 align-top">
+              <span class="badge badge-neutral font-mono">${v.category}</span>
+            </td>
+            <td class="py-3 px-3 align-top">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                ${tierBadge}
+                <span class="text-[12px] font-mono text-secondary">${v.source}</span>
+              </div>
+            </td>
+            <td class="py-3 px-4 align-top text-right whitespace-nowrap">${actionCell}</td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function renderVariableSets() {
+      const grid = document.getElementById('variable-sets-grid');
+      grid.innerHTML = APP.variableSets.map(s => {
+        const scopeLabel = s.global
+          ? '<span class="badge badge-green font-mono">Global (12 workspaces)</span>'
+          : [
+              s.projects.length ? `<span class="badge badge-blue font-mono">${s.projects.length} Project${s.projects.length > 1 ? 's' : ''}</span>` : '',
+              s.workspaces.length ? `<span class="badge badge-neutral font-mono">${s.workspaces.length} Workspace${s.workspaces.length > 1 ? 's' : ''}</span>` : ''
+            ].filter(Boolean).join(' ');
+
+        const sensitiveCount = s.vars.filter(v => v.sensitive).length;
+
+        return `
+          <div class="rounded-xl bg-surface border border-subtle p-4 flex flex-col justify-between gap-3.5 hover:border-[var(--border-strong)] transition-colors">
+            <div class="space-y-2.5">
+              <div class="flex items-start justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <h3 class="text-[14px] font-semibold font-mono text-primary m-0">${s.name}</h3>
+                    ${s.iacManaged
+                      ? '<span class="badge badge-neutral font-mono !text-[10px]" title="Managed by platform-bootstrap Terraform">IaC-managed</span>'
+                      : '<span class="badge badge-neutral !text-[10px]">UI-managed</span>'}
+                  </div>
+                  <p class="text-[12px] text-secondary mt-1 mb-0">${s.desc}</p>
+                </div>
+                <button onclick="openSetDrawer('${s.id}')" class="btn-secondary !px-2.5 !py-1 !text-[11.5px] shrink-0">Assign Scope</button>
+              </div>
+
+              <div class="flex items-center gap-1.5 flex-wrap">
+                ${scopeLabel}
+                <span class="badge badge-neutral font-mono tabular-nums">${s.vars.length} vars</span>
+                ${sensitiveCount ? `<span class="badge badge-amber font-mono tabular-nums">${sensitiveCount} sensitive</span>` : ''}
+              </div>
+
+              <div class="pt-2 border-t border-subtle flex items-center gap-1.5 flex-wrap">
+                ${s.vars.map(v => `
+                  <span class="px-2 py-0.5 rounded bg-canvas border border-subtle font-mono text-[11px] text-secondary">
+                    ${v.key}${v.sensitive ? ' <span class="text-amber-400">[enc]</span>' : ''}
+                  </span>
+                `).join('')}
+              </div>
+            </div>
+
+            <div class="pt-2 border-t border-subtle flex items-center justify-between text-[11.5px] text-muted">
+              <span class="truncate">
+                ${s.global
+                  ? 'Applied to all projects &amp; workspaces'
+                  : [
+                      s.projects.length ? `Projects: ${s.projects.join(', ')}` : '',
+                      s.workspaces.length ? `Workspaces: ${s.workspaces.length} direct` : ''
+                    ].filter(Boolean).join(' · ')}
+              </span>
+              <button onclick="openSetDrawer('${s.id}')" class="text-emerald-400 hover:underline bg-transparent border-0 cursor-pointer text-[11.5px] font-medium shrink-0 ml-2">Inspect &rarr;</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function openAddVarModal(prefillKey = '', prefillCat = 'terraform') {
+      document.getElementById('modal-var-key').value = prefillKey;
+      document.getElementById('modal-var-val').value = '';
+      document.getElementById('modal-var-hcl').checked = false;
+      document.getElementById('modal-var-sensitive').checked = false;
+      setModalCategory(prefillCat);
+      toggleSensitiveCallout();
+      document.getElementById('add-var-modal').classList.add('open');
+      setTimeout(() => document.getElementById(prefillKey ? 'modal-var-val' : 'modal-var-key').focus(), 20);
+    }
+    function closeAddVarModal() {
+      document.getElementById('add-var-modal').classList.remove('open');
+    }
+
+    function setModalCategory(cat) {
+      APP.modalCategory = cat;
+      const tf = document.getElementById('cat-btn-tf');
+      const env = document.getElementById('cat-btn-env');
+      if (cat === 'terraform') {
+        tf.className = 'py-1.5 px-2 rounded-md border border-emerald-500/40 bg-emerald-500/10 text-primary text-[12px] font-mono cursor-pointer';
+        env.className = 'py-1.5 px-2 rounded-md border border-strong bg-canvas text-secondary text-[12px] font-mono cursor-pointer';
+      } else {
+        env.className = 'py-1.5 px-2 rounded-md border border-emerald-500/40 bg-emerald-500/10 text-primary text-[12px] font-mono cursor-pointer';
+        tf.className = 'py-1.5 px-2 rounded-md border border-strong bg-canvas text-secondary text-[12px] font-mono cursor-pointer';
+      }
+    }
+
+    function toggleSensitiveCallout() {
+      const checked = document.getElementById('modal-var-sensitive').checked;
+      document.getElementById('modal-sensitive-callout').classList.toggle('hidden', !checked);
+    }
+
+    function saveNewVariable() {
+      const key = document.getElementById('modal-var-key').value.trim();
+      const val = document.getElementById('modal-var-val').value.trim();
+      const hcl = document.getElementById('modal-var-hcl').checked;
+      const sensitive = document.getElementById('modal-var-sensitive').checked;
+      if (!key || !val) {
+        showToast('Key and Value are required', 'amber');
+        return;
+      }
+
+      const inheritedMatch = APP.variables.find(v => v.key === key && v.tier < 4 && !v.shadowedBy);
+      if (inheritedMatch) {
+        inheritedMatch.shadowedBy = 'Workspace';
+      }
+
+      APP.variables.unshift({
+        id: 'v_' + Date.now(),
+        key,
+        value: sensitive ? null : val,
+        category: APP.modalCategory,
+        hcl,
+        sensitive,
+        kek: sensitive ? 'KEK_V2' : undefined,
+        source: 'Workspace',
+        tier: 4,
+        tierLabel: inheritedMatch ? 'Workspace Override' : 'Workspace',
+        overrides: inheritedMatch ? inheritedMatch.source : undefined,
+        shadowedVal: inheritedMatch ? inheritedMatch.value : undefined
+      });
+
+      closeAddVarModal();
+      switchMode('workspace');
+      renderVariablesTable();
+      showToast(
+        sensitive
+          ? `Encrypted sensitive variable "${key}" with AES-256-GCM (KEK_V2)`
+          : `Saved workspace variable "${key}"`,
+        'green'
+      );
+    }
+
+    function overrideInheritedVar(id) {
+      const v = APP.variables.find(x => x.id === id);
+      if (!v) return;
+      openAddVarModal(v.key, v.category);
+    }
+
+    function editPlainVar(id) {
+      const v = APP.variables.find(x => x.id === id);
+      if (!v) return;
+      const next = prompt(`Update value for ${v.key}:`, v.value);
+      if (next !== null && next.trim() !== '') {
+        v.value = next.trim();
+        renderVariablesTable();
+        showToast(`Updated "${v.key}"`, 'green');
+      }
+    }
+
+    function deleteVar(id) {
+      const idx = APP.variables.findIndex(x => x.id === id);
+      if (idx === -1) return;
+      const removed = APP.variables[idx];
+      APP.variables.splice(idx, 1);
+      if (removed.overrides) {
+        const prev = APP.variables.find(v => v.key === removed.key && v.source === removed.overrides);
+        if (prev) delete prev.shadowedBy;
+      }
+      renderVariablesTable();
+      showToast(`Deleted workspace variable "${removed.key}"`, 'amber');
+    }
+
+    function openReplaceModal(id) {
+      const v = APP.variables.find(x => x.id === id);
+      if (!v) return;
+      APP.replaceTargetId = id;
+      document.getElementById('replace-secret-key-label').textContent = `${v.key} (${v.category} · write-only)`;
+      document.getElementById('replace-secret-input').value = '';
+      document.getElementById('replace-secret-modal').classList.add('open');
+      setTimeout(() => document.getElementById('replace-secret-input').focus(), 20);
+    }
+    function closeReplaceModal() {
+      document.getElementById('replace-secret-modal').classList.remove('open');
+    }
+    function confirmReplaceSecret() {
+      const val = document.getElementById('replace-secret-input').value;
+      if (!val) {
+        showToast('Enter a replacement value first', 'amber');
+        return;
+      }
+      const v = APP.variables.find(x => x.id === APP.replaceTargetId);
+      closeReplaceModal();
+      showToast(`Re-encrypted "${v ? v.key : 'secret'}" with new DEK wrapped by KEK_V2`, 'green');
+    }
+
+    function openSetDrawer(setId) {
+      const s = APP.variableSets.find(x => x.id === setId);
+      if (!s) return;
+      APP.activeSetId = setId;
+      document.getElementById('drawer-set-name').textContent = s.name;
+      document.getElementById('drawer-set-iac').textContent = s.iacManaged ? 'IaC-managed' : 'UI-managed';
+      document.getElementById('drawer-set-desc').textContent = s.desc;
+
+      const body = document.getElementById('drawer-set-body');
+      body.innerHTML = `
+        ${s.iacManaged ? `
+          <div class="rounded-lg border border-amber-500/35 bg-amber-500/[0.06] px-3.5 py-2.5 text-[11.5px] text-secondary">
+            <strong class="text-primary">Managed by Terraform (<code class="text-amber-400">platform-bootstrap</code>):</strong> UI edits here will show as drift on the next bootstrap plan.
+          </div>
+        ` : ''}
+
+        <div class="space-y-2.5">
+          <div class="text-[12px] font-semibold text-primary">Scope Assignment</div>
+          <label class="flex items-center justify-between p-3 rounded-lg bg-elevated border border-subtle cursor-pointer">
+            <div>
+              <div class="text-[12.5px] font-medium text-primary">Apply globally to all workspaces</div>
+              <div class="text-[11px] text-muted">Lowest precedence tier; can be overridden by Project or Workspace scopes</div>
+            </div>
+            <input id="drawer-global-toggle" type="checkbox" ${s.global ? 'checked' : ''} onchange="toggleDrawerGlobal()" class="accent-emerald-500 w-4 h-4" />
+          </label>
+        </div>
+
+        <div id="drawer-specific-scopes" class="space-y-4 ${s.global ? 'opacity-40 pointer-events-none' : ''}">
+          <div>
+            <div class="text-[11.5px] font-medium text-secondary uppercase tracking-wider mb-2">Projects</div>
+            <div class="space-y-1.5">
+              ${ALL_PROJECTS.map(p => `
+                <label class="flex items-center justify-between px-3 py-2 rounded-md bg-canvas border border-subtle cursor-pointer hover:border-[var(--border-strong)]">
+                  <span class="font-mono text-[12px] text-primary">${p}</span>
+                  <input type="checkbox" data-scope-project="${p}" ${s.projects.includes(p) ? 'checked' : ''} class="accent-emerald-500" />
+                </label>
+              `).join('')}
+            </div>
+          </div>
+
+          <div>
+            <div class="text-[11.5px] font-medium text-secondary uppercase tracking-wider mb-2">Specific Workspaces</div>
+            <div class="space-y-1.5">
+              ${ALL_WORKSPACES.map(w => `
+                <label class="flex items-center justify-between px-3 py-2 rounded-md bg-canvas border border-subtle cursor-pointer hover:border-[var(--border-strong)]">
+                  <span class="font-mono text-[12px] text-primary">${w}</span>
+                  <input type="checkbox" data-scope-workspace="${w}" ${s.workspaces.includes(w) ? 'checked' : ''} class="accent-emerald-500" />
+                </label>
+              `).join('')}
+            </div>
+          </div>
+        </div>
+
+        <div class="space-y-2 pt-2 border-t border-subtle">
+          <div class="text-[11.5px] font-medium text-secondary uppercase tracking-wider">Included Variables (${s.vars.length})</div>
+          <div class="rounded-lg border border-subtle divide-y divide-[var(--border-subtle)] bg-canvas">
+            ${s.vars.map(v => `
+              <div class="px-3 py-2 flex items-center justify-between text-[12px]">
+                <span class="font-mono text-primary">${v.key}</span>
+                <div class="flex items-center gap-1.5">
+                  <span class="badge badge-neutral font-mono !text-[10px]">${v.category}</span>
+                  ${v.hcl ? '<span class="badge badge-neutral font-mono !text-[10px]">HCL</span>' : ''}
+                  ${v.sensitive ? '<span class="badge badge-amber font-mono !text-[10px]">Sensitive · KEK_V2</span>' : ''}
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `;
+
+      document.getElementById('set-drawer').classList.add('open');
+    }
+
+    function toggleDrawerGlobal() {
+      const checked = document.getElementById('drawer-global-toggle').checked;
+      const box = document.getElementById('drawer-specific-scopes');
+      box.classList.toggle('opacity-40', checked);
+      box.classList.toggle('pointer-events-none', checked);
+    }
+
+    function closeSetDrawer() {
+      document.getElementById('set-drawer').classList.remove('open');
+    }
+
+    function saveSetScope() {
+      const s = APP.variableSets.find(x => x.id === APP.activeSetId);
+      if (!s) return;
+      s.global = document.getElementById('drawer-global-toggle').checked;
+      if (s.global) {
+        s.projects = [];
+        s.workspaces = [];
+      } else {
+        s.projects = Array.from(document.querySelectorAll('[data-scope-project]:checked')).map(el => el.dataset.scopeProject);
+        s.workspaces = Array.from(document.querySelectorAll('[data-scope-workspace]:checked')).map(el => el.dataset.scopeWorkspace);
+      }
+      closeSetDrawer();
+      renderVariableSets();
+      showToast(`Updated scope assignments for variable set "${s.name}"`, 'green');
+    }
+
+    function openNewSetToast() {
+      switchMode('sets');
+      showToast('Use platform-bootstrap Terraform (tfe_variable_set) or create an ad-hoc set', 'neutral');
+    }
+
+    function escapeHtml(str) {
+      return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+      initAppShell({
+        activeNav: 'variables',
+        breadcrumbs: [
+          { label: 'acme-infra', href: './01-overview-workspaces.html' },
+          { label: 'Variables & Variable Sets' }
+        ]
+      });
+      renderVariablesTable();
+      renderVariableSets();
+    });
+  </script>
+</body>
+</html>

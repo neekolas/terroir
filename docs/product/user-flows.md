@@ -1,0 +1,151 @@
+# Core User Flows & Information Architecture (v1.0)
+
+This document maps the web UI navigation architecture, URL structure, and end-to-end user flows that bridge the 1.0 PRD ([prd-1.0.md](./prd-1.0.md)), the interactive HTML/Tailwind wireframes ([wireframes/index.html](./wireframes/index.html)), and the engineering design documents.
+
+---
+
+## 1. Web UI Information Architecture & Route Map
+
+All routes run under TanStack Start with persistent left navigation, top breadcrumb + live sync indicator, and global `⌘K` Command Palette.
+
+| Section | Route | Primary Screen / Wireframe | Key Real-Time Data (TanStack DB / `RunLogDO`) |
+| --- | --- | --- | --- |
+| **Workspaces** | `/` & `/workspaces` | [01-overview-workspaces.html](./wireframes/01-overview-workspaces.html) | `projects`, `workspaces`, `runs` (latest), `driftStatus`, `locks` |
+| **Workspace Detail** | `/projects/:project/workspaces/:workspace` | [02-workspace-overview.html](./wireframes/02-workspace-overview.html) | Workspace metadata, lock owner, drift health, outputs, run triggers DAG |
+| **Run Detail & Console** | `/runs/:runId` | [03-run-detail-streaming.html](./wireframes/03-run-detail-streaming.html) | Run state machine (`OrgHubDO`) + live streaming ANSI/JSON logs (`RunLogDO` / R2) |
+| **State & Recovery** | `/workspaces/:workspace/state` | [04-state-versions-recovery.html](./wireframes/04-state-versions-recovery.html) | State versions (`serial`, `lineage`, KEK id), server-redacted diff, rollback, refused-state staging |
+| **Variables & Sets** | `/workspaces/:workspace/variables` & `/variable-sets` | [05-variables-and-sets.html](./wireframes/05-variables-and-sets.html) | Merged precedence view, write-only sensitive vars, Global/Project/Workspace sets |
+| **Drift & Schedules** | `/drift` | [06-drift-and-schedules.html](./wireframes/06-drift-and-schedules.html) | Org-wide drift health, drifted resource list, Workflow cron schedules, auto-pause alerts |
+| **Projects & RBAC** | `/settings/access` | [07-rbac-teams-projects.html](./wireframes/07-rbac-teams-projects.html) | Cloudflare Access group mappings, 3-tier `Team -> Project -> Workspace` permissions, effective access inspector |
+| **OIDC, Keys & Tokens** | `/settings/security` | [08-oidc-security-keys.html](./wireframes/08-oidc-security-keys.html) | TFC OIDC issuer/JWKS, AWS/GCP/Anthropic/OpenAI/Custom templates, Secrets Store KEK rotation Workflow, API tokens |
+| **GitHub & Bootstrap** | `/settings/integrations` | [09-github-vcs-and-bootstrap.html](./wireframes/09-github-vcs-and-bootstrap.html) | GitHub webhook deliveries, PR check config, self-hosting bootstrap status & break-glass recovery guide |
+| **CLI OAuth Login** | `/oauth/authorize` | [10-cli-login-device-auth.html](./wireframes/10-cli-login-device-auth.html) | Cloudflare Access identity + `terraform login` PKCE consent & loopback redirect |
+
+---
+
+## 2. Core User Flows
+
+### Flow 1: Day-0 Bootstrap, Backend Cutover & Break-Glass Recovery
+
+```mermaid
+flowchart LR
+    A["1. cf CLI login & API token"] --> B["2. Local terraform apply<br/>(bootstrap repo, local state)"]
+    B --> C["3. Provisions Cloudflare infra:<br/>Workers, D1, R2, Secrets Store KEK,<br/>Access, Containers, bootstrap workspace"]
+    C --> D["4. Flip backend.tf to cloud {}<br/>terraform init -migrate-state"]
+    D --> E["5. Self-Hosted GitOps<br/>PR -> Speculative Plan -> Merge -> Apply"]
+    E -.->|"Lockout / Access misconfig"| F["Break-Glass CLI:<br/>Decrypt state from R2 w/ KEK<br/>-> Local repair apply"]
+    F -.-> E
+```
+
+### Flow 2: `terraform login` (Cloudflare Access SSO + OAuth2 PKCE)
+
+```mermaid
+sequenceDiagram
+    actor Dev as Developer CLI (tf >1.17)
+    participant Browser as Browser
+    participant Access as Cloudflare Access
+    participant Worker as Control Plane Worker
+    participant D1 as D1 (Tokens & Audit)
+
+    Dev->>Worker: GET /.well-known/terraform.json (Access Bypass)
+    Worker-->>Dev: login.v1 { authz: /oauth/authorize, token: /oauth/token, ports }
+    Dev->>Browser: Open /oauth/authorize?code_challenge=...&redirect_uri=http://127.0.0.1:PORT/login
+    Browser->>Access: Authenticate via Org IdP (SSO / MFA)
+    Access->>Worker: Forward with Cf-Access-Jwt-Assertion header
+    Worker->>Worker: Verify Access JWT against cdn-cgi/access/certs
+    Worker-->>Browser: Render CLI Consent Screen (Wireframe #10)
+    Browser->>Worker: POST /oauth/authorize (Approve)
+    Worker->>D1: Store short-lived PKCE auth code (60s TTL)
+    Worker-->>Browser: 302 Redirect -> http://127.0.0.1:PORT/login?code=...&state=...
+    Dev->>Worker: POST /oauth/token (code + code_verifier, Access Bypass)
+    Worker->>D1: Verify PKCE SHA-256, mint User API Token (store SHA-256 hash), audit log
+    Worker-->>Dev: { access_token: "tfc_u_..." }
+```
+
+### Flow 3: GitHub PR Speculative Plan -> Merge -> Approval / Auto-Apply
+
+```mermaid
+sequenceDiagram
+    actor Dev as Developer
+    participant GH as GitHub
+    participant Worker as Control Plane Worker
+    participant WSDO as WorkspaceDO
+    participant WF as RunWorkflow
+    participant Runner as Cloudflare Container
+    participant LogDO as RunLogDO
+    participant UI as Web UI (TanStack DB)
+
+    Dev->>GH: Open / Push PR #482
+    GH->>Worker: POST /webhooks/github (HMAC verified)
+    Worker->>WSDO: Enqueue Speculative Run (bypasses write lock)
+    WSDO-->>UI: Push run delta via OrgHubDO WebSocket
+    Worker->>WF: Start RunWorkflow(speculative=true)
+    WF->>GH: Set Commit Status: pending
+    WF->>Runner: Start Phase (Plan) w/ decrypted vars + OIDC JWT (plan phase)
+    Runner->>LogDO: Stream chunked plan output
+    LogDO-->>UI: Live ANSI/JSON console stream
+    Runner-->>WF: Plan complete (+3 ~2 -1), flush logs & JSON plan to R2
+    WF->>GH: Set Commit Status: success + PR summary comment
+    Dev->>GH: Merge PR #482 to main
+    GH->>Worker: POST /webhooks/github (push main)
+    Worker->>WSDO: Enqueue Mutating Run (acquires FIFO workspace lock)
+    WF->>Runner: Execute Plan Phase -> Save encrypted plan binary to R2
+    alt Auto-Apply Disabled
+        WF->>WF: step.waitForEvent("run_decision") [zero idle compute]
+        UI->>Worker: Approver clicks "Confirm & Apply" (RBAC verified)
+        Worker->>WF: sendEvent("run_decision", { action: "confirm" })
+    else Auto-Apply Enabled & Changes Present
+        WF->>WF: Auto-advance to Apply Phase
+    end
+    WF->>Runner: Start Phase (Apply) w/ saved plan + OIDC JWT (apply phase)
+    Runner->>WSDO: Commit encrypted state to R2 -> transactionSync(serial+1)
+    WSDO->>WSDO: Release lock + evaluate downstream Run Triggers (if state delta)
+    WSDO-->>UI: Push applied state + trigger child workspace runs
+```
+
+### Flow 4: Scheduled Drift Detection & Remediation
+
+```mermaid
+flowchart TD
+    S["Cloudflare Workflow Cron Schedule<br/>(per-workspace interval)"] --> Q["Enqueue refresh-only Drift Check<br/>(non-blocking, no write lock)"]
+    Q --> R["Ephemeral Container:<br/>terraform plan -refresh-only -json"]
+    R --> C{"Exit / Drift Result?"}
+    C -->|"No changes"| H["Mark workspace Healthy<br/>Reset consecutive_failures = 0"]
+    C -->|"Changes detected"| D["Mark workspace Drifted<br/>Store redacted drifted resource list<br/>Push live alert to Drift Dashboard"]
+    C -->|"Error"| E["Preserve prior Drift state<br/>Increment consecutive_failures"]
+    E --> P{"failures >= threshold?"}
+    P -->|"Yes"| PAUSE["Auto-pause schedule + alert Admin"]
+    P -->|"No"| NEXT["Retry on next schedule tick"]
+    D --> REM["Operator clicks 'Queue Remediation Run'<br/>-> Standard Plan -> Approval -> Apply"]
+```
+
+### Flow 5: State Lock Contention, Interrupted Run & Non-Destructive Rollback
+
+```mermaid
+flowchart TD
+    INC["Interrupted Apply or Refused State Write"] --> STAGE["WorkspaceDO stages refused/partial state<br/>(encrypted in R2) + preserves Lock"]
+    STAGE --> INSPECT["Operator opens State & Recovery Screen<br/>(Wireframe #04)"]
+    INSPECT --> CHOICE{"Operator Action<br/>(requires manage_state_rollback)"}
+    CHOICE -->|"Inspect Diff"| DIFF["View Server-Computed Redacted Diff<br/>between Serial #N and #N-1"]
+    CHOICE -->|"Force Unlock"| UNLOCK["Audited Force-Unlock in WorkspaceDO<br/>(with required reason)"]
+    CHOICE -->|"Rollback"| ROLL["Non-Destructive Rollback to Serial #K<br/>Writes new R2 blob + commits Serial #(N+1)<br/>Original history preserved + Audit Log entry"]
+```
+
+---
+
+## 3. Wireframe Index & Interactive Prototype
+
+Open [docs/product/wireframes/index.html](./wireframes/index.html) in any browser to explore the complete clickable prototype (no build step required):
+
+- **Shared Shell & Controls:** Persistent left navigation, `⌘K` Command Palette, Dark/Light theme toggle, live sync latency indicator, and interactive modals/drawers on every screen.
+- **10 Core Product Screens:**
+  1. [01-overview-workspaces.html](./wireframes/01-overview-workspaces.html) — Workspaces & Projects Overview
+  2. [02-workspace-overview.html](./wireframes/02-workspace-overview.html) — Workspace Detail, Outputs, Lock & Run Triggers DAG
+  3. [03-run-detail-streaming.html](./wireframes/03-run-detail-streaming.html) — Run Detail, Live Streaming Log Console & Approval Gate
+  4. [04-state-versions-recovery.html](./wireframes/04-state-versions-recovery.html) — State Versions, Redacted Diff & Rollback Recovery
+  5. [05-variables-and-sets.html](./wireframes/05-variables-and-sets.html) — Variables, Precedence Inspector & Variable Sets
+  6. [06-drift-and-schedules.html](./wireframes/06-drift-and-schedules.html) — Drift Detection Dashboard & Workflow Schedules
+  7. [07-rbac-teams-projects.html](./wireframes/07-rbac-teams-projects.html) — Projects, Teams & 3-Tier Granular RBAC Matrix
+  8. [08-oidc-security-keys.html](./wireframes/08-oidc-security-keys.html) — OIDC Workload Identity, Secrets Store KEK Rotation & Tokens
+  9. [09-github-vcs-and-bootstrap.html](./wireframes/09-github-vcs-and-bootstrap.html) — GitHub Webhooks & Self-Hosting Bootstrap / Break-Glass
+  10. [10-cli-login-device-auth.html](./wireframes/10-cli-login-device-auth.html) — `terraform login` PKCE Authorization Flow

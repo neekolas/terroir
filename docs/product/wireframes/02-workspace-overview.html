@@ -1,0 +1,907 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>prod-us-east-1 · core-networking — tfclone</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="./shared.css" />
+  <script src="./shared.js"></script>
+  <style>
+    .subtab {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 2px;
+      margin-right: 18px;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      text-decoration: none;
+      background: transparent;
+      border: 0;
+      border-bottom: 2px solid transparent;
+      cursor: pointer;
+      transition: color 120ms ease, border-color 120ms ease;
+    }
+    .subtab:hover { color: var(--text-primary); }
+    .subtab.active {
+      color: var(--text-primary);
+      border-bottom-color: var(--accent);
+    }
+    .switch-track {
+      width: 34px;
+      height: 19px;
+      border-radius: 9999px;
+      background-color: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      position: relative;
+      transition: background-color 140ms ease, border-color 140ms ease;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .switch-track.on {
+      background-color: var(--accent);
+      border-color: var(--accent);
+    }
+    .switch-thumb {
+      width: 13px;
+      height: 13px;
+      border-radius: 9999px;
+      background-color: #ffffff;
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      transition: transform 140ms ease;
+    }
+    .switch-track.on .switch-thumb {
+      transform: translateX(15px);
+    }
+    .dag-node {
+      background-color: var(--bg-canvas);
+      border: 1px solid var(--border-strong);
+      border-radius: 7px;
+      padding: 8px 10px;
+      transition: border-color 120ms ease;
+    }
+    .dag-node.current {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px var(--accent-soft);
+      background-color: var(--bg-elevated);
+    }
+    .dropdown-menu {
+      position: absolute;
+      right: 0;
+      top: calc(100% + 6px);
+      width: 280px;
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 9px;
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+      z-index: 40;
+      display: none;
+    }
+    .dropdown-menu.open { display: block; }
+  </style>
+</head>
+<body class="bg-canvas text-primary min-h-screen">
+  <div class="flex min-h-screen">
+    <div id="app-sidebar" class="shrink-0 sticky top-0 h-screen overflow-y-auto"></div>
+
+    <div class="flex-1 min-w-0 flex flex-col">
+      <div id="app-topbar"></div>
+
+      <main class="flex-1 px-6 py-5 max-w-[1440px] w-full mx-auto space-y-5">
+
+        <!-- Workspace Header -->
+        <section class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div class="space-y-1.5 min-w-0">
+            <div class="flex flex-wrap items-center gap-2">
+              <a href="./01-overview-workspaces.html?project=core-networking" class="font-mono text-[12px] text-muted hover:text-primary no-underline">core-networking</a>
+              <span class="text-muted">/</span>
+              <h1 class="text-[19px] font-semibold tracking-tight text-primary">prod-us-east-1</h1>
+              <span class="badge badge-neutral font-mono">tf 1.17.2</span>
+              <span class="badge badge-neutral font-mono">remote</span>
+              <button
+                id="lock-status-btn"
+                onclick="openLockModal()"
+                class="badge badge-green cursor-pointer hover:opacity-85"
+                title="Click to Lock or Force-Unlock workspace"
+              >
+                <span id="lock-status-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+                <span id="lock-status-text">Unlocked</span>
+              </button>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-secondary">
+              <span class="font-mono">VCS: <span class="text-primary">acme/infra-network@main</span></span>
+              <span class="font-mono text-muted">dir: envs/prod/us-east-1</span>
+              <span class="font-mono text-muted">State: Serial #142 (R2 AES-256-GCM)</span>
+              <span id="header-autoapply-tag" class="font-mono text-muted">Apply: Manual gate</span>
+            </div>
+          </div>
+
+          <!-- Header Actions -->
+          <div class="flex items-center gap-2 shrink-0">
+            <button onclick="openLockModal()" class="btn-secondary !text-[12px]">Lock / Force-Unlock</button>
+
+            <div class="relative">
+              <button id="start-run-trigger" onclick="toggleStartRunMenu(event)" class="btn-primary !text-[12px]">
+                <span>Start Run</span>
+                <span class="font-mono text-[10px] opacity-75">v</span>
+              </button>
+
+              <div id="start-run-menu" class="dropdown-menu p-1.5">
+                <div class="px-2.5 py-1.5 text-[10.5px] uppercase tracking-wider text-muted font-medium">Queue New Run</div>
+                <button onclick="openRunModal('plan-apply')" class="w-full text-left px-2.5 py-2 rounded-md row-hover bg-transparent border-0 cursor-pointer">
+                  <div class="text-[12.5px] font-medium text-primary">Plan &amp; Apply</div>
+                  <div class="text-[11px] text-muted mt-0.5">Acquires FIFO write lock · Requires confirmation</div>
+                </button>
+                <button onclick="openRunModal('refresh-only')" class="w-full text-left px-2.5 py-2 rounded-md row-hover bg-transparent border-0 cursor-pointer">
+                  <div class="text-[12.5px] font-medium text-primary">Refresh-Only Drift Check</div>
+                  <div class="text-[11px] text-muted mt-0.5">Non-blocking <code class="font-mono">-refresh-only</code> · Updates drift status</div>
+                </button>
+                <button onclick="openRunModal('speculative')" class="w-full text-left px-2.5 py-2 rounded-md row-hover bg-transparent border-0 cursor-pointer">
+                  <div class="text-[12.5px] font-medium text-primary">Speculative Plan</div>
+                  <div class="text-[11px] text-muted mt-0.5">Read-only dry run · Bypasses write lock</div>
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Drift Warning Banner -->
+        <section id="drift-banner" class="rounded-lg border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div class="flex items-start sm:items-center gap-2.5 min-w-0">
+            <span class="w-2 h-2 rounded-full bg-amber-400 shrink-0 mt-1.5 sm:mt-0"></span>
+            <div class="text-[12.5px] min-w-0">
+              <span class="font-semibold text-primary">2 resources drifted</span>
+              <span class="text-secondary"> · Checked 12m ago via Workflow cron · </span>
+              <span class="font-mono text-[11.5px] text-secondary">aws_security_group.ingress_edge, cloudflare_r2_bucket_lifecycle.state_backups</span>
+            </div>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <a href="./06-drift-and-schedules.html" class="btn-secondary !py-1 !text-[11.5px] no-underline">View Drift Report</a>
+            <button onclick="queueRemediationRun()" class="btn-accent !py-1 !text-[11.5px]">Queue Remediation</button>
+          </div>
+        </section>
+
+        <!-- Sub-tabs Navigation -->
+        <nav class="border-b border-subtle flex items-center overflow-x-auto">
+          <button id="tab-overview" onclick="switchWorkspaceTab('overview')" class="subtab active">Overview</button>
+          <a href="./03-run-detail-streaming.html" class="subtab">
+            <span>Runs</span>
+            <span class="badge badge-amber !py-0 !px-1.5 !text-[10px]">1 awaiting</span>
+          </a>
+          <a href="./04-state-versions-recovery.html" class="subtab">
+            <span>State</span>
+            <span class="font-mono text-[11px] text-muted">#142</span>
+          </a>
+          <a href="./05-variables-and-sets.html" class="subtab">
+            <span>Variables</span>
+            <span class="font-mono text-[11px] text-muted">14</span>
+          </a>
+          <button id="tab-settings" onclick="switchWorkspaceTab('settings')" class="subtab">Settings</button>
+        </nav>
+
+        <!-- TAB PANEL 1: OVERVIEW -->
+        <div id="panel-overview" class="grid grid-cols-1 xl:grid-cols-12 gap-5">
+
+          <!-- Left Column (8 cols) -->
+          <div class="xl:col-span-8 space-y-5">
+
+            <!-- Latest Run Summary Card -->
+            <section class="border border-subtle rounded-lg bg-surface overflow-hidden">
+              <div class="px-4 py-3 border-b border-subtle flex items-center justify-between gap-3">
+                <div class="flex items-center gap-2">
+                  <span class="text-[12.5px] font-semibold text-primary">Latest Run</span>
+                  <a href="./03-run-detail-streaming.html" class="font-mono text-[12px] text-secondary hover:text-primary no-underline">run-9f3a8c</a>
+                </div>
+                <span class="badge badge-amber">
+                  <span class="w-1.5 h-1.5 rounded-full bg-amber-400 pulse-dot"></span>
+                  Awaiting Confirmation
+                </span>
+              </div>
+
+              <div class="p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div class="space-y-1.5 min-w-0">
+                  <div class="text-[13.5px] font-medium text-primary truncate">
+                    PR #482 · feat: add r2 backup lifecycle
+                  </div>
+                  <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-secondary">
+                    <span class="font-mono">a4f8c1d</span>
+                    <span>by <span class="text-primary">@sarah</span></span>
+                    <span>·</span>
+                    <span class="tabular-nums">Plan completed in 18.2s</span>
+                    <span>·</span>
+                    <span class="font-mono text-[11.5px] text-muted">step.waitForEvent (0ms idle compute)</span>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-2 pt-1">
+                    <span class="font-mono text-[11.5px] px-2 py-0.5 rounded bg-elevated border border-subtle tabular-nums">
+                      <span style="color: var(--tf-add)">+3 add</span> ·
+                      <span style="color: var(--tf-change)">~2 change</span> ·
+                      <span style="color: var(--tf-destroy)">-1 destroy</span>
+                    </span>
+                    <span class="badge badge-neutral font-mono !text-[10.5px]">OIDC: aws-prod-deploy</span>
+                    <span class="badge badge-neutral font-mono !text-[10.5px]">OIDC: cloudflare-ops</span>
+                  </div>
+                </div>
+
+                <div class="flex items-center gap-2 shrink-0">
+                  <a href="./03-run-detail-streaming.html" class="btn-accent no-underline">Review &amp; Confirm -&gt;</a>
+                </div>
+              </div>
+            </section>
+
+            <!-- Active Run Queue (FIFO Mutating vs Concurrent Speculative) -->
+            <section class="border border-subtle rounded-lg bg-surface overflow-hidden">
+              <div class="px-4 py-3 border-b border-subtle flex items-center justify-between gap-3">
+                <div>
+                  <h2 class="text-[13px] font-semibold text-primary">Active Run Queue</h2>
+                  <p class="text-[11.5px] text-muted">Mutating runs execute strictly FIFO via <code class="font-mono">WorkspaceDO</code> lock; speculative PR plans run concurrently without blocking.</p>
+                </div>
+                <span id="queue-count-badge" class="badge badge-neutral font-mono tabular-nums">3 active</span>
+              </div>
+
+              <div id="run-queue-list" class="divide-y divide-[var(--border-subtle)]"></div>
+            </section>
+
+            <!-- Outputs Table -->
+            <section class="border border-subtle rounded-lg bg-surface overflow-hidden">
+              <div class="px-4 py-3 border-b border-subtle flex items-center justify-between gap-3">
+                <div>
+                  <h2 class="text-[13px] font-semibold text-primary">State Outputs</h2>
+                  <p class="text-[11.5px] text-muted">Published by Serial <span class="font-mono text-secondary">#142</span> · Sensitive outputs are server-redacted until explicitly revealed (audited).</p>
+                </div>
+                <a href="./04-state-versions-recovery.html" class="text-[12px] text-secondary hover:text-primary font-mono no-underline">Inspect State #142 -&gt;</a>
+              </div>
+
+              <div class="overflow-x-auto">
+                <table class="w-full text-left border-collapse">
+                  <thead>
+                    <tr class="border-b border-subtle bg-elevated/40 text-[11px] uppercase tracking-wider text-muted">
+                      <th class="py-2 px-4 font-medium">Output Name</th>
+                      <th class="py-2 px-3 font-medium">Type</th>
+                      <th class="py-2 px-3 font-medium">Value</th>
+                      <th class="py-2 px-4 font-medium text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody id="outputs-tbody" class="divide-y divide-[var(--border-subtle)] text-[12px]"></tbody>
+                </table>
+              </div>
+            </section>
+
+          </div>
+
+          <!-- Right Column (4 cols) -->
+          <div class="xl:col-span-4 space-y-5">
+
+            <!-- Run Triggers Mini-DAG Visualization -->
+            <section class="border border-subtle rounded-lg bg-surface overflow-hidden">
+              <div class="px-4 py-3 border-b border-subtle flex items-center justify-between gap-2">
+                <div>
+                  <h2 class="text-[13px] font-semibold text-primary">Run Triggers DAG</h2>
+                  <p class="text-[11.5px] text-muted">Cross-workspace dependency graph</p>
+                </div>
+                <span class="badge badge-green font-mono !text-[10px]">state-delta trigger</span>
+              </div>
+
+              <div class="p-4 space-y-3">
+                <!-- Upstream Node -->
+                <div class="space-y-1">
+                  <div class="text-[10.5px] uppercase tracking-wider text-muted font-mono">Upstream source</div>
+                  <a href="./09-github-vcs-and-bootstrap.html" class="dag-node block no-underline text-primary hover:border-strong">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="font-mono text-[11.5px] text-muted">platform-bootstrap</span>
+                      <span class="badge badge-green !text-[10px] !py-0">Applied</span>
+                    </div>
+                    <div class="font-medium text-[12.5px] mt-0.5">tfclone-control-plane</div>
+                  </a>
+                </div>
+
+                <!-- Connector SVG Down -->
+                <div class="flex flex-col items-center py-0.5">
+                  <svg width="24" height="26" viewBox="0 0 24 26" fill="none" class="text-muted">
+                    <line x1="12" y1="0" x2="12" y2="20" stroke="currentColor" stroke-width="1.5" stroke-dasharray="3 2"></line>
+                    <path d="M8 16L12 21L16 16" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"></path>
+                  </svg>
+                  <span class="text-[10px] font-mono text-muted -mt-1">on output/state delta</span>
+                </div>
+
+                <!-- Current Workspace Node -->
+                <div class="dag-node current">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-mono text-[11px] text-emerald-400">core-networking · current</span>
+                    <span class="badge badge-amber !text-[10px] !py-0">Awaiting</span>
+                  </div>
+                  <div class="font-semibold text-[13px] text-primary mt-0.5">prod-us-east-1</div>
+                  <div class="text-[11px] text-muted font-mono mt-1">serial #142 -&gt; pending #143</div>
+                </div>
+
+                <!-- Fork Connector SVG -->
+                <div class="flex justify-center">
+                  <svg width="220" height="32" viewBox="0 0 220 32" fill="none" class="text-muted w-full max-w-[240px]">
+                    <path d="M110 0 V12 H48 V26" stroke="currentColor" stroke-width="1.4"></path>
+                    <path d="M110 12 H172 V26" stroke="currentColor" stroke-width="1.4"></path>
+                    <path d="M44 22 L48 27 L52 22" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"></path>
+                    <path d="M168 22 L172 27 L176 22" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"></path>
+                  </svg>
+                </div>
+
+                <!-- Downstream Nodes -->
+                <div class="space-y-1">
+                  <div class="flex items-center justify-between">
+                    <span class="text-[10.5px] uppercase tracking-wider text-muted font-mono">Downstream targets (2)</span>
+                    <span class="text-[10.5px] font-mono text-muted">no-op runs skipped</span>
+                  </div>
+                  <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-1 gap-2">
+                    <a href="./01-overview-workspaces.html?project=product-api" class="dag-node block no-underline text-primary hover:border-strong">
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="font-mono text-[11px] text-muted">product-api</span>
+                        <span class="badge badge-neutral !text-[10px] !py-0 font-mono">auto-queue</span>
+                      </div>
+                      <div class="font-medium text-[12.5px] mt-0.5">prod-us-east-1</div>
+                      <div class="text-[11px] text-muted mt-0.5">Reads <code class="font-mono">vpc_id</code>, <code class="font-mono">cloudflare_tunnel_id</code></div>
+                    </a>
+
+                    <a href="./01-overview-workspaces.html?project=data-platform" class="dag-node block no-underline text-primary hover:border-strong">
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="font-mono text-[11px] text-muted">data-platform</span>
+                        <span class="badge badge-amber !text-[10px] !py-0 font-mono">drifted</span>
+                      </div>
+                      <div class="font-medium text-[12.5px] mt-0.5">prod-analytics</div>
+                      <div class="text-[11px] text-muted mt-0.5">Reads <code class="font-mono">r2_backup_bucket_arn</code></div>
+                    </a>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- Runtime & Governance Summary Card -->
+            <section class="border border-subtle rounded-lg bg-surface overflow-hidden">
+              <div class="px-4 py-3 border-b border-subtle flex items-center justify-between">
+                <h2 class="text-[13px] font-semibold text-primary">Workspace Runtime</h2>
+                <button onclick="switchWorkspaceTab('settings')" class="text-[11.5px] text-secondary hover:text-primary bg-transparent border-0 cursor-pointer">Configure -&gt;</button>
+              </div>
+              <dl class="divide-y divide-[var(--border-subtle)] text-[12px]">
+                <div class="px-4 py-2.5 flex items-center justify-between gap-2">
+                  <dt class="text-muted">Container Profile</dt>
+                  <dd class="font-mono text-primary">standard-1 · linux/amd64</dd>
+                </div>
+                <div class="px-4 py-2.5 flex items-center justify-between gap-2">
+                  <dt class="text-muted">State Encryption</dt>
+                  <dd class="font-mono text-primary">R2 AES-256-GCM · KEK_V2</dd>
+                </div>
+                <div class="px-4 py-2.5 flex items-center justify-between gap-2">
+                  <dt class="text-muted">Drift Schedule</dt>
+                  <dd class="font-mono text-primary">Every 6h · Next 5h 48m</dd>
+                </div>
+                <div class="px-4 py-2.5 flex items-center justify-between gap-2">
+                  <dt class="text-muted">Variable Sets</dt>
+                  <dd><a href="./05-variables-and-sets.html" class="font-mono text-primary hover:underline">aws-prod, cf-edge (2)</a></dd>
+                </div>
+                <div class="px-4 py-2.5 flex items-center justify-between gap-2">
+                  <dt class="text-muted">Effective Access</dt>
+                  <dd><a href="./07-rbac-teams-projects.html" class="font-mono text-primary hover:underline">infra-admins (Admin)</a></dd>
+                </div>
+              </dl>
+            </section>
+
+          </div>
+        </div>
+
+        <!-- TAB PANEL 2: INLINE INTERACTIVE SETTINGS -->
+        <div id="panel-settings" class="hidden max-w-[820px] space-y-5">
+          <section class="border border-subtle rounded-lg bg-surface overflow-hidden">
+            <div class="px-5 py-3.5 border-b border-subtle flex items-center justify-between">
+              <div>
+                <h2 class="text-[13.5px] font-semibold text-primary">Execution &amp; Working Directory</h2>
+                <p class="text-[12px] text-muted">Controls how runs are scheduled in Cloudflare Containers and where Terraform invokes.</p>
+              </div>
+              <span class="badge badge-neutral font-mono">WorkspaceDO config</span>
+            </div>
+
+            <div class="p-5 space-y-4">
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label class="block text-[12px] font-medium text-primary mb-1.5">Execution Mode</label>
+                  <select id="set-exec-mode" class="w-full px-3 py-2 rounded-md bg-canvas border border-strong text-[12.5px] text-primary outline-none">
+                    <option value="remote" selected>Remote (Cloudflare Containers + RunWorkflow)</option>
+                    <option value="local">Local (Encrypted R2 State &amp; Locking only)</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-[12px] font-medium text-primary mb-1.5">Terraform Version</label>
+                  <select id="set-tf-ver" class="w-full px-3 py-2 rounded-md bg-canvas border border-strong text-[12.5px] font-mono text-primary outline-none">
+                    <option value="1.17.2" selected>1.17.2</option>
+                    <option value="1.17.1">1.17.1</option>
+                    <option value="1.17.0">1.17.0</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label class="block text-[12px] font-medium text-primary mb-1.5">Working Directory</label>
+                <input
+                  id="set-workdir"
+                  type="text"
+                  value="envs/prod/us-east-1"
+                  class="w-full px-3 py-2 rounded-md bg-canvas border border-strong text-[12.5px] font-mono text-primary outline-none"
+                />
+                <p class="text-[11px] text-muted mt-1">Relative path inside <code class="font-mono">acme/infra-network</code> where Terraform runs.</p>
+              </div>
+            </div>
+          </section>
+
+          <section class="border border-subtle rounded-lg bg-surface overflow-hidden">
+            <div class="px-5 py-3.5 border-b border-subtle">
+              <h2 class="text-[13.5px] font-semibold text-primary">VCS Triggers &amp; Auto-Apply</h2>
+              <p class="text-[12px] text-muted">GitHub webhook evaluation rules for <span class="font-mono text-secondary">acme/infra-network@main</span>.</p>
+            </div>
+
+            <div class="p-5 space-y-4">
+              <div class="flex items-center justify-between p-3.5 rounded-md bg-elevated/40 border border-subtle">
+                <div class="pr-4">
+                  <div class="text-[12.5px] font-medium text-primary">Auto-apply on merge to <code class="font-mono">main</code></div>
+                  <div class="text-[11.5px] text-muted mt-0.5">When disabled, mutating runs pause at <code class="font-mono">step.waitForEvent</code> for manual approval.</div>
+                </div>
+                <button type="button" id="set-autoapply-switch" onclick="toggleSettingsAutoApply()" class="switch-track" aria-pressed="false">
+                  <span class="switch-thumb"></span>
+                </button>
+              </div>
+
+              <div class="flex items-center justify-between p-3.5 rounded-md bg-elevated/40 border border-subtle">
+                <div class="pr-4">
+                  <div class="text-[12.5px] font-medium text-primary">Automatic speculative plans on Pull Requests</div>
+                  <div class="text-[11.5px] text-muted mt-0.5">Posts commit status &amp; structured resource diff summary to GitHub PRs.</div>
+                </div>
+                <button type="button" id="set-speculative-switch" onclick="this.classList.toggle('on')" class="switch-track on" aria-pressed="true">
+                  <span class="switch-thumb"></span>
+                </button>
+              </div>
+
+              <div>
+                <label class="block text-[12px] font-medium text-primary mb-1.5">Trigger Prefixes</label>
+                <p class="text-[11.5px] text-muted mb-2">Only enqueue VCS runs when changed files match one of these repository prefixes.</p>
+                <div id="prefix-chips" class="flex flex-wrap items-center gap-1.5 mb-2.5"></div>
+                <div class="flex items-center gap-2">
+                  <input
+                    id="new-prefix-input"
+                    type="text"
+                    placeholder="e.g. modules/r2-lifecycle/"
+                    class="flex-1 px-3 py-1.5 rounded-md bg-canvas border border-strong text-[12px] font-mono text-primary placeholder:text-muted outline-none"
+                  />
+                  <button type="button" onclick="addTriggerPrefix()" class="btn-secondary !py-1.5 !text-[12px]">Add Prefix</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="px-5 py-3.5 border-t border-subtle bg-elevated/30 flex items-center justify-between">
+              <span class="text-[11.5px] text-muted">Changes audit-logged to D1 &amp; propagated to <code class="font-mono">OrgHubDO</code>.</span>
+              <button type="button" onclick="saveWorkspaceSettings()" class="btn-accent">Save Settings</button>
+            </div>
+          </section>
+        </div>
+
+      </main>
+    </div>
+  </div>
+
+  <!-- Interactive Lock / Force-Unlock Modal -->
+  <div id="lock-modal" class="modal-backdrop wireframe-modal" onclick="closeLockModal()">
+    <div class="w-full max-w-[490px] mx-4 rounded-xl bg-surface border border-strong shadow-2xl overflow-hidden" onclick="event.stopPropagation()">
+      <div class="px-5 py-4 border-b border-subtle flex items-center justify-between">
+        <div>
+          <h2 class="text-[14px] font-semibold text-primary">Workspace Lock &amp; Force-Unlock</h2>
+          <p class="text-[11.5px] text-muted font-mono mt-0.5">core-networking / prod-us-east-1 · WorkspaceDO</p>
+        </div>
+        <button onclick="closeLockModal()" class="btn-secondary !px-2 !py-1 !text-[11px]">ESC</button>
+      </div>
+
+      <div class="p-5 space-y-4">
+        <div class="p-3 rounded-lg bg-elevated/50 border border-subtle flex items-center justify-between gap-3">
+          <div>
+            <div class="text-[11px] uppercase tracking-wider text-muted">Current Lock State</div>
+            <div id="modal-lock-state" class="text-[13px] font-medium text-primary mt-0.5">Unlocked · Accepting mutating runs</div>
+          </div>
+          <span id="modal-lock-badge" class="badge badge-green">Unlocked</span>
+        </div>
+
+        <!-- Lock Form (when unlocked) -->
+        <div id="lock-action-panel" class="space-y-3">
+          <div>
+            <label class="block text-[12px] font-medium text-primary mb-1.5">Lock Reason (optional)</label>
+            <input
+              id="lock-reason-input"
+              type="text"
+              placeholder="e.g. Manual BGP peering maintenance window"
+              class="w-full px-3 py-2 rounded-md bg-canvas border border-strong text-[12.5px] text-primary placeholder:text-muted outline-none"
+            />
+          </div>
+          <div class="flex items-center justify-between pt-1">
+            <button type="button" onclick="simulateContendedLock()" class="text-[11.5px] text-secondary hover:text-primary underline bg-transparent border-0 cursor-pointer">
+              Simulate stuck run lock (test Force-Unlock)
+            </button>
+            <button type="button" onclick="applyWorkspaceLock()" class="btn-primary">Lock Workspace</button>
+          </div>
+        </div>
+
+        <!-- Force-Unlock Form (when locked) -->
+        <div id="unlock-action-panel" class="hidden space-y-3">
+          <div class="p-3 rounded-md border border-red-500/35 bg-red-500/10 text-[12px] text-secondary">
+            <span class="font-semibold text-primary">Audited Force-Unlock:</span> Releasing a held lock while a remote apply or CLI operation is active can cause state divergence. An audit reason is mandatory and recorded in D1.
+          </div>
+          <div>
+            <label class="block text-[12px] font-medium text-primary mb-1.5">Required Audit Reason <span class="text-red-400">*</span></label>
+            <textarea
+              id="force-unlock-reason"
+              rows="2"
+              placeholder="Explain why the lock is safe to break (min 8 chars)..."
+              class="w-full px-3 py-2 rounded-md bg-canvas border border-strong text-[12.5px] text-primary placeholder:text-muted outline-none resize-none"
+            ></textarea>
+          </div>
+          <div class="flex items-center justify-end gap-2">
+            <button type="button" onclick="closeLockModal()" class="btn-secondary">Cancel</button>
+            <button type="button" onclick="performForceUnlock()" class="btn-danger">Force Unlock Workspace</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Start Run Confirmation Modal -->
+  <div id="start-run-modal" class="modal-backdrop wireframe-modal" onclick="closeRunModal()">
+    <div class="w-full max-w-[460px] mx-4 rounded-xl bg-surface border border-strong shadow-2xl overflow-hidden" onclick="event.stopPropagation()">
+      <div class="px-5 py-4 border-b border-subtle flex items-center justify-between">
+        <div>
+          <h2 id="run-modal-title" class="text-[14px] font-semibold text-primary">Start Plan &amp; Apply Run</h2>
+          <p id="run-modal-subtitle" class="text-[11.5px] text-muted mt-0.5">Queues in WorkspaceDO FIFO mutating queue</p>
+        </div>
+        <button onclick="closeRunModal()" class="btn-secondary !px-2 !py-1 !text-[11px]">ESC</button>
+      </div>
+
+      <div class="p-5 space-y-3.5">
+        <div>
+          <label class="block text-[12px] font-medium text-primary mb-1">Git Ref / Branch</label>
+          <input id="run-modal-ref" type="text" value="main" class="w-full px-3 py-1.5 rounded-md bg-canvas border border-strong text-[12.5px] font-mono text-primary outline-none" />
+        </div>
+        <div>
+          <label class="block text-[12px] font-medium text-primary mb-1">Run Message</label>
+          <input id="run-modal-msg" type="text" placeholder="Describe reason for manual run..." class="w-full px-3 py-1.5 rounded-md bg-canvas border border-strong text-[12.5px] text-primary placeholder:text-muted outline-none" />
+        </div>
+      </div>
+
+      <div class="px-5 py-3.5 border-t border-subtle bg-elevated/30 flex items-center justify-end gap-2">
+        <button onclick="closeRunModal()" class="btn-secondary">Cancel</button>
+        <button onclick="confirmStartRun()" class="btn-accent">Enqueue Run</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let workspaceLocked = false;
+    let lockMeta = '';
+    let selectedRunMode = 'plan-apply';
+    let settingsAutoApply = false;
+    let triggerPrefixes = ['envs/prod/us-east-1/', 'modules/vpc/', 'modules/cloudflare-tunnel/'];
+
+    const OUTPUTS = [
+      { name: 'vpc_id', type: 'string', value: 'vpc-0a91f4c82b3e11d04', sensitive: false, revealed: false },
+      { name: 'nat_gateway_ips', type: 'list(string)', value: '["54.210.18.42", "54.210.19.107"]', sensitive: false, revealed: false },
+      { name: 'cloudflare_tunnel_id', type: 'string', value: 'c8f3b21a-9d1e-4b02-8871-4a92f01c8e21', sensitive: false, revealed: false },
+      { name: 'r2_backup_bucket_arn', type: 'string', value: 'arn:aws:s3:::acme-prod-r2-mirror', sensitive: false, revealed: false },
+      { name: 'vpn_preshared_key', type: 'string', value: 'psk_live_99a1e8f02bc4492d71ea3810', sensitive: true, revealed: false },
+      { name: 'transit_gw_auth_token', type: 'string', value: 'tgw_tok_04f18d99a2bc7103e841f92a', sensitive: true, revealed: false }
+    ];
+
+    const RUN_QUEUE = [
+      {
+        id: 'run-9f3a8c',
+        kind: 'mutating',
+        position: 'Active · Holds Write Lock',
+        title: 'PR #482 · feat: add r2 backup lifecycle',
+        ref: 'main · a4f8c1d',
+        actor: '@sarah',
+        status: 'Awaiting Confirmation',
+        tone: 'amber'
+      },
+      {
+        id: 'run-9f3b14',
+        kind: 'mutating',
+        position: 'FIFO Queue #2 · Waiting for lock',
+        title: 'Merge #484 · bump aws provider to 5.94.0',
+        ref: 'main · c91e04b',
+        actor: '@alex',
+        status: 'Queued',
+        tone: 'neutral'
+      },
+      {
+        id: 'run-9f3b19',
+        kind: 'speculative',
+        position: 'Concurrent · No Write Lock',
+        title: 'PR #485 · feat: tighten egress cidr rules',
+        ref: 'pr/485 · 82a9f10',
+        actor: '@maya',
+        status: 'Planning (6s)',
+        tone: 'blue'
+      }
+    ];
+
+    function renderRunQueue() {
+      const host = document.getElementById('run-queue-list');
+      document.getElementById('queue-count-badge').textContent = `${RUN_QUEUE.length} active`;
+      host.innerHTML = RUN_QUEUE.map((r) => {
+        const laneBadge =
+          r.kind === 'mutating'
+            ? '<span class="badge badge-neutral font-mono !text-[10px]">FIFO mutating</span>'
+            : r.kind === 'refresh'
+            ? '<span class="badge badge-blue font-mono !text-[10px]">refresh-only</span>'
+            : '<span class="badge badge-blue font-mono !text-[10px]">speculative · parallel</span>';
+
+        return `
+          <a href="./03-run-detail-streaming.html" class="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 row-hover no-underline text-primary">
+            <div class="space-y-1 min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="font-mono text-[12px] font-medium text-primary">${r.id}</span>
+                ${laneBadge}
+                <span class="text-[11px] font-mono text-muted">${r.position}</span>
+              </div>
+              <div class="text-[12.5px] text-secondary truncate">${r.title}</div>
+            </div>
+            <div class="flex items-center gap-3 shrink-0">
+              <span class="font-mono text-[11px] text-muted hidden md:inline">${r.ref} · ${r.actor}</span>
+              <span class="badge badge-${r.tone}">${r.status}</span>
+            </div>
+          </a>
+        `;
+      }).join('');
+    }
+
+    function renderOutputs() {
+      const tbody = document.getElementById('outputs-tbody');
+      tbody.innerHTML = OUTPUTS.map((o, idx) => {
+        const displayVal = o.sensitive && !o.revealed ? '••••••••••••••••••••••••' : o.value;
+        return `
+          <tr class="row-hover">
+            <td class="py-2.5 px-4 font-mono font-medium text-primary">
+              <span>${o.name}</span>
+              ${o.sensitive ? '<span class="badge badge-amber !text-[9.5px] !py-0 ml-1.5">sensitive</span>' : ''}
+            </td>
+            <td class="py-2.5 px-3 font-mono text-[11.5px] text-muted">${o.type}</td>
+            <td class="py-2.5 px-3 font-mono text-[11.5px] ${o.sensitive && !o.revealed ? 'text-muted' : 'text-secondary'} break-all">${displayVal}</td>
+            <td class="py-2.5 px-4 text-right whitespace-nowrap">
+              ${o.sensitive ? `<button onclick="toggleRevealOutput(${idx})" class="btn-secondary !px-2 !py-0.5 !text-[11px] mr-1">${o.revealed ? 'Mask' : 'Reveal'}</button>` : ''}
+              <button onclick="copyOutput(${idx})" class="btn-secondary !px-2 !py-0.5 !text-[11px]">Copy</button>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function toggleRevealOutput(idx) {
+      OUTPUTS[idx].revealed = !OUTPUTS[idx].revealed;
+      renderOutputs();
+      if (OUTPUTS[idx].revealed) {
+        showToast(`Revealed sensitive output ${OUTPUTS[idx].name} (audit event logged)`, 'amber');
+      }
+    }
+
+    function copyOutput(idx) {
+      const o = OUTPUTS[idx];
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(o.value).catch(() => {});
+      }
+      showToast(`Copied ${o.name} to clipboard`, 'green');
+    }
+
+    function switchWorkspaceTab(tab) {
+      const isOverview = tab === 'overview';
+      document.getElementById('panel-overview').classList.toggle('hidden', !isOverview);
+      document.getElementById('panel-settings').classList.toggle('hidden', isOverview);
+      document.getElementById('tab-overview').classList.toggle('active', isOverview);
+      document.getElementById('tab-settings').classList.toggle('active', !isOverview);
+    }
+
+    /* Lock / Force-Unlock modal */
+    function renderLockUI() {
+      const btn = document.getElementById('lock-status-btn');
+      const dot = document.getElementById('lock-status-dot');
+      const text = document.getElementById('lock-status-text');
+      const modalState = document.getElementById('modal-lock-state');
+      const modalBadge = document.getElementById('modal-lock-badge');
+
+      if (workspaceLocked) {
+        btn.className = 'badge badge-red cursor-pointer hover:opacity-85';
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-red-400';
+        text.textContent = `Locked · ${lockMeta}`;
+        modalState.textContent = `Locked (${lockMeta})`;
+        modalBadge.className = 'badge badge-red';
+        modalBadge.textContent = 'Locked';
+        document.getElementById('lock-action-panel').classList.add('hidden');
+        document.getElementById('unlock-action-panel').classList.remove('hidden');
+      } else {
+        btn.className = 'badge badge-green cursor-pointer hover:opacity-85';
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-emerald-400';
+        text.textContent = 'Unlocked';
+        modalState.textContent = 'Unlocked · Accepting mutating runs';
+        modalBadge.className = 'badge badge-green';
+        modalBadge.textContent = 'Unlocked';
+        document.getElementById('lock-action-panel').classList.remove('hidden');
+        document.getElementById('unlock-action-panel').classList.add('hidden');
+      }
+    }
+
+    function openLockModal() {
+      renderLockUI();
+      document.getElementById('lock-modal').classList.add('open');
+    }
+
+    function closeLockModal() {
+      document.getElementById('lock-modal').classList.remove('open');
+    }
+
+    function applyWorkspaceLock() {
+      const reason = document.getElementById('lock-reason-input').value.trim();
+      workspaceLocked = true;
+      lockMeta = reason ? `nick · ${reason}` : 'nick@acme.internal';
+      renderLockUI();
+      closeLockModal();
+      showToast('Workspace locked in WorkspaceDO', 'amber');
+    }
+
+    function simulateContendedLock() {
+      workspaceLocked = true;
+      lockMeta = 'run-9e81a0 (stalled container)';
+      renderLockUI();
+      showToast('Simulated stuck run lock — enter an audit reason to force-unlock', 'amber');
+    }
+
+    function performForceUnlock() {
+      const reasonEl = document.getElementById('force-unlock-reason');
+      const reason = reasonEl.value.trim();
+      if (reason.length < 8) {
+        reasonEl.focus();
+        showToast('Audit reason must be at least 8 characters', 'red');
+        return;
+      }
+      workspaceLocked = false;
+      lockMeta = '';
+      reasonEl.value = '';
+      renderLockUI();
+      closeLockModal();
+      showToast('Force-unlock committed · Audit record written to D1', 'green');
+    }
+
+    /* Start Run menu & modal */
+    function toggleStartRunMenu(e) {
+      e.stopPropagation();
+      document.getElementById('start-run-menu').classList.toggle('open');
+    }
+
+    function openRunModal(mode) {
+      selectedRunMode = mode;
+      document.getElementById('start-run-menu').classList.remove('open');
+      const titles = {
+        'plan-apply': ['Start Plan & Apply Run', 'Enqueues in WorkspaceDO FIFO mutating queue'],
+        'refresh-only': ['Start Refresh-Only Drift Check', 'Non-blocking terraform plan -refresh-only -json'],
+        'speculative': ['Start Speculative Plan', 'Read-only dry run · bypasses write lock']
+      };
+      document.getElementById('run-modal-title').textContent = titles[mode][0];
+      document.getElementById('run-modal-subtitle').textContent = titles[mode][1];
+      document.getElementById('run-modal-msg').value =
+        mode === 'refresh-only' ? 'Manual drift check' : mode === 'speculative' ? 'Speculative plan verification' : '';
+      document.getElementById('start-run-modal').classList.add('open');
+      setTimeout(() => document.getElementById('run-modal-msg').focus(), 20);
+    }
+
+    function closeRunModal() {
+      document.getElementById('start-run-modal').classList.remove('open');
+    }
+
+    function confirmStartRun() {
+      const ref = document.getElementById('run-modal-ref').value.trim() || 'main';
+      const msg = document.getElementById('run-modal-msg').value.trim() || 'Manual run triggered from Web UI';
+      const id = 'run-9f3c' + Math.floor(10 + Math.random() * 89);
+
+      RUN_QUEUE.push({
+        id,
+        kind: selectedRunMode === 'plan-apply' ? 'mutating' : selectedRunMode === 'refresh-only' ? 'refresh' : 'speculative',
+        position: selectedRunMode === 'plan-apply' ? `FIFO Queue #${RUN_QUEUE.filter((r) => r.kind === 'mutating').length + 1}` : 'Concurrent · No Write Lock',
+        title: msg,
+        ref,
+        actor: '@nick',
+        status: selectedRunMode === 'plan-apply' ? 'Queued' : 'Starting...',
+        tone: selectedRunMode === 'plan-apply' ? 'neutral' : 'blue'
+      });
+
+      renderRunQueue();
+      closeRunModal();
+      switchWorkspaceTab('overview');
+      showToast(`Enqueued ${id} (${selectedRunMode})`, 'green');
+    }
+
+    function queueRemediationRun() {
+      const id = 'run-9f3d' + Math.floor(10 + Math.random() * 89);
+      RUN_QUEUE.push({
+        id,
+        kind: 'mutating',
+        position: `FIFO Queue #${RUN_QUEUE.filter((r) => r.kind === 'mutating').length + 1}`,
+        title: 'Drift remediation · Reconcile 2 out-of-sync resources',
+        ref: 'main · HEAD',
+        actor: '@nick',
+        status: 'Queued',
+        tone: 'amber'
+      });
+      renderRunQueue();
+      showToast(`Remediation run ${id} added to FIFO queue`, 'green');
+    }
+
+    /* Inline Settings */
+    function renderPrefixes() {
+      const host = document.getElementById('prefix-chips');
+      host.innerHTML = triggerPrefixes
+        .map(
+          (p, i) => `
+          <span class="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-elevated border border-strong font-mono text-[11.5px] text-primary">
+            <span>${p}</span>
+            <button type="button" onclick="removePrefix(${i})" class="text-muted hover:text-red-400 bg-transparent border-0 cursor-pointer px-0.5" title="Remove">x</button>
+          </span>
+        `
+        )
+        .join('');
+    }
+
+    function addTriggerPrefix() {
+      const input = document.getElementById('new-prefix-input');
+      const val = input.value.trim();
+      if (!val) return;
+      if (!triggerPrefixes.includes(val)) {
+        triggerPrefixes.push(val);
+        renderPrefixes();
+      }
+      input.value = '';
+    }
+
+    function removePrefix(idx) {
+      triggerPrefixes.splice(idx, 1);
+      renderPrefixes();
+    }
+
+    function toggleSettingsAutoApply() {
+      settingsAutoApply = !settingsAutoApply;
+      const sw = document.getElementById('set-autoapply-switch');
+      sw.classList.toggle('on', settingsAutoApply);
+      sw.setAttribute('aria-pressed', String(settingsAutoApply));
+    }
+
+    function saveWorkspaceSettings() {
+      document.getElementById('header-autoapply-tag').textContent = settingsAutoApply
+        ? 'Apply: Auto-apply on merge'
+        : 'Apply: Manual gate';
+      showToast('Workspace settings saved to WorkspaceDO', 'green');
+    }
+
+    document.addEventListener('click', () => {
+      document.getElementById('start-run-menu').classList.remove('open');
+    });
+
+    document.addEventListener('DOMContentLoaded', () => {
+      initAppShell({
+        activeNav: 'workspace-detail',
+        breadcrumbs: [
+          { label: 'acme-infra', href: './01-overview-workspaces.html' },
+          { label: 'core-networking', href: './01-overview-workspaces.html?project=core-networking' },
+          { label: 'prod-us-east-1' }
+        ],
+        rightSlotHtml: '<a href="./03-run-detail-streaming.html" class="btn-secondary !py-1 !text-[12px] no-underline">Active Run #run-9f3a8c -&gt;</a>'
+      });
+
+      renderRunQueue();
+      renderOutputs();
+      renderPrefixes();
+      renderLockUI();
+    });
+  </script>
+</body>
+</html>
