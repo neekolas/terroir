@@ -1,6 +1,6 @@
 import type { Phase } from "@terroir/runner-port";
 import type { Env } from "../platform";
-import { getObject, putObject, deleteObject } from "../artifacts";
+import { getObject, putObject } from "../artifacts";
 import { phaseDone, type RunRecord } from "./model";
 
 interface Chunk extends Record<string, SqlStorageValue> {
@@ -81,12 +81,15 @@ export class LogStore {
     if (count < limit && offset + count === end && phaseDone(r, phase)) result[count++] = 3;
     return result.slice(0, count);
   }
-  async expire() {
-    const rows = this.sql.exec<Chunk>("SELECT * FROM log LIMIT 50").toArray();
-    for (const row of rows) {
-      await deleteObject(this.env, this.env.ARTIFACTS_BUCKET, row.key);
-      this.sql.exec("DELETE FROM log WHERE phase=? AND seq=?", row.phase, row.seq);
-    }
-    return rows.length < 50;
+  async expire(runId: string) {
+    // The last append can stop between the envelope, body and SQL commit.
+    // Enumerate this expired run's private prefix instead of assuming every
+    // object has an index row. Restart at the first key after each batch.
+    if (!/^run-[a-zA-Z0-9]{16,64}$/.test(runId)) throw Error("Invalid log owner");
+    const bucket = this.env.ARTIFACTS_BUCKET;
+    const page = await bucket.list({ prefix: "logs/" + runId + "/", limit: 500 });
+    if (page.objects.length) await bucket.delete(page.objects.map((object) => object.key));
+    this.sql.exec("DELETE FROM log WHERE rowid IN (SELECT rowid FROM log LIMIT 500)");
+    return !page.truncated && !this.last("plan") && !this.last("apply");
   }
 }

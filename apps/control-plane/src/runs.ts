@@ -283,6 +283,9 @@ export function registerRuns(app: App) {
     )
       fail(400, "Invalid log range");
     const bytes = await run(c.env, r.id).readLog(phase, offset, limit);
+    // An archive read may span several storage requests. Honor changes to
+    // membership, the token and the workspace grant before releasing a batch.
+    if (bytes.length) await authorize(c.env, await verifySigned(c), "runs:read", r.workspaceId);
     return new Response(new Uint8Array(bytes), {
       headers: { "cache-control": "no-store", "content-type": "application/octet-stream" },
     });

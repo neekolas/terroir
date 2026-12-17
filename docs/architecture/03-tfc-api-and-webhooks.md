@@ -137,7 +137,7 @@ Page with `page[number]` and `page[size]`. Directory and run lists default to 20
 
 Use the returned URL unchanged except for log pagination. The [transfer code](../../apps/control-plane/src/signed.ts) encrypts the principal and authenticates the configured origin, verb, path and expiry. The handler rechecks the live identity and permissions on use. Never log the URL or forward incidental authorization to storage.
 
-State downloads and `GET /plans/:id/json-output` require state read access and redirect with 307 to short-lived same-origin URLs. `GET /configuration-versions/:id/download` returns authorized bytes directly. A phase's `log-read-url` lasts up to three hours. Re-read phase metadata when it expires. Closed-run plans and logs expire after 30 days by default. Active and recovery references are preserved.
+State downloads, `GET /plans/:id/json-output` and `GET /plans/:id/json-output-redacted` require state read access and redirect with 307 to short-lived same-origin URLs. `GET /configuration-versions/:id/download` returns authorized bytes directly. Plain `terraform show` uses a [limited renderer](../../apps/control-plane/src/runs/display.ts) that preserves resource addresses, change kinds and counts. Treat both addresses and the raw values in `terraform show -json` as confidential. A phase’s `log-read-url` normally lasts three hours. An unfinished apply with a longer timeout gets its phase timeout plus an hour, up to 25 hours. Fetch the phase again when the link expires. Closed-run plans and logs expire after 30 days by default. Active and recovery references are preserved.
 
 ### 5.2 Client behavior that changes outcomes
 

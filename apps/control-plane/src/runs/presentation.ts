@@ -136,9 +136,13 @@ export async function phaseData(env: Env, r: RunRecord, p: Principal, phase: Pha
       : receipt.started
         ? "running"
         : "pending";
+  const minutes =
+    phase === "apply" && !terminal(r) && !receipt.finishedAt
+      ? Math.max(180, (receipt.timeoutMinutes ?? 120) + 60)
+      : 180;
   const log =
     p.kind !== "ci" && !r.expired
-      ? await signedUrl(env, "GET", "/logs/" + r.id + "/" + phase, p, 10800)
+      ? await signedUrl(env, "GET", "/logs/" + r.id + "/" + phase, p, minutes * 60)
       : undefined;
   return {
     ...ref(phase === "plan" ? "plans" : "applies", phaseId(r, phase)),

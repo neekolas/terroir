@@ -719,13 +719,13 @@ export class RunDO extends DurableObject<Env> {
     const deadline =
       Date.parse(r.timestamps[r.status.replaceAll("_", "-") + "-at"]) +
       day * (days > 0 ? days : 30);
-    if (Date.now() < deadline) {
+    if (!r.expired && Date.now() < deadline) {
       await this.ctx.storage.setAlarm(deadline);
       return;
     }
     r.expired = true;
     this.save(r);
-    if (!(await this.logs.expire())) {
+    if (!(await this.logs.expire(r.id))) {
       await this.wake(1_000);
       return;
     }

@@ -135,9 +135,9 @@ Both transports count **bytes**, including STX (`0x02`) at offset zero, payload 
 
 | Reader | Contract |
 | --- | --- |
-| CLI | The phase supplies a [signed](../../apps/control-plane/src/signed.ts) three-hour `log-read-url`. A client holding one URL can lose the stream during a longer apply. Fetch the phase again to renew access. `GET /signed/:sig/logs/:id/:phase` accepts `offset` and `limit`, default 64 KiB and maximum 1 MiB including markers. Each read requires current `runs:read`. The signed path lets go-tfe replace the query on each poll. Expired logs return 410. |
+| CLI | The phase supplies a [signed](../../apps/control-plane/src/signed.ts) `log-read-url` valid for three hours. For unfinished applies over two hours, the URL lifetime is the configured timeout plus an hour, up to 25 hours. Fetch the phase again to renew access. `GET /signed/:sig/logs/:id/:phase` accepts `offset` and `limit`, default 64 KiB and maximum 1 MiB including markers. Each read requires current `runs:read`. The handler rechecks access after reading each nonempty batch. The signed path lets go-tfe replace the query on each poll. Expired logs return 410. |
 | Browser | The [log socket](../../apps/control-plane/src/runs/log-socket.ts) requires an Access session and `runs:read`. Connect to `/ws/runs/:id/:phase?offset=<byte>`. Up to 32 sockets per run. Each socket gets one binary frame of at most 64 KiB at a time. Acknowledge the next byte offset in decimal. Invalid acknowledgments close with 1008. The actor rechecks access before delivery and on heartbeat. A ping also repairs missed notifications. Access loss closes with 4003. The [viewer](../../apps/web/src/runs.tsx) keeps its [decoder and cursor](../../apps/web/src/log-stream.ts) across reconnect and HTTP fallback. |
-| Plan JSON | `GET /api/v2/plans/:id/json-output` redirects with 307 to a signed download. It requires `state:read` and records an audit event. CI cannot download raw plans or logs. |
+| Plan JSON | `GET /api/v2/plans/:id/json-output` and its `json-output-redacted` counterpart redirect with 307 to a signed download. It requires `state:read` and records an audit event. CI cannot download raw plans or logs. |
 
 ## 8. Operations and verification
 

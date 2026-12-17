@@ -40,12 +40,16 @@ export async function signedUrl(
   principal: Principal,
   ttlSeconds = 60,
 ) {
+  // The stock client keeps a single URL from the start of a long apply.
+  // Allow its 24-hour maximum plus one hour to finish reading. This exception
+  // is restricted to apply logs. Every request still revalidates the caller.
+  const longApply = method === "GET" && /^\/logs\/run-[\w-]+\/apply$/.test(path);
   if (
     !/^\/[a-zA-Z0-9_/-]+$/.test(path) ||
     !["GET", "PUT"].includes(method) ||
     !Number.isInteger(ttlSeconds) ||
     ttlSeconds < 1 ||
-    ttlSeconds > 10800
+    ttlSeconds > (longApply ? 25 : 3) * 3600
   )
     throw Error("Invalid transfer scope");
   const deadline = Math.floor(Date.now() / 1000) + ttlSeconds;
