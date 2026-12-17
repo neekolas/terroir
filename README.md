@@ -4,6 +4,8 @@ A single-organization Terraform service for your Cloudflare account. Use a stock
 
 **Release candidate.** The starting client is Terraform 1.17.3 with `hashicorp/tfe` 0.84.0. Compatibility is scoped to [the supported workflows](docs/architecture/09-implementation-contracts.md). Check the [validation record](docs/sprint/validation.md) before trusting the service with live state.
 
+Run `pnpm run docs` after installing dependencies to open the [Astro manual](apps/docs/README.md) locally. It includes a small organization, a GitHub Actions trust simulator and a run you can step through from approval to recovery.
+
 ## Try it locally
 
 Use Node 24.22.1, pnpm 10.33.4, Terraform 1.17.3 and a trusted local [mkcert](https://github.com/FiloSottile/mkcert) installation. The verification scripts also use curl and unzip.

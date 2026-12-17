@@ -5,5 +5,9 @@ const { id } = Astro.locals.starlightRoute.entry;
 const group = sections.find((s) => s.items.some(({ slug }) => slug === id));
 ---
 
-{group && <p class="kicker" data-pagefind-ignore>{group.label}</p>}
+{group && (
+  <p class="kicker" data-pagefind-ignore>
+    {group.label}
+  </p>
+)}
 <Title />

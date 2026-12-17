@@ -91,6 +91,9 @@ body {
 html[data-has-hero] {
   --sl-content-width: 71rem;
 }
+[data-has-hero] main > .content-panel footer {
+  display: none;
+}
 [data-has-hero] .main-frame {
   overflow: clip;
 }
@@ -150,7 +153,7 @@ starlight-toc h2 {
   letter-spacing: -0.01em;
 }
 .sidebar .top-level > li + li {
-  margin-top: 1rem;
+  margin-top: 0.68rem;
 }
 .sidebar ul ul li {
   border: none;
@@ -160,11 +163,11 @@ starlight-toc h2 {
 .sidebar .top-level a {
   border-radius: 0.4rem;
   font-size: 0.855rem;
-  padding-block: 0.4rem;
+  padding-block: 0.34rem;
   letter-spacing: -0.006em;
 }
 .sidebar .top-level summary {
-  padding-block: 0.35rem;
+  padding-block: 0.28rem;
 }
 .sidebar .top-level .caret {
   color: var(--sl-color-gray-3);
@@ -239,6 +242,15 @@ main > .content-panel + .content-panel {
   color: var(--sl-color-white);
   font-weight: 580;
 }
+@media (max-width: 34rem) {
+  .sl-markdown-content table {
+    font-size: 0.83rem;
+  }
+  .sl-markdown-content :is(th, td) {
+    min-width: 0;
+    padding: 0.62rem 0.36rem;
+  }
+}
 .sl-markdown-content .expressive-code {
   letter-spacing: 0;
 }
@@ -257,4 +269,68 @@ main > .content-panel + .content-panel {
   font-size: 1rem;
   font-weight: 590;
   letter-spacing: -0.018em;
+}
+
+.lab {
+  padding: clamp(0.85rem, 2.3vw, 1.35rem);
+  border-radius: 0.85rem;
+  border: 1px solid var(--line);
+  background-color: var(--panel);
+  letter-spacing: normal;
+}
+.lab-bar,
+.lab :is(button, .controls, .lab-bar label) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+}
+.lab-bar {
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 1rem;
+}
+.lab :is(label, button, select) {
+  font: 520 0.85rem/1.5 var(--__sl-font);
+  color: var(--sl-color-gray-2);
+}
+.lab button,
+.lab select {
+  padding: 0.48rem 0.66rem;
+  background: var(--surface);
+  color: var(--sl-color-white);
+  border-radius: 0.43rem;
+  border: 1px solid var(--sl-color-gray-5);
+  cursor: pointer;
+  min-width: 0;
+  max-width: 100%;
+}
+.lab button:hover:enabled,
+.lab select:hover {
+  border-color: var(--mint);
+}
+.lab #decisions button:first-child {
+  color: var(--sl-color-text-invert);
+  background-color: var(--sl-color-accent);
+  border-color: var(--sl-color-accent);
+}
+.lab #decisions button:first-child:hover {
+  filter: brightness(1.08);
+}
+.lab-result {
+  padding: 1rem 0;
+}
+.lab-result strong {
+  color: var(--mint);
+  font-size: 1.05rem;
+}
+.lab-result p {
+  font-size: 0.925rem;
+  margin-top: 0.25rem;
+  text-wrap: pretty;
+}
+@media print {
+  .lab {
+    display: none;
+  }
 }

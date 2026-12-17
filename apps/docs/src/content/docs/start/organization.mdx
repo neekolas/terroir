@@ -1,0 +1,50 @@
+---
+title: A small organization
+description: Use Terraform references to connect two projects, three workspaces, a team and a shared variable set.
+---
+
+import { Code } from "@astrojs/starlight/components";
+import sample from "../../../../../../infra/examples/small-org.tf.example?raw";
+import { installedOrg } from "../../../examples";
+
+The example organization `acme` keeps application and network infrastructure in one repository. Each Terraform root has its own state, permissions and run queue. The `developers` team has different access in each workspace.
+
+| Project | Workspace | Directory | Team |
+| --- | --- | --- | --- |
+| `network` | `core-network` | `network` | No grant |
+| `apps` | `api-dev` | `api/dev` | Write |
+| `apps` | `api-prod` | `api/prod` | Read |
+
+All three use remote execution and manual approval. Production checks for drift daily at 06:00 UTC. Both app workspaces inherit `AWS_REGION=us-west-2`. The variable grants no cloud permissions.
+
+## The organization
+
+The [installer](/start/install/) creates one organization when it starts the service. The generated `org.tf` contains this declaration. Keep it in the generated file. Its [import block](https://developer.hashicorp.com/terraform/language/block/import) brings the organization into the first Terraform apply automatically.
+
+<Code code={installedOrg} lang="hcl" title="org.tf · excerpt" />
+
+The name and email come from `installation.auto.tfvars`. They must match the installation. The three ignored provider defaults concern authentication, forced deletion and speculative plan management. Terroir controls these through Access, permissions and run policy.
+
+The same root owns a separate `platform-bootstrap` project and workspace. Keep the account token, platform code and approval rights there. An organization owner approves platform changes.
+
+## The rest of the resources
+
+When [the domain is ready](/start/install/#5-configure-the-organization-and-revoke-setup-access), add the following file to the generated root before running `org`. If you prefer, copy the exact example from the Terroir checkout.
+
+```sh
+cp -n infra/examples/small-org.tf.example "$platform/apps.tf"
+```
+
+<Code code={sample} lang="hcl" title="apps.tf" />
+
+Terraform follows references. The project and team take `tfe_organization.this.name`. Each workspace takes its whole project as `project`. The grants connect `tfe_team.developers.id` to the relevant workspace IDs. Splitting this file into `projects.tf`, `teams.tf` and `workspaces.tf` leaves the references intact.
+
+:::caution[Review what read access means]
+The developers team starts empty. The production `read` preset includes state, which can contain secrets. For reviewers who need only run access, use a [custom grant](/workspaces/access/#grant-access-to-runs-only).
+:::
+
+## Check the result
+
+At the organization step, expect one import and 19 creates with this file. The default platform alone needs one import and four creates. Verify the organization name, projects and team grants before approving. After [moving the state](/start/migrate/), the first normal remote run should report zero changes.
+
+To connect a repository, [add GitHub OIDC inside a workspace](/runs/github/). To use `tfe_workspace` directly, see [Terraform resources](/workspaces/provider/).

@@ -1,0 +1,50 @@
+---
+title: Try Terroir locally
+description: Run Terraform against a temporary HTTPS service and verify the resulting state in the browser.
+---
+
+import { Code } from "@astrojs/starlight/components";
+import { demo, login } from "../../../examples";
+
+Create a workspace, apply a single resource and inspect the result. This walkthrough uses a disposable service on your machine. It needs no cloud account.
+
+:::caution[Use only trusted code and synthetic data]
+The local runner executes Terraform and providers directly on your computer. Keep personal credentials, real state and other people's configurations out of the demo. Anyone holding the temporary owner link can act as the local owner.
+:::
+
+## 1. Start the service
+
+From a trusted [Terroir checkout](https://github.com/neekolas/terroir), use Node 24.22.1, pnpm 10.33.4, Terraform 1.17.3 and [mkcert](https://github.com/FiloSottile/mkcert) with its local certificate authority already trusted. Keep this terminal open.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm dev
+```
+
+Open the temporary owner link in your browser. Note the port after `127.0.0.1` in **that link**. The service chooses free ports at startup. If the browser rejects the certificate, check your local mkcert setup before continuing.
+
+## 2. Create the workspace
+
+In **Workspaces**, choose **New workspace**. Name it `hello`. Pick **Default Project**, use remote execution and leave the working directory empty.
+
+In a second terminal, open a new, empty directory outside the checkout. Save the following file and replace `PORT` with the port you noted above. The built-in `terraform_data` resource stores a string without calling a cloud provider.
+
+<Code code={demo} lang="hcl" title="main.tf" />
+
+## 3. Sign in and apply
+
+Run this block from the directory containing `main.tf`. Replace `PORT` again. Terraform uses a temporary home for its login and removes it when the subshell exits.
+
+<Code code={login} lang="sh" />
+
+1. Type `yes` when Terraform asks to open the browser. Use the same browser profile as the owner link. Confirm the login for your local host.
+2. Review the plan. Expect one addition to `terraform_data.hello` and no other resources. Type `yes` to approve.
+3. Check that the final output is `Hello from Terroir`. In the workspace, open **Runs** to see the applied run. Open **State** to inspect the current version.
+
+If the CLI cannot find your workspace, check the two hostnames, including ports, and confirm the organization is `terroir`. See [login and discovery checks](/operations/troubleshooting/).
+
+## 4. Finish or explore
+
+The first terminal keeps the service alive. Use the browser to review the plan and outputs. Press **Ctrl+C** in that terminal when finished. The service removes its temporary database, keys and state. Discard the demo directory too. A new session starts with a fresh identity and backend address.
+
+Next, [model an organization in Terraform](/start/organization/) or [follow an approval through the run lifecycle](/runs/lifecycle/).

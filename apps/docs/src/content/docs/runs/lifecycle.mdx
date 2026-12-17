@@ -1,0 +1,46 @@
+---
+title: Run lifecycle
+description: Step through a Terraform plan and apply, test an interrupted run and see when the workspace can accept another writer.
+---
+
+import RunExplorer from "../../../components/RunExplorer.astro";
+
+A run can finish at planning, wait for a decision or apply one reviewed plan. A workspace admits only one writer at a time. Whether it holds that place during review depends on the kind of plan.
+
+## Follow a run
+
+Try approving the example, starting the apply and interrupting it. Use **Back** to try other decisions or **Restart** to begin at the queue. Changing the run type starts a new example.
+
+<RunExplorer />
+
+This example uses the [same transition function as Terroir](https://github.com/neekolas/terroir/blob/main/packages/domain/src/run.ts) with a simulated clock and executor. It assumes an authorized operator. It runs entirely in your browser and never touches infrastructure. Real decisions are permanent.
+
+## What happens after planning
+
+| Kind of run | Result after planning |
+| --- | --- |
+| Speculative | Ends in `planned_and_finished` even when Terraform finds changes. |
+| Manual | With changes, `planned` holds its place for a decision. Without changes the run normally finishes. |
+| Saved | `planned_and_saved` releases the workspace. Approval queues the saved plan again. A newer state or changed inputs can invalidate it. |
+| Automatic | With changes, the run proceeds to `confirmed` if its origin and workspace policy allow it. |
+
+A normal plan begins in `pending` and enters `planning` once admitted. A plan that needs a decision waits seven days by default. An installation can set a deadline of 1 to 30 days. A [GitHub job](/runs/github/) can exit while the plan is waiting.
+
+## What approval means
+
+**Confirmed** means permission to proceed. The runner still has to start and Terroir must check the expected state, input versions and current authority. If they changed, review a new plan. For a saved plan, other writers might have used the workspace in the meantime.
+
+During `applying`, Terraform can write several checkpoints. Publishing a checkpoint and completing a run are separate events. After `applied`, check that the final state and outputs match your expectations.
+
+## What stopping means
+
+| Decision | Consequence |
+| --- | --- |
+| Discard or expire | Closes an unapproved plan. It can no longer apply. |
+| Cancel | Requests a graceful stop so Terraform has a chance to save progress. |
+| Force cancel | Available to an administrator 30 seconds after cancel while still planning or applying. The latest changes can be lost. |
+| Interrupted apply | A provider might have changed infrastructure. Writes stay blocked until recovery. |
+
+Terroir records the stop request before publishing a final run status. While it closes the attempt, the previous status can remain visible. A late success cannot erase a stop decision.
+
+After a verified stop, an authorized retry creates a **fresh plan** linked to the original run. The interrupted run remains closed. Check actual infrastructure, the last checkpoint and any staged versions before choosing a recovery action. Follow the [recovery procedure](/operations/recovery/).

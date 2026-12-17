@@ -1,0 +1,73 @@
+---
+import RotateCcw from "@lucide/astro/icons/rotate-ccw";
+import Undo from "@lucide/astro/icons/undo-2";
+---
+
+<section
+  class="not-content lab"
+  id="run-explorer"
+  aria-label="Run simulator"
+  hidden
+  data-pagefind-ignore
+>
+  <div class="lab-bar">
+    <label>
+      Run type
+      <select name="run-type">
+        <option value="review">Manual approval</option>
+        <option value="saved">Saved plan</option>
+        <option value="speculative">Speculative plan</option>
+        <option value="auto">Automatic apply</option>
+      </select>
+    </label>
+    <div class="controls">
+      <button type="button" id="back">
+        <Undo size={15} aria-hidden="true" />
+        Back
+      </button>
+      <button type="button" id="restart">
+        <RotateCcw size={15} aria-hidden="true" />
+        Restart
+      </button>
+    </div>
+  </div>
+  <ol aria-label="Run history"></ol>
+  <div class="lab-result" role="status" aria-atomic="true">
+    <strong></strong>
+    <p></p>
+  </div>
+  <div class="controls" id="decisions"></div>
+</section>
+
+<script>
+  import { startExplorer } from "../interactive/run";
+  startExplorer(document.querySelector<HTMLElement>("#run-explorer")!);
+</script>
+
+<style>
+  #run-explorer ol {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.28rem 0.5rem;
+    padding: 1.25rem 0 0.25rem;
+    font: 450 0.77rem/1.7 var(--__sl-font-mono);
+    color: var(--sl-color-gray-3);
+    list-style: none;
+  }
+  ol :global(li:not(:last-child)::after) {
+    content: "→";
+    margin-left: 0.5rem;
+  }
+  ol :global(li:last-child) {
+    color: var(--mint);
+    font-weight: 620;
+  }
+  #decisions {
+    margin-top: 0.25rem;
+  }
+  button:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+</style>

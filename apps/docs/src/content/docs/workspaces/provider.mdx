@@ -1,0 +1,68 @@
+---
+title: Manage workspaces with Terraform
+description: Declare a workspace with the inline module or the official TFE provider, then grant access and connect run triggers by ID.
+---
+
+import { Code } from "@astrojs/starlight/components";
+import direct from "../../../../../../infra/examples/direct-workspace.tf.example?raw";
+
+The [generated root](/start/organization/) configures `hashicorp/tfe` 0.84.0 and `Mastercard/restapi` 2.0.1. Use the TFE provider for organization, project, team, workspace and permission resources. The REST provider handles Terroir features such as GitHub trust and drift schedules.
+
+## Create a workspace
+
+Assume the `apps` project already exists as `tfe_project.apps`. Add a workspace to the same root. The local module gets the organization and project ID from that reference.
+
+```hcl
+module "billing" {
+  source    = "./modules/terroir-workspace"
+  project   = tfe_project.apps
+  name      = "billing"
+  directory = "services/billing"
+}
+```
+
+[The workspace module](https://github.com/neekolas/terroir/blob/main/infra/bootstrap/modules/terroir-workspace/main.tf) creates one `tfe_workspace` and one `tfe_workspace_settings`. It pins Terraform 1.17.3 and keeps state sharing private. It exports `id`, `name` and `gateway_grants`.
+
+| Input | Default or constraint |
+| --- | --- |
+| `name` | Required. Unique in the organization. The bootstrap name is reserved. |
+| `project` | Required. Pass the project resource. |
+| `directory` | Empty for the uploaded root. Use a relative directory in a monorepo. |
+| `execution_mode` | `remote` by default. Use `local` for CLI execution with remote state. |
+| `auto_apply` | `false`. Triggered runs and scheduled runs have separate controls. |
+| `drift_cron` | Omitted. Use five numeric UTC fields, such as `0 6 * * *`. |
+| `github_oidc` | Empty. Set [inbound rules](/runs/github/) explicitly. Check inherited project grants too. |
+| `cloud_grants` | Empty. Configure [cloud credentials](/runs/credentials/) separately per phase. |
+
+## Refer to the workspace
+
+Use the resource IDs to [grant access](/workspaces/access/) or [connect a trigger](/workspaces/automation/). For example, give the existing developers team access to billing and queue a plan when the network workspace advances its state.
+
+```hcl
+resource "tfe_team_access" "billing" {
+  workspace_id = module.billing.id
+  team_id      = tfe_team.developers.id
+  access       = "write"
+}
+
+resource "tfe_run_trigger" "billing" {
+  sourceable_id = module.core_network.id
+  workspace_id  = module.billing.id
+}
+```
+
+A trigger does not grant access to the source's outputs. [Choose output consumers](/workspaces/variables/) separately.
+
+## Use the provider directly
+
+This independent `reports` workspace uses stock resources. Its trust module accepts the workspace itself. Protect your workflow and replace every GitHub identifier [before enabling trust](/runs/github/). To start without Actions, omit the `reports_github` module.
+
+<Code code={direct} lang="hcl" title="reports.tf" />
+
+Choose one Terraform owner for each workspace, rule and setting. Keep organization-wide grants outside the workspace. Adding a team to a project uses `tfe_team_project_access` with the project ID. A team belongs to the organization and can receive grants across several projects.
+
+## Apply through bootstrap
+
+Commit the reviewed root and its provider lock to the protected platform repository. Review a normal run on `platform-bootstrap`. Confirm only expected changes as an organization owner. The runner supplies a temporary Terroir token. Never commit that token or pass an operator credential to a workspace.
+
+After approval, require a clean follow-up run. For manual verification use the [owner procedure](/start/migrate/#4-prove-the-first-remote-run-changes-nothing). A plain `terraform plan` requests a speculative run, which this workspace rejects.

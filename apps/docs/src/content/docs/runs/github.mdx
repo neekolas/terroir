@@ -1,0 +1,115 @@
+---
+title: Connect GitHub Actions
+description: Let a trusted workflow queue a workspace plan with a short-lived OIDC credential. Keep apply approval in Terroir.
+---
+
+import { Code } from "@astrojs/starlight/components";
+import RuleTester from "../../../components/RuleTester.astro";
+import rule from "../../../../../../infra/examples/github-rule.tf.example?raw";
+import { bootstrapRule } from "../../../examples";
+
+This example lets `acme/infra` queue a plan for `api-prod` on a protected push to `main`. The job publishes a link and exits. A person [reviews and approves](/runs/approvals/) the exact plan in Terroir. No long-lived Terroir token is stored in GitHub.
+
+## Protect the repository
+
+A plan can run arbitrary provider code with access to state and credentials. Protect the branch and workflow changes with required reviews and code owners. Restrict the `production` environment to approved branches and reviewers. Review the sample [CODEOWNERS](https://github.com/neekolas/terroir/blob/main/actions/examples/CODEOWNERS) and [repository protections](https://github.com/neekolas/terroir/blob/main/actions/examples/protections.tf).
+
+Find the immutable IDs for **the repository that runs the workflow**. Replace the example slug, IDs, host, organization and workspace throughout this guide.
+
+```sh
+gh api repos/acme/infra --jq '{repository_id:.id,owner_id:.owner.id}'
+```
+
+## Add trust to the workspace
+
+Add this argument inside `module "api_prod"` in the [organization example](/start/organization/). Use decimal strings for both IDs. Use the direct workflow filename under `.github/workflows/`. Terroir builds the full workflow reference from the repository, filename and ref.
+
+<Code code={rule} lang="hcl" />
+
+Run the reviewed platform change and have an owner approve the rule. For a [direct provider workspace](/workspaces/provider/#use-the-provider-directly), pass this inner map as `rules` to `terroir-github-oidc`.
+
+If you manage rules through the UI, open **Settings → GitHub Actions callers → Allow caller** as an organization owner. Set the same conditions. The full workflow reference for this example is `acme/infra/.github/workflows/terraform.yml@refs/heads/main`. Give each rule a single owner so a later Terraform apply preserves your intent.
+
+## Test a caller
+
+Try a pull request, a different environment or an apply request against the example rule. The simulator below runs the [Terroir policy evaluator](https://github.com/neekolas/terroir/blob/main/packages/oidc/src/index.ts) locally with sample claims. It never issues credentials.
+
+<RuleTester />
+
+For a real workspace, use **Test claims** next to the caller list. Supply decoded [GitHub claims](https://docs.github.com/en/actions/reference/security/oidc) as JSON. Never paste a signed token. Check both the expected request and a request you want denied. Inherited project rules may still grant access. More specific matching rules take precedence. An equal top rank denies the request.
+
+The actual exchange also verifies the signature, issuer, expiry, proof ID and audience. Use the HTTPS origin without a trailing slash for the audience, such as `https://tf.example.org`. Token lifetime is 60 to 900 seconds. The action can request a fresh token within the same job and scope.
+
+## Run the job
+
+Save this workflow in the **application repository** as `.github/workflows/terraform.yml`. Pin both actions to reviewed commits. The example points to the Terroir repository at a known revision. For a private repository, enable access from the caller or point `uses` to your reviewed copy.
+
+```yaml
+name: Terraform
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  propose:
+    if: github.ref == 'refs/heads/main' && github.ref_protected
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: neekolas/terroir/actions/terroir-run@49d8c193e946c5ed0f57c017f23d94e51777446a
+        with:
+          hostname: tf.example.org
+          organization: acme
+          workspace: api-prod
+          mode: apply
+          auto-approve: "false"
+```
+
+The [job permissions](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-cloud-providers) let GitHub issue a proof. Terroir decides what it can do. The action reads the committed files at `GITHUB_SHA`. Keep the checkout at repository root for `api/prod` and any shared modules.
+
+`mode: apply` requests a run that can apply. With `auto-approve: "false"`, the action requests **queue** access only. A successful job can leave the run waiting for your decision. If the job ends with `incomplete`, inspect the run in Terroir before trying again.
+
+## Choose the permission
+
+| Permission | Use it for |
+| --- | --- |
+| `read` | Workspace metadata and run status. |
+| `plan` | Speculative plans. The run cannot apply. |
+| `queue` | Normal plans with a separate decision. Cannot self-approve or queue a destroy. |
+| `apply` | Approved automation on ordinary workspaces. Includes confirmation, discard and permitted destroy operations. |
+
+`plan` and `queue` are independent. For automated applies on ordinary workspaces, both the rule and the action must opt in. Use `permission = "apply"` and `auto-approve: "true"` only after reviewing branch, workflow and environment controls.
+
+### Trusted pull requests
+
+For a separate speculative job, use `mode: plan` and add a second rule inside `github_oidc`. Only do this if all contributors who can change the plan or workflow are trusted with workspace inputs.
+
+```hcl
+review = {
+  repository          = "acme/infra"
+  repository_id       = "123456"
+  repository_owner_id = "7890"
+  workflow            = "terraform.yml"
+  ref                 = "refs/pull/*/merge"
+  events              = ["pull_request"]
+  permission          = "plan"
+}
+```
+
+A base repository ID alone cannot prove the source branch belongs to a trusted contributor. See the [same-repository workflow example](https://github.com/neekolas/terroir/blob/main/actions/README.md). Keep untrusted contributions on synthetic inputs in isolation. For a reusable job, use `workflow_ref` in place of `workflow` and pin the full reusable workflow reference to its reviewed commit. Keep the caller repository IDs.
+
+### Platform bootstrap
+
+Use only the protected push job in the **platform repository**. After [verifying the first remote run](/start/migrate/), uncomment the `main` entry in the existing module below. Use the platform repository’s IDs and workflow filename. Keep the workflow disabled until an owner approves this configuration and verifies a clean run.
+
+<Code code={bootstrapRule} lang="hcl" title="org.tf · excerpt" />
+
+Bootstrap permits only the queue rule. Speculative PR plans and automatic apply are disabled. Merged plan code can read Cloudflare write credentials from state before the owner approves the apply. See [trust boundaries](/reference/trust/).

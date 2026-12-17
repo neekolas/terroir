@@ -1,0 +1,189 @@
+<section
+  class="not-content lab"
+  id="caller"
+  aria-label="GitHub rule simulator"
+  hidden
+  data-pagefind-ignore
+>
+  <div class="lab-bar">
+    <strong>
+      api-prod<span> / </span>main
+    </strong>
+    <button type="button">Reset</button>
+  </div>
+  <div class="fields">
+    <label>
+      Event and ref
+      <select name="event">
+        <option value="push">Push to main</option>
+        <option value="branch">Push to a feature branch</option>
+        <option value="pr">Pull request</option>
+      </select>
+    </label>
+    <label>
+      Requested permission
+      <select name="permission">
+        <option value="queue">Queue</option>
+        <option value="plan">Plan</option>
+        <option value="apply">Apply</option>
+        <option value="read">Read</option>
+      </select>
+    </label>
+    <label>
+      Environment
+      <select name="environment">
+        <option value="production">production</option>
+        <option value="staging">staging</option>
+        <option value="">None</option>
+      </select>
+    </label>
+    <label>
+      Workflow
+      <select name="workflow">
+        <option value="terraform.yml">terraform.yml</option>
+        <option value="build.yml">build.yml</option>
+      </select>
+    </label>
+  </div>
+  <div class="lab-result" role="status" aria-atomic="true">
+    <strong></strong>
+    <p></p>
+  </div>
+  <details>
+    <summary>Show example claims</summary>
+    <pre tabindex="0" aria-label="Example claims"></pre>
+  </details>
+</section>
+
+<script>
+  import { evaluateGitHubOidcTrust, scopes, type Policy } from "@terroir/oidc";
+
+  const target = { id: "ws-example", project_id: "prj-example", bootstrap: 0 };
+  const rule: Policy = {
+    id: "ws-example-main",
+    revision: "example",
+    name: "api-prod/main",
+    enabled: true,
+    workspace_id: target.id,
+    project_id: null,
+    repository_pattern: "acme/infra",
+    repository_id: "123456",
+    repository_owner_id: "7890",
+    workflow_ref_pattern: "acme/infra/.github/workflows/terraform.yml@refs/heads/main",
+    ref_pattern: "refs/heads/main",
+    events: ["push"],
+    environment: "production",
+    max_permission: "queue",
+    token_ttl_seconds: 900,
+  };
+
+  const panel = document.querySelector<HTMLElement>("#caller")!;
+  const value = (name: string) => panel.querySelector<HTMLSelectElement>(`[name="${name}"]`)!.value;
+
+  function check() {
+    const permission = scopes.find((scope) => scope === value("permission"))!;
+    const event = value("event");
+    const environment = value("environment");
+    const ref =
+      event === "pr"
+        ? "refs/pull/17/merge"
+        : event === "branch"
+          ? "refs/heads/feature"
+          : "refs/heads/main";
+    const claims = {
+      sub:
+        "repo:acme/infra:" +
+        (environment
+          ? "environment:" + environment
+          : event === "pr"
+            ? "pull_request"
+            : "ref:" + ref),
+      repository: "acme/infra",
+      repository_id: "123456",
+      repository_owner_id: "7890",
+      event_name: event === "pr" ? "pull_request" : "push",
+      ref,
+      workflow_ref: `acme/infra/.github/workflows/${value("workflow")}@${ref}`,
+      ...(environment && { environment }),
+    };
+    const result = evaluateGitHubOidcTrust([rule], target, claims, permission, 900);
+    const heading = panel.querySelector<HTMLElement>(".lab-result strong")!;
+    const text = panel.querySelector(".lab-result p")!;
+    panel.querySelector("pre")!.textContent = JSON.stringify(claims, null, 2);
+    heading.dataset.allowed = String(result.matched);
+    heading.textContent = (result.matched ? "Allowed" : "Denied") + " · " + permission;
+    if (result.matched) {
+      text.textContent =
+        result.granted_permission === "queue"
+          ? "The workflow can queue a normal plan. A person still has to approve it."
+          : "Read access is included. This request cannot create a run.";
+      return;
+    }
+    const mismatch = result.diagnostics[0]?.mismatch;
+    if (mismatch === "event") {
+      text.textContent = "The rule allows pushes only. A pull request needs its own plan rule.";
+    } else if (mismatch === "workflow" || mismatch === "ref") {
+      text.textContent =
+        "The workflow must be terraform.yml on refs/heads/main. The workflow claim includes its ref.";
+    } else if (mismatch === "environment") {
+      text.textContent = "This job must run in the production environment.";
+    } else {
+      text.textContent =
+        permission === "plan"
+          ? "Queue allows normal plans. A speculative plan needs its own grant."
+          : "This rule allows queue and read. It cannot approve an apply.";
+    }
+  }
+
+  panel.addEventListener("change", check);
+  panel.querySelector("button")!.addEventListener("click", () => {
+    for (const select of panel.querySelectorAll("select")) select.selectedIndex = 0;
+    check();
+  });
+  check();
+  panel.hidden = false;
+</script>
+
+<style>
+  .lab-bar strong {
+    font: 550 0.9rem var(--__sl-font-mono);
+    color: var(--sl-color-white);
+  }
+  .lab-bar span {
+    color: var(--sl-color-gray-3);
+  }
+  .fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.85rem;
+    padding-top: 1rem;
+  }
+  .fields label {
+    display: grid;
+    gap: 0.25rem;
+  }
+  .lab-result strong[data-allowed="false"] {
+    color: var(--sl-color-orange-high);
+  }
+  details {
+    font-size: 0.86rem;
+  }
+  summary {
+    width: fit-content;
+    cursor: pointer;
+  }
+  pre {
+    background: var(--surface);
+    color: var(--sl-color-gray-1);
+    margin-top: 0.6rem;
+    padding: 0.75rem;
+    border-radius: 0.5rem;
+    overflow: auto;
+    font-size: 0.82rem;
+  }
+  @media (max-width: 34rem) {
+    .fields {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

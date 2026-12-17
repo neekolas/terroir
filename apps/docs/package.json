@@ -3,10 +3,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "astro dev",
+    "dev": "astro dev --ignore-lock",
     "check": "astro check",
     "build": "astro build",
-    "preview": "astro preview"
+    "preview": "astro preview --ignore-lock"
   },
   "dependencies": {
     "@astrojs/markdown-remark": "7.4.0",
@@ -15,6 +15,7 @@
     "@fontsource-variable/jetbrains-mono": "5.3.1",
     "@lucide/astro": "1.93.0",
     "@terroir/domain": "workspace:*",
+    "@terroir/oidc": "workspace:*",
     "astro": "7.5.2"
   },
   "devDependencies": {

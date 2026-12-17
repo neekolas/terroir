@@ -1,0 +1,27 @@
+# Terroir manual
+
+The [guides](src/content/docs) cover the first local apply, installation on Cloudflare, workspaces, runs, recovery and current release limits. Astro and Starlight build them as a static site. Fonts and search run locally. Neither interactive example contacts a Terroir service.
+
+## Read locally
+
+Use Node 24.22.1 and pnpm 10.33.4 from the repository root.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm run docs
+```
+
+Open the loopback URL Astro prints. Search is available in the built site. Use Ctrl+C to stop it. The preview and development commands reserve ports through the [worktree launcher](../../tools/lane.ts). The Astro process stays in the foreground so the lease lasts until the server exits.
+
+## Edit a guide
+
+1. Run `pnpm run docs:dev` for live edits. Use `pnpm run docs` to test search after editing.
+2. Edit Markdown or MDX in [the collection](src/content/docs). Register new pages in [navigation.ts](src/navigation.ts). The home page, sidebar and page order share that index.
+3. Keep examples aligned with the source. The local walkthrough and the organization guides embed excerpts from the [project README](../../README.md), [bootstrap root](../../infra/bootstrap/org.tf) and [working examples](../../infra/examples). The [run explorer](src/interactive/run.ts) and [GitHub example](src/components/RuleTester.astro) call the same decision functions as the service.
+4. Run `pnpm --filter @terroir/docs check` and `pnpm run docs:build`. Check links, copied examples, keyboard access and the narrow layout in both themes. Use `pnpm run docs:preview` to serve the latest build.
+
+## Publish a static build
+
+Set `TERROIR_DOCS_SITE` to the final HTTPS origin when running `pnpm run docs:build` to include canonical URLs and a sitemap. Without it Astro skips the sitemap and emits a warning. Serve the contents of `apps/docs/dist/` at the origin root. Use `404.html` for missing pages and preserve the 404 status. Serve WebAssembly as `application/wasm` for Pagefind search.
+
+The build is independent of the Terroir application. Publishing a manual requires no Terraform state, account credentials or deployment of the service.

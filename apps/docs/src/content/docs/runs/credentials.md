@@ -1,0 +1,50 @@
+---
+title: Cloud credentials for remote runs
+description: Give Terraform separate AWS or Google Cloud identities for each workspace and phase, verify the deployed grant and revoke it safely.
+---
+
+[GitHub trust](/runs/github/) decides who can start work. A cloud grant decides what a running Terraform process can do. A workspace can have either, both or neither.
+
+:::caution[Dedicated test accounts only]
+The managed issuer has been checked on Cloudflare. Stock AWS and Google providers refreshed synthetic sessions in one long apply. Live exchanges and renewal on dedicated AWS and Google Cloud targets still need [release verification](/reference/compatibility/). Use disposable test identities until those checks pass.
+:::
+
+## 1. Prepare the cloud identity
+
+Use a separate, trusted IAM root. Give the plan identity only the reads it needs. Limit the apply identity to its intended resources. A contributor who can run plan code can use any credentials provided to that phase.
+
+- **AWS.** The [AWS module](https://github.com/neekolas/terroir/blob/main/infra/bootstrap/modules/terroir-oidc-aws/main.tf) creates an OIDC provider and separate roles. Use a single provider for the issuer in each account. Attach permissions separately.
+- **Google Cloud.** The [GCP module](https://github.com/neekolas/terroir/blob/main/infra/bootstrap/modules/terroir-oidc-gcp/main.tf) creates a workload identity pool, a provider, service accounts and phase-specific impersonation bindings. Grant the service accounts their resource permissions separately.
+
+Use the private gateway's deployed Worker ID. The issuer is `https://oidc.cloudflare.com/accounts/<account-id>` and the subject is `worker:<gateway-worker-id>`. Use a unique prefix and the exact organization, project and workspace names. For the sample `api-prod` plan the audience is `terroir:acme:apps:api-prod:plan`. The apply phase has a different audience. Spaces in a project name become dots in the audience.
+
+## 2. Bind a workspace and phase
+
+Take the approved entries from the cloud module's `grants` output. Place them inside the [workspace module](/workspaces/provider/). The following example supplies a read-only AWS role for planning and no apply credentials. Substitute the actual role ARN.
+
+```hcl
+cloud_grants = {
+  plan = {
+    aws = { roleArn = "arn:aws:iam::123456789012:role/api-prod-plan" }
+  }
+}
+```
+
+For Google Cloud the phase entry uses `gcp = { provider = "...", serviceAccount = "..." }`. Use the full provider resource name starting with `projects/` and the service account email. For both providers, set both fields inside the same phase. Never include credentials or token values in the manifest.
+
+In `org.tf` set `grants = module.api_prod.gateway_grants` in the existing `gateway_manifest` output. Use `concat` for multiple workspaces. Have an owner review and approve the platform change. Inspect the output for workspace ID, project ID, audience, phase and target. Changes to Terraform state alone do not change the deployed grant.
+
+## 3. Deploy, verify and enable
+
+1. Follow the [gateway upgrade procedure](/operations/upgrade/#only-for-a-gateway-change) under maintenance. Revoke all active grants before replacing the manifest.
+2. Open **OIDC → Workload identity** as the owner. Compare **Issuer** and **Deployed digest** with the expected account and independently calculated digest. Stop on any mismatch.
+3. Choose **Verify & enable** for each approved workspace and phase. Confirm the digest. Activation requires a successful exchange. A failed verification leaves the grant disabled.
+4. Finish the rollout checks and reopen admission. Test with an isolated workspace using the exact Terraform and provider versions you intend to run. Remove unrelated credentials and profiles. Set the region and project explicitly.
+
+The private gateway exchanges Cloudflare's signed proof. The runner only receives provider credentials. It serves AWS container credentials or Google metadata over loopback during the phase. The gateway requests 15-minute AWS and one-hour Google sessions. Each refresh rechecks the active run and grant.
+
+## 4. Confirm refresh and revoke
+
+Follow the [identity and refresh checks](https://github.com/neekolas/terroir/blob/main/apps/oidc-gateway/README.md#verify-refresh-in-a-dedicated-sandbox). Verify callers in cloud audit logs. A refresh test needs a second identity read after credential expiry in the same running apply, with a new `cloud.credentials` event for that attempt.
+
+**Revoke** stops new issuance and refresh. A project move also clears activation. A changed manifest can leave a grant marked **Revocation required**. Revoke it before enabling the replacement. Existing provider sessions can remain usable until expiry. Account for those sessions before removing disposable identities or resuming work after an incident.

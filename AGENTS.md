@@ -19,6 +19,7 @@ Start with [ways of working](docs/sprint/ways-of-working.md), [testing](docs/spr
 - **v1.0 Cutline:** Defer key rotation, GitHub App / inbound webhooks (`RepoDO`), private module/provider registries, policy/run tasks, external agent pools, OpenTofu, Anthropic, OpenAI and custom credential exchanges post-1.0.
 
 ## Documentation Map
+- **Operator manual:** [Astro site](apps/docs/README.md) · `pnpm run docs` for local search and interactive examples
 - **Product & UI:** [PRD v1.0](docs/product/prd-1.0.md) · [User Flows](docs/product/user-flows.md) · [HTML/Tailwind Wireframes](docs/product/wireframes/index.html)
 - **Architecture Index:** [Architecture Overview & ADRs](docs/architecture/README.md)
   - [01 Monorepo, Boundaries & `cloudflare.config.ts`](docs/architecture/01-monorepo-and-boundaries.md)
