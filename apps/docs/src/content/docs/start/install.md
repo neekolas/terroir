@@ -5,7 +5,7 @@ description: Create an organization from a Terraform starter and deploy Terroir 
 
 Choose a starter, edit your workspaces and deploy. Terraform runs inside Terroir from the first plan. You can commit the generated project to a private repository and manage it from another machine.
 
-Use Node.js 24.22.1 or later. You'll need an unused hostname in a Cloudflare zone you control, a [prepared account](/reference/setup/) and independent recovery storage for a permanent installation.
+Use Node.js 24.22.1 or later. You'll need an unused hostname in a Cloudflare zone you control and a [prepared account](/reference/setup/).
 
 :::note[Release candidate]
 These examples use the [published CLI](/reference/cli/) once available. Start with a test account while [live checks](/reference/compatibility/#what-still-needs-a-live-check) are pending. You can also [install from source](/start/source/) or [give an agent setup instructions](/start/agents/).
@@ -20,7 +20,7 @@ npx @terroir-infra/cli@0.0.1 init ./platform
 Enter a hostname such as `tf.example.org`, an organization name and the first owner's email. Only this owner can sign in initially.
 
 - **Starter** — Choose `workspace` for one project and workspace, `empty` to write your own resources or `small-org` for a [small organization](/start/organization/) with teams, permissions and shared variables.
-- **Recovery** — Use `infisical` (the default), `external` for another vault or [`file` for a protected file](/reference/setup/#recovery-file) to keep a separate copy of the key that unlocks your encrypted state. **`cloudflare-only` is for trials.** Lose its only key and you lose access to state. [Compare vaults](/reference/setup/#choose-a-recovery-vault).
+- **Recovery** — The default, `cloudflare-only`, keeps the only key in Cloudflare Secrets Store. **Losing it makes encrypted state unrecoverable.** For a permanent installation, keep an independent copy with `infisical`, `external` or [`file`](/reference/setup/#recovery-file). [Compare vaults](/reference/setup/#choose-a-recovery-vault).
 
 `init` creates files only. You can change the starter's Terraform resources before anything is deployed.
 
@@ -48,7 +48,7 @@ module "api_dev" {
 npx @terroir-infra/cli@0.0.1 install ./platform
 ```
 
-1. Supply a [temporary Cloudflare token](/reference/setup/#authorize-deployment) at the hidden prompt. Review the account, hostname, owner and proposed resources. Confirm the deployment and authorize the vault when asked.
+1. Supply a [temporary Cloudflare token](/reference/setup/#authorize-deployment) at the hidden prompt. Review the account, hostname, owner and proposed resources. Confirm the deployment. If you chose a second vault, authorize it when asked.
 2. The installer sets up storage, deploys Terroir and checks the hostname. Revoke the temporary token at Cloudflare once deployment finishes.
 3. Open the sign-in link as the owner. Check the organization and approve the first Terraform plan. The installer checks that a second run has no changes.
 

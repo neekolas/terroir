@@ -28,7 +28,7 @@ Use `--help` on any command. With `--json`, check `phase`, `desired`, `running`,
 
 ## Recover bootstrap state from R2
 
-Use [vault recovery](https://github.com/neekolas/terroir/blob/main/apps/docs/src/content/docs/operations/backup.md#recover-offline-from-r2) for the current installer. Verify the latest committed state against independent evidence, fence writers and use a trusted destination that keeps plaintext out of local storage. Cloudflare-only trials have no independent recovery key.
+Use [vault recovery](https://github.com/neekolas/terroir/blob/main/apps/docs/src/content/docs/operations/backup.md#recover-offline-from-r2) for the current installer. Verify the latest committed state against independent evidence, fence writers and use a trusted destination that keeps plaintext out of local storage. The default `cloudflare-only` mode has no independent recovery key. Choose `infisical`, `external` or `file` at initialization for offline recovery.
 
 ## Protected file recovery
 

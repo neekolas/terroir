@@ -16,7 +16,7 @@ Encrypted publication and offline recovery have run on Cloudflare with synthetic
 
 ## Save the recovery evidence
 
-Keep the reviewed platform root and a separate record of the public recovery key fingerprint. Verify that the original seed is available to recovery administrators in your [independent vault or protected file](/reference/setup/#choose-a-recovery-vault). Keep vault access separate from bucket credentials. Cloudflare-only trials lack this independent copy. For [legacy installations](/operations/legacy/), preserve the original seed, private receipts and pre-migration backup until migration and recovery checks pass.
+Keep the reviewed platform root and a separate record of the public recovery key fingerprint. Verify that the original seed is available to recovery administrators in your [independent vault or protected file](/reference/setup/#choose-a-recovery-vault). Keep vault access separate from bucket credentials. The default Cloudflare-only setup has no independent copy and cannot use offline recovery. For [legacy installations](/operations/legacy/), preserve the original seed, private receipts and pre-migration backup until migration and recovery checks pass.
 
 After each commit, keep an independent record of the latest published version.
 

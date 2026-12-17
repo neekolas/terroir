@@ -7,13 +7,15 @@ Pass the platform directory explicitly. Use --json for every agent command.
 Never copy secrets into chat, flags, files, or Git. Do not run Terraform locally.
 
 For a new directory run init <directory> --json --hostname HOST --org ORG
---owner EMAIL --starter workspace --recovery infisical --vault-project ID
---vault-env ENV --vault-path PATH as one command with operator-supplied values.
+--owner EMAIL as one command with operator-supplied values. The default is
+cloudflare-only. Explain that losing the only key makes state unrecoverable.
+If the operator requests independent recovery, use the selected --recovery
+option at init. Never fall back to the default if the vault is unavailable.
 Use init --help for other starters and vaults. If credentials are unavailable,
 return the reviewed files privately to the operator and stop before deployment.
 
 1. Read terroir.json and terroir.lock.json. Confirm the intended hostname,
-   organization, owner, recovery vault and release. Review the Terraform diff.
+   organization, owner, recovery method and release. Review the Terraform diff.
    Edit workspaces.tf or add your own .tf files. Leave generated files intact.
 2. Run status <directory> --json. A prepared directory needs installation.
    A deployed service can still be waiting for owner sign-in or approval.
@@ -21,8 +23,8 @@ return the reviewed files privately to the operator and stop before deployment.
 3. For a new install use install <directory> --dry-run --json with a temporary
    CLOUDFLARE_API_TOKEN injected by the host. Check changes, files and digest
    with the operator. Pass --account ID and --idp ID when specified. Repeat
-   them for deployment. Verify the vault origin and project. Stop on the wrong
-   target or unexpected changes. Reserve cloudflare-only for disposable trials.
+   them for deployment. For Infisical verify the vault origin and project.
+   Stop on the wrong target or unexpected changes.
    For file recovery require explicit approval and durable private storage.
    Use --recovery-file PATH for preview and deployment. Never include the
    key in a handoff. On an ephemeral host let the operator install instead.

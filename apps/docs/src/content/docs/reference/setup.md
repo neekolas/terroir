@@ -26,6 +26,10 @@ The installer creates a random recovery key once. Terroir uses it to unlock the 
 
 Cloudflare Secrets Store holds the key used by the running service in every mode. The installer [reuses the account's store](https://developers.cloudflare.com/secrets-store/manage-secrets/) and gives the installation its own secret names. A separate secret signs temporary download links. Replacing that secret invalidates links. It cannot recover state.
 
+### Cloudflare only
+
+`cloudflare-only` is the default for both interactive and unattended setup. No second vault or local key file is required. The [management interface hides the saved value](https://developers.cloudflare.com/secrets-store/integrations/workers/). **Losing the only key makes existing state unrecoverable.** For independent recovery, choose one of the following options at initialization.
+
 ### Infisical
 
 Choose `infisical`. Supply a project ID, environment slug (default `prod`) and an existing folder (default `/`). Use a scoped `INFISICAL_TOKEN` or the hidden prompt. For EU or self-hosted installations, set `INFISICAL_API_URL` to the trusted HTTPS origin.
@@ -45,7 +49,7 @@ On read, return exit code 3 only for an absent key. Other nonzero results stop s
 
 ### Recovery file
 
-Choose `file` to save the **plaintext recovery key** to a location you control. Infisical remains the default. Use encrypted storage outside the project, preferably on a separate device. Limit access to recovery administrators. Keep a protected backup separate from the state bucket credentials.
+Choose `file` to save the **plaintext recovery key** to a location you control. Use encrypted storage outside the project, preferably on a separate device. Limit access to recovery administrators. Keep a protected backup separate from the state bucket credentials.
 
 ```sh
 npx @terroir-infra/cli@0.0.1 init ./platform --recovery file
@@ -55,10 +59,6 @@ npx @terroir-infra/cli@0.0.1 install ./platform --recovery-file /protected/acme.
 Replace the example path with an unused filename in an existing directory that other users cannot write to. You can also enter the path at the install prompt. The CLI creates a private file (mode `0600`), reads it back and verifies the fingerprint before uploading the runtime key. It never overwrites a file. Only the recovery choice and public fingerprint go into the project. Record the location separately.
 
 Use the same path for preview and deployment. If interrupted, resume with the original file. Normal operation and upgrades do not require the file. For [offline recovery](/operations/backup/#recover-offline-from-r2), pass `--recovery-file PATH` to `pull-state` with the protected copy on the recovery machine.
-
-### Cloudflare only
-
-Choose `cloudflare-only` for a disposable trial. The [management interface hides the saved value](https://developers.cloudflare.com/secrets-store/integrations/workers/). This choice leaves you without an independent backup. Losing the only key makes existing state unrecoverable.
 
 ## What stays on the machine
 

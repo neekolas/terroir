@@ -16,13 +16,13 @@ npx @terroir-infra/cli@0.0.1 help install
 | Task | Command |
 | --- | --- |
 | [Prepare an agent](/start/agents/) | `instructions --json` prints setup guidance offline. `init` includes it in the generated `AGENTS.md`. |
-| [Generate the organization](/start/install/) | `init ./platform` prompts for a hostname, organization, owner, starter and recovery choice. It makes no Cloudflare changes. |
+| [Generate the organization](/start/install/) | `init ./platform` prompts for a hostname, organization, owner, starter and recovery choice. Recovery defaults to `cloudflare-only` when omitted. It makes no Cloudflare changes. |
 | [Preview deployment](/start/agents/) | `install ./platform --dry-run --json` lists proposed changes and the digest for review. |
 | [Deploy](/start/install/) | `install ./platform` confirms the account, deploys the service and starts a remote run. Use `--deploy-only` for a handoff before owner sign-in. Repeat `install` with the updated project to resume. |
 | [Change your organization](/start/organization/) | `apply ./platform` queues a new plan. The owner approves changes in Terroir. |
 | [Change versions or deploy a gateway](/operations/upgrade/) | `upgrade ./platform` uses the target release. Review `--dry-run` before starting maintenance. |
 | [Plan retirement](/reference/setup/#retire-an-installation) | `teardown-plan ./platform` lists manual steps. It never deletes resources. |
-| [Recover offline](/operations/backup/#recover-offline-from-r2) | `pull-state --installation ./platform` uses the recovery vault and separate bucket credentials. |
+| [Recover offline](/operations/backup/#recover-offline-from-r2) | `pull-state --installation ./platform` requires an independent key copy and separate bucket credentials. |
 
 Each command accepts `--help`. If the original installer created a `.private` directory, follow the [legacy procedures](/operations/legacy/) for that installation.
 

@@ -19,7 +19,7 @@ Where will Terroir live?     tf.example.org
 Organization                 acme
 First owner                  sam@example.org
 Start with                   › One project and workspace    Empty    Small organization
-Recovery                     › Infisical    Existing vault    Cloudflare only (trial)
+Recovery                     › Cloudflare only    Infisical    Existing vault    File
 
 Created ./platform
 Edit platform/workspaces.tf or keep the starter as written.
@@ -57,7 +57,7 @@ Use the setup link to create a temporary Cloudflare token. Enter it at the hidde
 
 ```text
 ✓ Installed Terroir at https://tf.example.org
-✓ Saved the recovery key in Infisical
+✓ Stored the key in Cloudflare Secrets Store
 ✓ Created apps / api-dev
 ✓ Your organization is managed in platform-bootstrap
 
@@ -97,7 +97,7 @@ The key change is where Terraform starts. The legacy [bootstrap root](../../infr
 
 ### What init writes
 
-`init` is offline once the package is available. Generate a random nonsecret installation ID, derive a valid resource prefix, and write the complete root immediately. No account mutation, secret generation or authentication. Allow flags for the same choices, including `--starter empty|workspace|small-org` and `--recovery infisical|external|file|cloudflare-only`. Ask for an Infisical project, environment and path only when selected. Suggest a path scoped to the installation.
+`init` is offline once the package is available. Generate a random nonsecret installation ID, derive a valid resource prefix, and write the complete root immediately. No account mutation, secret generation or authentication. Allow flags for the same choices, including `--starter empty|workspace|small-org` and `--recovery cloudflare-only|infisical|external|file`. Ask for an Infisical project, environment and path only when selected. Suggest a path scoped to the installation.
 
 ```text
 platform/
@@ -142,9 +142,9 @@ Record resource IDs and operation progress in the customer account, starting wit
 
 **Existing vault** lets teams use a remote vault they already operate. Offer a small adapter interface for creating a secret once and retrieving an exact version for verification or recovery. The owner chooses a trusted local helper outside the generated project. Exchange secret bytes through private process pipes. Never run a helper named by the cloned repository. Require a working adapter before offering this option. Ship Infisical first.
 
-**Cloudflare only** is an explicit trial choice. [The management interface cannot show a saved secret value](https://developers.cloudflare.com/secrets-store/integrations/workers/). Losing the only seed makes state unrecoverable. Show that consequence before creation. This mode cannot meet the current independent escrow requirement. Do not present it as production-ready or promise a later export.
+**Cloudflare only** is the default. [The management interface cannot show a saved secret value](https://developers.cloudflare.com/secrets-store/integrations/workers/). Losing the only seed makes state unrecoverable. Show that consequence before creation. This mode cannot meet the current independent escrow requirement. Do not present it as production-ready or promise a later export.
 
-The explicit `file` recovery option is the sole exception for the seed. The operator supplies a protected destination outside the project at install time. Infisical remains the interactive default. Otherwise the no-local-storage goal covers files, command arguments, logs, caches and crash paths under installer control. The CLI handles credentials in process memory. Browser sessions and pre-existing credential stores have their own lifetimes. [A normal cf login saves credentials](https://developers.cloudflare.com/cf/get-started/), so avoid requiring it. Start with a temporary token and a direct setup link. Treat in-memory browser authorization with sufficient deployment scopes as a feasibility check. Never print a claim that an externally issued token was revoked just because the CLI exited.
+The explicit `file` recovery option is the sole exception for the seed. The operator supplies a protected destination outside the project at install time. Otherwise the no-local-storage goal covers files, command arguments, logs, caches and crash paths under installer control. The CLI handles credentials in process memory. Browser sessions and pre-existing credential stores have their own lifetimes. [A normal cf login saves credentials](https://developers.cloudflare.com/cf/get-started/), so avoid requiring it. Start with a temporary token and a direct setup link. Treat in-memory browser authorization with sufficient deployment scopes as a feasibility check. Never print a claim that an externally issued token was revoked just because the CLI exited.
 
 ## Published releases first
 

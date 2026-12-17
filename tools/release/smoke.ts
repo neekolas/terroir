@@ -49,8 +49,7 @@ try {
       "owner@example.org",
       "--starter",
       "workspace",
-      "--recovery",
-      "cloudflare-only",
+      ...(from === version ? [] : ["--recovery", "cloudflare-only"]),
     );
     assert(!existsSync(root + ".private"));
     for (const name of ["terroir.json", "terroir.lock.json", "org.tf", "workspaces.tf"])
@@ -59,6 +58,9 @@ try {
     const status = JSON.parse(run(from, "status", root, "--json"));
     assert.equal(status.desired, from);
     if (from === version) {
+      const config = JSON.parse(readFileSync(join(root, "terroir.json"), "utf8"));
+      assert.equal(config.recovery, "cloudflare-only");
+      assert.equal(config.vault, undefined);
       const instructions = JSON.parse(run(from, "instructions", "--json"));
       assert.equal(instructions.message, readFileSync(join(root, "AGENTS.md"), "utf8"));
       assert.equal(status.phase, "prepared");

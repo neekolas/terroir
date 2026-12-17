@@ -84,7 +84,7 @@ function validate(config: Installation) {
   );
   check(
     ["infisical", "external", "file", "cloudflare-only"].includes(config.recovery),
-    "Choose --recovery infisical, external, file or cloudflare-only.",
+    "Choose --recovery cloudflare-only, infisical, external or file.",
   );
   const { vault, cloud } = config;
   if (config.recovery === "infisical") {
@@ -352,19 +352,19 @@ export async function initialize(
     );
     if (interactive && !flags.recovery)
       console.error(
-        "Cloudflare stores the key that unlocks your state. Keep a recovery copy in a separate vault. Only recovery administrators should have access.",
+        "Cloudflare stores the key that unlocks your state. Choose a vault or file if you need an independent backup.",
       );
     const recovery = await ask(
       "recovery",
-      "Recovery vault (infisical, external, file, cloudflare-only for trials)",
-      interactive ? "infisical" : undefined,
+      "Recovery (cloudflare-only, infisical, external, file)",
+      "cloudflare-only",
     );
     check(
       recovery === "infisical" ||
         recovery === "external" ||
         recovery === "file" ||
         recovery === "cloudflare-only",
-      "Choose --recovery infisical, external, file or cloudflare-only.",
+      "Choose --recovery cloudflare-only, infisical, external or file.",
     );
     config = { id, prefix: "terroir-" + id.slice(0, 12), hostname, organization, owner, recovery };
     if (recovery === "infisical") {
@@ -402,7 +402,7 @@ export async function initialize(
   }
   const warning =
     config.recovery === "cloudflare-only"
-      ? " Trial only. Losing the Cloudflare recovery key permanently locks your encrypted state."
+      ? " Cloudflare holds the only key. If you lose it, you cannot recover encrypted state."
       : config.recovery === "file"
         ? " At install, supply --recovery-file PATH on protected storage outside this project. It will contain the plaintext recovery key."
         : "";

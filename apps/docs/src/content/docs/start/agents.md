@@ -12,7 +12,7 @@ Replace the example values and select an exact [published release](/reference/cl
 ```text
 Prepare Terroir using @terroir-infra/cli@0.0.1 for acme at tf.example.org.
 The first owner is sam@example.org. Use the workspace starter.
-Use Infisical project PROJECT_ID, environment prod and folder /terroir.
+Use the default Cloudflare-only recovery for this trial.
 Restrict deployment to the approved Cloudflare account ACCOUNT_ID.
 
 Run the pinned CLI's instructions command first. Use --json throughout.
@@ -44,10 +44,10 @@ The first command requires no cloud login. Keep this directory across sessions. 
 
 ```sh
 npx @terroir-infra/cli@0.0.1 init ./platform --json \
-  --hostname tf.example.org --org acme --owner sam@example.org \
-  --starter workspace --recovery infisical \
-  --vault-project PROJECT_ID --vault-env prod --vault-path /terroir
+  --hostname tf.example.org --org acme --owner sam@example.org
 ```
+
+The default keeps the only key in Cloudflare. Losing it makes state unrecoverable. For an independent backup, specify the [recovery method](/reference/setup/#choose-a-recovery-vault) during initialization. For example, append `--recovery infisical --vault-project PROJECT_ID --vault-env prod --vault-path /terroir`. Never switch a requested vault to Cloudflare-only if access fails.
 
 Edit [the organization's Terraform](/start/organization/). Review all uploaded HCL, provider pins and modules. Terraform can execute provider code during planning. Never put credentials in the files.
 

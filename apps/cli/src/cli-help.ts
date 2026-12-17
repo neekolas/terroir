@@ -16,14 +16,13 @@ interface Help {
 const catalog = {
   init: {
     title: "Create a shareable organization directory offline",
-    args: "<directory> [--hostname HOST --org NAME --owner EMAIL] [--starter workspace|empty|small-org] [--recovery infisical|external|file|cloudflare-only] [--vault-project ID --vault-env ENV --vault-path PATH]",
+    args: "<directory> [--hostname HOST --org NAME --owner EMAIL] [--starter workspace|empty|small-org] [--recovery cloudflare-only|infisical|external|file] [--vault-project ID --vault-env ENV --vault-path PATH]",
     prepare:
-      "Choose your hostname, owner, starter and recovery method. Infisical is the interactive default.\nFor file recovery, specify --recovery-file PATH during install. Cloudflare alone is for trials.",
+      "Recovery defaults to cloudflare-only. Losing the only key makes encrypted state unrecoverable.\nFor file recovery, specify --recovery-file PATH during install.",
     effect:
       "Creates Terraform files, release pins and agent instructions. No cloud writes or secrets.",
     recover: "Edit workspaces.tf and run terroir install with the same directory.",
-    example:
-      "init ./platform --hostname tf.example.org --org acme --owner owner@example.org --starter workspace --recovery infisical --vault-project <project-id>",
+    example: "init ./platform --hostname tf.example.org --org acme --owner owner@example.org",
   },
   install: {
     title: "Deploy to Cloudflare and open the first remote plan",

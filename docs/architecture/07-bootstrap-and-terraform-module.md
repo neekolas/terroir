@@ -11,7 +11,7 @@ Use the [installation guide](../../apps/docs/src/content/docs/start/install.md) 
 | [Generated root](../../tools/bootstrap/scaffold-template.ts) | Import the organization. Read the reserved workspace as a data source. Publish its ID and the gateway manifest. Pin Terraform 1.17.3, TFE 0.84.0 and REST API 2.0.1. |
 | [Organization configuration](../../infra/examples/small-org.tf.example) | Declare projects, workspaces, teams, grants, variables, schedules and triggers. Add repository rules after the initial verification. |
 
-The installer stores the 32-byte X-Wing seed and a distinct download link signing secret in Cloudflare Secrets Store. Permanent installs verify an independent seed copy through a [recovery vault or protected file](../../apps/docs/src/content/docs/reference/setup.md). A Cloudflare-only trial cannot satisfy this recovery requirement.
+The installer stores the 32-byte X-Wing seed and a distinct download link signing secret in Cloudflare Secrets Store. Permanent installs verify an independent seed copy through a [recovery vault or protected file](../../apps/docs/src/content/docs/reference/setup.md). The default `cloudflare-only` mode has no independent copy and cannot recover offline.
 
 State and audit history remain indefinitely. Closed-run logs and plans expire after 30 days by default. Preserve active and recovery references. The default request limit is 95 MiB including encoding overhead.
 

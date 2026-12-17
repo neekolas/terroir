@@ -61,7 +61,7 @@ function preview(
     "Recovery " +
       config.recovery +
       (config.recovery === "cloudflare-only"
-        ? " (trial only, loss of the key means permanent data loss)"
+        ? " (no independent backup, losing the key makes encrypted state unrecoverable)"
         : ""),
     ...(config.vault
       ? [
