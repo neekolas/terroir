@@ -432,8 +432,8 @@ const scopes = ["read", "plan", "queue", "apply"];
 type Rule = {
   id: string;
   name: string;
-  workspace_id?: string;
-  project_id?: string;
+  workspace_id: string | null;
+  project_id: string | null;
   repository_pattern: string;
   repository_id: string;
   repository_owner_id: string;
@@ -447,6 +447,14 @@ type Rule = {
 };
 function Caller({ workspace, rule }: { workspace?: Resource; rule?: Rule }) {
   const { workspaces, projects } = useOrg();
+  // A rule can constrain both IDs. Preserve either ID even if the directory is
+  // still loading or the workspace has since moved out of the allowed project.
+  function targets(rows: Resource[], current: string | null | undefined) {
+    const options = choices(rows);
+    if (current && !options.some(([id]) => id === current)) options.push([current, current]);
+    return options;
+  }
+  const selectedWorkspace = workspace?.id ?? rule?.workspace_id ?? "";
   return (
     <Action
       title={rule ? "Edit caller" : "Allow caller"}
@@ -454,11 +462,13 @@ function Caller({ workspace, rule }: { workspace?: Resource; rule?: Rule }) {
       primary={!rule}
       save="Save rule"
       submit={(f) => {
-        const target = text(f, "target");
+        const workspaceId = workspace?.id ?? text(f, "workspace");
+        const projectId = text(f, "project");
+        if (!workspaceId && !projectId) throw new Error("Select a workspace, a project, or both.");
         const payload = {
           name: text(f, "name"),
-          workspace_id: target.startsWith("ws-") ? target : null,
-          project_id: target.startsWith("prj-") ? target : null,
+          workspace_id: workspaceId || null,
+          project_id: projectId || null,
           repository_pattern: text(f, "repo"),
           repository_id: text(f, "repoId"),
           repository_owner_id: text(f, "ownerId"),
@@ -478,18 +488,32 @@ function Caller({ workspace, rule }: { workspace?: Resource; rule?: Rule }) {
         environments. A pull request can include untrusted code.
       </p>
       <Field name="name" label="Name" defaultValue={rule?.name} />
+      {workspace ? (
+        <p>
+          Workspace · <strong>{workspace.attributes.name}</strong>
+        </p>
+      ) : (
+        <Select
+          name="workspace"
+          label="Workspace"
+          optional
+          value={selectedWorkspace}
+          options={[
+            ["", "All workspaces in selected project"],
+            ...targets(workspaces, selectedWorkspace),
+          ]}
+        />
+      )}
       <Select
-        name="target"
-        label="Grant access to"
-        value={rule?.workspace_id ?? rule?.project_id ?? workspace?.id}
-        options={[
-          ["", "Choose workspace or project"],
-          ...choices(workspace ? [workspace] : workspaces),
-          ...(workspace
-            ? []
-            : projects.map((p) => [p.id, "Project · " + p.attributes.name] as [string, string])),
-        ]}
+        name="project"
+        label="Project restriction"
+        optional
+        value={rule?.project_id ?? ""}
+        options={[["", "No project restriction"], ...targets(projects, rule?.project_id)]}
       />
+      <p>
+        When both are selected, the rule stops matching if the workspace moves to another project.
+      </p>
       <Field
         name="repo"
         label="Repository pattern"
@@ -620,7 +644,14 @@ function Simulate({ workspace }: { workspace?: Resource }) {
 }
 export function GitHub({ workspace }: { workspace?: Resource }) {
   const { projects, workspaces } = useOrg();
-  const result = useRead<Rule[]>(rulesPath);
+  const rules = useRead<Rule[]>(rulesPath);
+  const visible = workspace
+    ? rules.data?.filter(
+        (r) =>
+          r.workspace_id === workspace.id ||
+          (!r.workspace_id && r.project_id === rel(workspace, "project")),
+      )
+    : rules.data;
   return (
     <>
       {!workspace && (
@@ -642,47 +673,46 @@ export function GitHub({ workspace }: { workspace?: Resource }) {
           <p>Issuer · https://token.actions.githubusercontent.com</p>
           <p>Audience · {location.origin}</p>
         </div>
-        <Data result={result} empty="No callers allowed">
+        <Data result={{ ...rules, data: visible }} empty="No callers allowed">
           {(rows) =>
-            rows
-              .filter(
-                (r) =>
-                  !workspace ||
-                  r.workspace_id === workspace.id ||
-                  (!r.workspace_id && r.project_id === rel(workspace, "project")),
-              )
-              .map((r) => (
-                <div key={r.id} className="line stack">
-                  <div className="spread">
-                    <h2>
-                      {r.name} <Badge status={r.enabled ? "Enabled" : "Disabled"} />
-                    </h2>
-                    {(!workspace || r.workspace_id === workspace.id) && (
-                      <div className="row">
-                        <Caller workspace={workspace} rule={r} />
-                        <Remove path={rulesPath + "/" + r.id} name={r.name} />
-                      </div>
-                    )}
-                  </div>
-                  <p>
-                    {r.workspace_id
-                      ? (workspaces.find((w) => w.id === r.workspace_id)?.attributes.name ??
-                        r.workspace_id)
-                      : "Project · " +
-                        (projects.find((p) => p.id === r.project_id)?.attributes.name ??
-                          r.project_id)}{" "}
-                    · {r.max_permission} · {r.token_ttl_seconds}s
-                  </p>
-                  <code>
-                    {r.repository_pattern} · repository {r.repository_id} · owner{" "}
-                    {r.repository_owner_id}
-                    <br />
-                    {r.workflow_ref_pattern}
-                    <br />
-                    {r.ref_pattern} · {r.environment || "Any environment"} · {r.events.join(", ")}
-                  </code>
+            rows.map((r) => (
+              <div key={r.id} className="line stack">
+                <div className="spread">
+                  <h2>
+                    {r.name} <Badge status={r.enabled ? "Enabled" : "Disabled"} />
+                  </h2>
+                  {(!workspace || r.workspace_id === workspace.id) && (
+                    <div className="row">
+                      <Caller workspace={workspace} rule={r} />
+                      <Remove path={rulesPath + "/" + r.id} name={r.name} />
+                    </div>
+                  )}
                 </div>
-              ))
+                <p>
+                  {r.workspace_id && (
+                    <>
+                      Workspace ·{" "}
+                      {workspaces.find((w) => w.id === r.workspace_id)?.attributes.name ??
+                        r.workspace_id}{" "}
+                      ·{" "}
+                    </>
+                  )}
+                  {r.project_id
+                    ? "Project · " +
+                      (projects.find((p) => p.id === r.project_id)?.attributes.name ?? r.project_id)
+                    : "No project restriction"}{" "}
+                  · {r.max_permission} · {r.token_ttl_seconds}s
+                </p>
+                <code>
+                  {r.repository_pattern} · repository {r.repository_id} · owner{" "}
+                  {r.repository_owner_id}
+                  <br />
+                  {r.workflow_ref_pattern}
+                  <br />
+                  {r.ref_pattern} · {r.environment || "Any environment"} · {r.events.join(", ")}
+                </code>
+              </div>
+            ))
           }
         </Data>
       </Panel>

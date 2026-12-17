@@ -89,7 +89,7 @@ export function Data<T>({
 }: {
   result: { data?: T; error?: string };
   children: (data: T) => ReactNode;
-  empty?: string;
+  empty?: string | false;
 }) {
   if (result.error) return <ErrorBox error={result.error} />;
   if (result.data === undefined)
@@ -98,7 +98,7 @@ export function Data<T>({
         Loading…
       </p>
     );
-  if (Array.isArray(result.data) && !result.data.length)
+  if (empty !== false && Array.isArray(result.data) && !result.data.length)
     return <Empty title={empty ?? "No records yet"} />;
   return children(result.data);
 }
@@ -350,13 +350,13 @@ export function Action(props: ActionProps) {
                   spellCheck={false}
                 />
               )}
+            </fieldset>
+            <footer className="row">
               {error && (
                 <p className="bad" role="alert">
                   {error}
                 </p>
               )}
-            </fieldset>
-            <footer className="row">
               <button type="button" disabled={busy} onClick={close}>
                 Cancel
               </button>

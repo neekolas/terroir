@@ -677,6 +677,26 @@ dialog {
   box-shadow: 0 16px 80px #0006;
   overscroll-behavior: contain;
 }
+/* Keep actions and validation visible as long forms scroll. */
+dialog[open]:has(> form),
+dialog > form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+dialog > form > fieldset {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding: 16px;
+}
+dialog > .panelHead,
+dialog > form > footer {
+  flex-shrink: 0;
+}
+dialog footer [role="alert"] {
+  flex-basis: 100%;
+}
 dialog::backdrop,
 .scrim {
   background: #0009;
@@ -904,5 +924,17 @@ dialog .search {
   }
   .table td:first-child .tags {
     margin-top: 5px;
+  }
+}
+
+/* A password input removes line breaks from credentials such as PEM keys. */
+textarea.masked {
+  caret-color: var(--fg);
+  -webkit-text-security: disc;
+}
+@supports not (-webkit-text-security: disc) {
+  textarea.masked,
+  textarea.masked::selection {
+    color: transparent;
   }
 }

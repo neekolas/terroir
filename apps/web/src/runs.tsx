@@ -202,6 +202,7 @@ export function RunDetail({ workspace, id }: { workspace: Resource; id: string }
             ? "apply"
             : "plan");
         const source = current === "plan" ? plan : apply;
+        const incomplete = source?.attributes["logs-incomplete"] ?? a["logs-incomplete"] ?? false;
         const canApply = a.permissions?.["can-apply"];
         const recovery = a.recovery;
         const canRetry =
@@ -276,13 +277,20 @@ export function RunDetail({ workspace, id }: { workspace: Resource; id: string }
               </div>
             </Panel>
             {recovery && (
-              <Panel title="Uncertain apply">
+              <Panel title={recovery.reconciled ? "Apply reconciled" : "Uncertain apply"}>
                 <div className="stack pad">
-                  <p className="warning">
-                    Resources may have changed since the last saved checkpoint. Credentials may
-                    still be valid. Check your cloud inventory and inspect staged state before
-                    proceeding.
-                  </p>
+                  {recovery.reconciled ? (
+                    <p>
+                      A staged checkpoint was adopted. Review the latest state and a fresh plan
+                      before applying further changes.
+                    </p>
+                  ) : (
+                    <p className="warning">
+                      Resources may have changed since the last saved checkpoint. Credentials may
+                      still be valid. Check your cloud inventory and inspect staged state before
+                      proceeding.
+                    </p>
+                  )}
                   <code>
                     Attempt {recovery.receiptId}
                     <br />
@@ -295,7 +303,7 @@ export function RunDetail({ workspace, id }: { workspace: Resource; id: string }
                         Last credential expiry · {when(new Date(recovery.expiresAt).toISOString())}
                       </p>
                     )}
-                    {recovery.retryId ? (
+                    {recovery.reconciled ? null : recovery.retryId ? (
                       <Link to={"/workspaces/" + workspace.id + "/runs/" + recovery.retryId}>
                         Open retry
                       </Link>
@@ -354,10 +362,16 @@ export function RunDetail({ workspace, id }: { workspace: Resource; id: string }
                 </button>
               ))}
             >
+              {(incomplete || a["logs-incomplete"]) && (
+                <p className="warning" role="alert">
+                  Some log output is missing. Verify the result and state before taking further
+                  action.
+                </p>
+              )}
               {source && !source.attributes["log-read-url"] ? (
                 <p className="pad">Logs have expired or are unavailable.</p>
               ) : source ? (
-                <Console key={source.id} source={source} />
+                <Console key={source.id} source={source} incomplete={incomplete} />
               ) : (
                 <p className="pad">Waiting for logs…</p>
               )}
@@ -410,7 +424,7 @@ function ansi(line: string) {
     );
   });
 }
-function Console({ source }: { source: Resource }) {
+function Console({ source, incomplete }: { source: Resource; incomplete: boolean }) {
   const [lines, setLines] = useState<string[]>([]);
   const [done, finish] = useState(false);
   const [reconnecting, reconnect] = useState(false);
@@ -547,7 +561,9 @@ function Console({ source }: { source: Resource }) {
             : missing
               ? "No matches"
               : done
-                ? "Complete"
+                ? incomplete
+                  ? "Incomplete"
+                  : "Complete"
                 : error
                   ? "Disconnected"
                   : lines.length

@@ -572,7 +572,7 @@ function Settings({ item }: { item: Resource }) {
   );
 }
 function Sharing({ item }: { item: Resource }) {
-  const { workspaces } = useOrg();
+  const { workspaces, loading, error } = useOrg();
   const path = ws(item.id) + "/relationships/remote-state-consumers";
   const consumers = useList(path);
   const scope = item.attributes["global-remote-state"]
@@ -586,7 +586,7 @@ function Sharing({ item }: { item: Resource }) {
         <p className="warning">
           Approved consumers receive all outputs. Sensitive values can enter downstream state.
         </p>
-        <Data result={consumers}>
+        <Data result={consumers} empty={false}>
           {(rows) => (
             <>
               <p>
@@ -615,8 +615,9 @@ function Sharing({ item }: { item: Resource }) {
                   }
                 >
                   <p>
-                    Project or organization access replaces individual grants. All outputs,
-                    including sensitive values, can enter downstream state.
+                    Choosing a project or organization clears individual grants. Switching back to
+                    specific workspaces revokes shared access until you select consumers. Sensitive
+                    outputs can enter downstream state.
                   </p>
                   <Select
                     name="scope"
@@ -629,6 +630,11 @@ function Sharing({ item }: { item: Resource }) {
                   <Action
                     label="Choose consumers"
                     title="Choose consumers"
+                    disabled={
+                      loading ||
+                      !!error ||
+                      rows.some((row) => !workspaces.some((w) => w.id === row.id))
+                    }
                     submit={(f) =>
                       api(path, "PATCH", {
                         data: f.getAll("consumer").map((id) => ({ id, type: "workspaces" })),
@@ -636,8 +642,12 @@ function Sharing({ item }: { item: Resource }) {
                     }
                   >
                     <p>
-                      Selected workspaces receive sensitive outputs that can enter downstream state.
+                      This replaces the consumer list. Selected workspaces receive sensitive outputs
+                      that can enter downstream state.
                     </p>
+                    {workspaces.every((w) => w.id === item.id) && (
+                      <p>No other workspaces are available.</p>
+                    )}
                     {workspaces
                       .filter((w) => w.id !== item.id)
                       .map((w) => (
@@ -654,6 +664,7 @@ function Sharing({ item }: { item: Resource }) {
                   </Action>
                 )}
               </div>
+              {scope === "specific" && error && <ErrorBox error={error} />}
             </>
           )}
         </Data>
