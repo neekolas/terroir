@@ -58,6 +58,7 @@ The deployment used the Cloudflare CLI to provision infrastructure. The bootstra
 
 ## What still needs a live check
 
+- **Release and upgrade.** Verify a signed npm installation, the maintenance window, owner approval and resumption after an interruption against a real deployment. The earlier Cloudflare checks predate the versioned CLI.
 - **Owner sign-in and self-management.** Complete the managed installation on a dedicated deployment. Sign in through Access, transfer the initial local state and approve the first platform change. The local rehearsal used stock providers and a simulated Cloudflare API. It also replaced a disabled infrastructure token and verified clean plans before and after retiring the old binding.
 - **Cloud identities.** Verify exchange, scope, refresh and revocation on dedicated AWS and Google Cloud targets. A Cloudflare-managed proof and provider refresh with simulated responses have separate evidence.
 

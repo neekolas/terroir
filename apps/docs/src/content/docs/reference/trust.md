@@ -48,6 +48,10 @@ The [installer](/start/install/) revokes its two-hour Terroir credential after o
 A separate, long-lived Cloudflare infrastructure token can change Access policies, D1 databases and R2 storage across the account. The bootstrap workspace receives it as a sensitive environment variable. The account token resource also stores it in bootstrap state. Merged plan code can use it before approval. Protect the branch, workflow and dependencies. Limit GitHub to queuing a plan on a protected push to `main`. The workspace rejects speculative plans and automatic applies.
 :::
 
+## Who can upgrade the installation
+
+The owner starts [maintenance](/operations/upgrade/) with an isolated Terroir login. A separate Cloudflare deployment token stays on the operator machine. Only the admitted bootstrap run can plan and apply during the upgrade. Its Terraform configuration selects cloud destinations through the generated gateway manifest. The operator CLI deploys the private Worker from that manifest. Verify each new destination before enabling access.
+
 ## Protect the recovery key
 
 Terroir encrypts hosted state in R2 with a separate key per object. Bucket access alone cannot decrypt it. The control plane uses the installation seed in Secrets Store to unwrap keys. Keep an independent offline copy of the seed separate from bucket credentials. [Rehearse recovery](/operations/backup/) with synthetic state before relying on it.

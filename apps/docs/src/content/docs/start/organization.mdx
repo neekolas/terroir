@@ -5,7 +5,7 @@ description: Use Terraform references to connect two projects, three workspaces,
 
 import { Code } from "@astrojs/starlight/components";
 import sample from "../../../../../../infra/examples/small-org.tf.example?raw";
-import { installedOrg } from "../../../examples";
+import { collection, installedOrg } from "../../../examples";
 
 The example organization `acme` keeps application and network infrastructure in one repository. Each Terraform root has its own state, permissions and run queue. The `developers` team has different access in each workspace.
 
@@ -29,17 +29,17 @@ The same root owns a separate `platform-bootstrap` project and workspace. Keep t
 
 ## The rest of the resources
 
-When [the domain is ready](/start/install/#5-configure-the-organization-and-revoke-setup-access), add the following file to the generated root before running `org`. If you prefer, copy the exact example from the Terroir checkout.
+When [the domain is ready](/start/install/#5-configure-the-organization-and-revoke-setup-access), replace the default `workspaces.tf` with this example before running `org`. If you already configured workspaces, merge the entries into your existing map. Define `local.workspaces` only once.
 
-```sh
-cp -n infra/examples/small-org.tf.example "$platform/apps.tf"
-```
+<Code code={sample} lang="hcl" title="workspaces.tf" />
 
-<Code code={sample} lang="hcl" title="apps.tf" />
-
-Use `for_each` over `local.workspaces` for multiple workspaces. Add each workspace under a stable key. The example uses the workspace name as the key. Configure GitHub trust and cloud grants on the individual entries.
+The generated `org.tf` uses `for_each` over `local.workspaces`. Add each workspace under a stable key. The example uses the workspace name as the key. Configure GitHub trust and cloud grants on the individual entries.
 
 Terraform follows references. The project and team take `tfe_organization.this.name`. Each workspace takes its whole project as `project`. The grants connect `tfe_team.developers.id` to the relevant workspace IDs. Splitting this file into `projects.tf`, `teams.tf` and `workspaces.tf` leaves the references intact.
+
+The following excerpt is already in `org.tf`. The generated `terroir-cloud-grant-gateway` module collects the [outbound grants](/runs/credentials/) from these workspaces. Leave this wiring in place and make edits in `workspaces.tf`.
+
+<Code code={collection} lang="hcl" title="org.tf · generated modules" />
 
 :::caution[Review what read access means]
 The developers team starts empty. The production `read` preset includes state, which can contain secrets. For reviewers who need only run access, use a [custom grant](/workspaces/access/#grant-access-to-runs-only).

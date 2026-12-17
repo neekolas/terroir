@@ -7,14 +7,13 @@ Use this once, after [installing on Cloudflare](/start/install/). The destinatio
 
 ## 1. Stop other writers
 
-Keep jobs, schedules and other operators out of the workspace through verification. Work from the trusted Terroir checkout on the original operator machine. Adjust `platform` if you chose another location.
+Keep jobs, schedules and other operators out of the workspace through verification. Use the original operator machine and installer version. Adjust `platform` if you chose another location.
 
 ```sh
 umask 077
 platform="$HOME/platform-infra"
-bootstrap="$PWD/tools/bootstrap/index.ts"
 unset CLOUDFLARE_API_TOKEN TF_CLI_CONFIG_FILE TF_WORKSPACE TF_DATA_DIR
-node "$bootstrap" status "$platform"
+npx @terroir/cli@0.0.1 status "$platform"
 ```
 
 Expect `applied`. Confirm you revoked the temporary Cloudflare operator token at its issuer. Keep the original state and all private receipts intact.
@@ -24,7 +23,7 @@ Expect `applied`. Confirm you revoked the temporary Cloudflare operator token at
 If Terraform prompts for a new login, sign in through Access as the organization owner. On **Connect Terraform CLI?**, note the public label, such as `Terraform CLI · 12AB-34CD-56EF`, before choosing **Authorize CLI**. You will use it to revoke this login later.
 
 ```sh
-node "$bootstrap" cutover "$platform"
+npx @terroir/cli@0.0.1 cutover "$platform"
 ```
 
 The installer keeps this login under `$platform.private`. That directory and its `.terraform.d` directory must have mode `0700`. The credentials file must have mode `0600`.
@@ -38,11 +37,11 @@ Review Terraform's migration prompt. Accept only the expected local copy into th
 Cutover runs verification automatically. Repeat it immediately while the initial copy is still the only version.
 
 ```sh
-node "$bootstrap" verify "$platform"
-node "$bootstrap" status "$platform"
+npx @terroir/cli@0.0.1 verify "$platform"
+npx @terroir/cli@0.0.1 status "$platform"
 ```
 
-Expect `managed`. Terraform 1.17.3 gives the empty destination a new lineage at serial 1. The installer requires one finalized version with its recovery marker published. It compares state contents, allowing the new identity and unordered check maps. The private `migration.json` records both lineages, serials and SHA-256 digests plus the cloud version ID.
+Expect a managed installation and an online service. Terraform 1.17.3 gives the empty destination a new lineage at serial 1. The installer requires one finalized version with its recovery marker published. It compares state contents, allowing the new identity and unordered check maps. The private `migration.json` records both lineages, serials and SHA-256 digests plus the cloud version ID.
 
 Expect a `state.force-push` audit entry for this first copy. [Terraform 1.17.3 sends the force flag](https://github.com/hashicorp/terraform/blob/v1.17.3/internal/states/statemgr/migrate.go#L54-L60) after interactive confirmation, even for an empty destination. Check the actor, workspace and serial 1 against the receipt. Stop and investigate any additional force entry before proceeding.
 
@@ -55,13 +54,13 @@ Keep writers stopped. Compare the local backup, backend configuration and remote
 
 ```sh
 HOME="$platform.private" terraform -chdir="$platform" init -lockfile=readonly
-node "$bootstrap" verify "$platform"
+npx @terroir/cli@0.0.1 verify "$platform"
 ```
 :::
 
 ## 4. Prove the first remote run changes nothing
 
-Review the upload. Include `installation.auto.tfvars`, the cloud `backend.tf`, inline modules, `.terraformignore` and provider lock file. Exclude all state, plans, backups, credentials, logs and the private sibling.
+Review the upload. Include `workspaces.tf`, `release.tf`, `installation.auto.tfvars`, the cloud `backend.tf`, inline modules, `.terraformignore` and provider lock file. Exclude all state, plans, backups, credentials, logs and the private sibling.
 
 Start a normal remote run. This workspace denies speculative `terraform plan` requests.
 
@@ -72,12 +71,12 @@ env -i PATH="$PATH" HOME="$platform.private" CHECKPOINT_DISABLE=1 \
 
 Expect zero changes and no approval prompt. Stop if any change appears. Never add `-auto-approve` or supply `TF_VAR_management_token`. The runner supplies a short-lived Terroir token per phase. Plan access to Terroir is read-only. The Cloudflare credential in state still has write access.
 
-Preserve the initialized `$platform/.terraform` locally. Keep independent seed escrow and encrypted copies of `seeded`, the original `backend.tf`, `org.sha256` and `migration.json`. After the head, marker, offline recovery and zero-change run all pass, retire local state copies securely. Releases require the original `org.sha256` to match `migration.json`.
+Preserve the initialized `$platform/.terraform` locally. Keep independent seed escrow and encrypted copies of `seeded`, the original `backend.tf`, `org.sha256`, `release.json` and `migration.json`. After the head, marker, offline recovery and zero-change run all pass, retire local state copies securely. Releases require the original `org.sha256` to match `migration.json`.
 
 ## 5. Enable protected main pushes
 
 1. Commit only the reviewed generated root to a dedicated repository. Protect `main`, workflow changes and the deployment environment. Keep the push job disabled.
-2. Uncomment the `main` rule inside `module "bootstrap_github"` in `org.tf` and fill it in with the repository, numeric repository and owner IDs, workflow filename and environment. Follow the [GitHub OIDC guide](/runs/github/). Review and merge this change.
+2. Uncomment the `main` rule inside `local.bootstrap_github` in `workspaces.tf` and fill it in with the repository, numeric repository and owner IDs, workflow filename and environment. Follow the [GitHub OIDC guide](/runs/github/). Review and merge this change.
 3. From the reviewed revision in the operator root, repeat the remote `apply` above. Expect only the `platform-bootstrap/main` queue grant. Review the linked plan and approve that exact change as the organization owner in Terroir.
 4. Repeat `apply` once more. Require zero changes before enabling the protected push job. Verify its first plan also shows zero changes. [Revoke the isolated owner login](/operations/recovery/#revoke-the-isolated-login) when done.
 

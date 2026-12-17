@@ -16,7 +16,7 @@ Encrypted publication and offline recovery have run on Cloudflare with synthetic
 
 ## Save the recovery evidence
 
-During [installation](/start/install/), escrow the original `$platform.private/pq-seed` in an independent offline vault. Record the printed **public key** SHA-256 separately. Retain the reviewed Terraform root and encrypted copies of the private receipts (`seeded`, `backend.tf`, `org.sha256` and `migration.json`). Keep the pre-migration backup until you verify [cutover](/start/migrate/) and rehearse recovery.
+During [installation](/start/install/), escrow the original `$platform.private/pq-seed` in an independent offline vault. Record the printed **public key** SHA-256 separately. Retain the reviewed Terraform root and encrypted copies of the private receipts (`seeded`, `backend.tf`, `org.sha256`, `release.json` and `migration.json`). Keep the pre-migration backup until you verify [cutover](/start/migrate/) and rehearse recovery.
 
 After each commit, keep an independent record of the latest published version.
 
@@ -48,21 +48,16 @@ Terroir checks the expected head under an exclusive lock and requires matching l
 2. Prove the latest committed version and SHA-256 from independent receipts and audit records. Resolve any interrupted apply or publication delay first. A bucket listing cannot show whether the newest objects are missing.
 3. On a trusted host, place the original 32-byte seed in standard Base64 in `$PRIVATE_DIR/pq-seed`, a private regular file with mode `0400` or `0600` on encrypted storage. Keep shell tracing off.
 
-From the reviewed checkout with frozen dependencies installed, compute the public key fingerprint. Stop unless it matches your installation record.
+Use the reviewed CLI package for the installed release. Compute the public key fingerprint. Stop unless it matches the installation record.
 
 ```sh
-node --input-type=module - "$PRIVATE_DIR/pq-seed" <<'JS'
-import { readFileSync } from 'node:fs'
-import { publicKeyForSeed, sha256Hex } from './packages/crypto/src/index.ts'
-const seed = readFileSync(process.argv[2], 'utf8').trimEnd()
-console.log(sha256Hex(publicKeyForSeed(seed)))
-JS
+npx @terroir/cli@0.0.1 fingerprint --pq-seed-file "$PRIVATE_DIR/pq-seed"
 ```
 
 Supply bucket-scoped read-only list and object access via `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and, for temporary credentials, `R2_SESSION_TOKEN`. Use the independent **state** digest and a new destination.
 
 ```sh
-node apps/cli/src/recovery.ts pull-state \
+npx @terroir/cli@0.0.1 pull-state \
   --account-id "$ACCOUNT_ID" --bucket "$STATE_BUCKET_NAME" \
   --workspace-id "$WORKSPACE_ID" --version-id "$PROVEN_VERSION_ID" \
   --sha256 "$PROVEN_SHA256" --pq-seed-file "$PRIVATE_DIR/pq-seed" \

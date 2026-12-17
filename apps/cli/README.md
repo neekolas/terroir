@@ -1,14 +1,49 @@
-# Recover bootstrap state from R2
+# Terroir CLI
+
+Install and upgrade a self-hosted Terroir service. Recover state from the operator machine even if the service is unavailable.
+
+Use Node 24.22.1 or later. Pick an exact [published release](https://github.com/neekolas/terroir/releases). The commands below require that release to be available on npm.
+
+```sh
+npx @terroir/cli@0.0.1 --help
+pnpm dlx @terroir/cli@0.0.1 help upgrade
+```
+
+## First installation
+
+Start on encrypted storage. Choose two unused sibling paths outside Git and synced folders. To pin the release signing key independently, set `TERROIR_RELEASE_KEY_FILE` to the absolute path of the trusted Ed25519 public PEM file before initialization.
+
+```sh
+umask 077
+platform="$HOME/platform-infra"
+npx @terroir/cli@0.0.1 init "$platform"
+npx @terroir/cli@0.0.1 status "$platform" --json
+```
+
+The installer prepares the Terraform root and `$platform.private`. Keep the latter private. Escrow the seed offline before provisioning. Use the same version for every setup step. See the [installation guide](https://github.com/neekolas/terroir/blob/main/infra/bootstrap/README.md) for prerequisites, release verification, Access setup and state migration.
+
+## Upgrade
+
+Run the **target** release against the original operator root. Start with `upgrade "$platform" --dry-run`. Review the [upgrade guide](https://github.com/neekolas/terroir/blob/main/apps/docs/src/content/docs/operations/upgrade.md) before entering maintenance. The owner approves the exact bootstrap run through the CLI.
+
+Use `--help` on any command. With `--json`, check `phase`, `desired`, `running`, `blockers` and `nextCommand`. Exit codes are 0 for success, 1 for failure, 2 for usage and 3 for a blocked operation or pending approval.
+
+## Recover bootstrap state from R2
 
 Use this command when the control plane is unavailable. It reads the production state bucket through the R2 S3 API and writes one protected local copy. It has no write path to R2. Local development uses a different storage format.
 
 1. Fence all writers outside the unavailable service. Stop runners, block new dispatch, revoke outstanding credentials or wait out their validity, and verify there are no active writers. Keep this fence through repair. The `--writers-fenced` flag records your assertion in the command. It cannot impose or check the fence.
 2. Identify the last confirmed version and its lowercase SHA-256 from independently retained commit receipts and audit history. Check pending checkpoints, interrupted applies and publication lag against the last confirmed head. If anything is uncertain, reconcile the outbox or inspect the exact pending candidate under the fence. Stop until you can prove the head. A bucket listing alone cannot prove that the newest receipts and their objects still exist.
-3. Use a trusted host, a private directory on an encrypted volume, and the reviewed checkout with its frozen dependencies installed. Verify the escrowed seed against the recorded bootstrap key fingerprint. Supply the original 32-byte seed as canonical standard Base64 in a private regular file (0400 or 0600). Keep it outside the checkout. Never put it in a command argument, shell history, log or Terraform variable.
-4. Provide read-only list and object access scoped to the state bucket through `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and, for temporary credentials, `R2_SESSION_TOKEN`. Use an isolated shell with debug tracing off. Run from the checkout root and choose a new output path in the private directory.
+3. Use a trusted host, a private directory on an encrypted volume and the reviewed CLI version. Verify the escrowed seed against the recorded bootstrap key fingerprint. Supply the original 32-byte seed as canonical standard Base64 in a private regular file (0400 or 0600). Keep it outside all repositories. Never put it in a command argument, shell history, log or Terraform variable.
 
 ```sh
-node apps/cli/src/recovery.ts pull-state \
+npx @terroir/cli@0.0.1 fingerprint --pq-seed-file "$PRIVATE_DIR/seed.b64"
+```
+
+Provide read-only list and object access scoped to the state bucket through `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and, for temporary credentials, `R2_SESSION_TOKEN`. Use an isolated shell with debug tracing off. Choose a new output path in the private directory.
+
+```sh
+npx @terroir/cli@0.0.1 pull-state \
   --account-id "$ACCOUNT_ID" --bucket "$STATE_BUCKET_NAME" \
   --workspace-id "$WORKSPACE_ID" --version-id "$PROVEN_VERSION_ID" \
   --sha256 "$PROVEN_SHA256" --pq-seed-file "$PRIVATE_DIR/seed.b64" \
@@ -19,7 +54,7 @@ The default state size limit is 95 MiB (99,614,720 bytes). For a larger verified
 
 Recovery, rollback and normal state writes accept up to 128 levels of JSON nesting. Each decoded object key and each numeric literal may contain up to 24,576 UTF-16 code units. These limits are independent of the transfer size and chunk boundaries. Provider string values stream separately.
 
-## How recovery decides to publish
+### How recovery decides to publish
 
 | Step                     | Evidence required to proceed                                                                                                                                                                   |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -35,9 +70,9 @@ A crash can leave a reserved key without a state body. The CLI requires authenti
 
 Preserve the verified copy and use a separate local backend for repair. Never point a writable backend at a historical object. Reconcile changes with actual infrastructure. Before cutover, compare lineage and serial to the current head. For a populated destination use a normal locked import or state push. Verify a zero-diff plan before restoring write access. Revoke emergency credentials and record the actor, reason and verified version without including state or secret material.
 
-## Rehearse a cold restore
+### Rehearse a cold restore
 
-The orchestrator runs this check under the [sandbox lease](../../docs/sprint/sandbox.md) using synthetic data and the exact state bucket from that lease. Local emulation cannot demonstrate native [R2 SSE-C through S3](https://developers.cloudflare.com/r2/examples/ssec/).
+The orchestrator runs this check under the [sandbox lease](https://github.com/neekolas/terroir/blob/main/docs/sprint/sandbox.md) using synthetic data and the exact state bucket from that lease. Local emulation cannot demonstrate native [R2 SSE-C through S3](https://developers.cloudflare.com/r2/examples/ssec/).
 
 1. Commit two synthetic snapshots through the deployed API in one disposable workspace. Use Terraform 1.17.3 with a local `terraform_data` fixture and no external providers. Keep both original byte sequences, IDs and independently computed SHA-256 values in private scratch. Confirm both commit receipts and verify the audit head. For the 16 MiB snapshot, use 8 MiB of plain ASCII in `terraform_data.input`. Terraform records the input and computed value in resource state. Keep root outputs small. They share a separate 2 MiB and 150,000-token limit.
 2. Fence writers. Start a clean recovery process with only the escrow copy, the proven head and read-only R2 credentials. Keep the Worker and database unavailable to this process. Use the account S3 endpoint `https://<ACCOUNT_ID>.r2.cloudflarestorage.com` with region `auto`.

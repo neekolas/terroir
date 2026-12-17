@@ -34,20 +34,20 @@ cloud_grants = {
 
 For Google Cloud the phase entry uses `gcp = { provider = "...", serviceAccount = "..." }`. Use the full provider resource name starting with `projects/` and the service account email. For both providers, set both fields inside the same phase. Never include credentials or token values in the manifest.
 
-In `org.tf`, replace `grants = []` in the existing `gateway_manifest` output. The workspace module uses `for_each`, so `values` collects instances in key order and `flatten` combines their grant lists. Workspaces without grants contribute no entries.
+The installer already connects the workspaces to `terroir-cloud-grant-gateway` in `org.tf`. Its `grants` expression collects workspace instances in key order and combines their grant lists. Workspaces without grants contribute no entries.
 
 ```hcl
 grants = flatten(values(module.workspaces)[*].gateway_grants)
 ```
 
-Have an owner review and approve the platform change. Inspect the output for workspace ID, project ID, audience, phase and target. Changes to Terraform state alone do not change the deployed grant.
+Have an owner review and approve the platform change. Inspect the `gateway_manifest` output for workspace ID, project ID, audience, phase and target. During a service upgrade the operator CLI deploys the committed manifest. For an ordinary Terraform apply, deploy the gateway separately.
 
 ## 3. Deploy, verify and enable
 
-1. Follow the [gateway upgrade procedure](/operations/upgrade/#only-for-a-gateway-change) under maintenance. Revoke all active grants before replacing the manifest.
+1. If you changed grants outside a service upgrade, follow the [gateway deployment procedure](/operations/upgrade/#manual-maintenance). Revoke existing grants before replacing the manifest. If `upgrade` deployed the manifest, skip the separate deployment.
 2. Open **OIDC → Workload identity** as the owner. Compare **Issuer** and **Deployed digest** with the expected account and independently calculated digest. Stop on any mismatch.
-3. Choose **Verify & enable** for each approved workspace and phase. Confirm the digest. Activation requires a successful exchange. A failed verification leaves the grant disabled.
-4. Finish the rollout checks and reopen admission. Test with an isolated workspace using the exact Terraform and provider versions you intend to run. Remove unrelated credentials and profiles. Set the region and project explicitly.
+3. Choose **Verify & enable** for each approved workspace and phase that is still disabled. Confirm the digest. Activation requires a successful exchange. A failed verification leaves the grant disabled.
+4. For manual maintenance, finish the rollout checks and reopen admission. Test with an isolated workspace using the exact Terraform and provider versions you intend to run. Remove unrelated credentials and profiles. Set the region and project explicitly.
 
 The private gateway exchanges Cloudflare's signed proof. The runner only receives provider credentials. It serves AWS container credentials or Google metadata over loopback during the phase. The gateway requests 15-minute AWS and one-hour Google sessions. Each refresh rechecks the active run and grant.
 

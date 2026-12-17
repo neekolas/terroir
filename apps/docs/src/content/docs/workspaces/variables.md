@@ -41,10 +41,12 @@ Choose the set owner at creation. Only the organization owner manages organizati
 
 ## Share outputs from core-network with api-dev
 
-In the [small organization](/start/organization/), add this argument inside `module "workspaces"`. The condition limits the grant to the producer. Reference the consumer by its literal key to avoid a dependency cycle.
+In the [small organization](/start/organization/), replace the empty `workspace_consumers` map in `workspaces.tf`. The producer owns the grant. Reference each consumer by its literal key to avoid a dependency cycle.
 
 ```hcl
-remote_state_consumer_ids = each.key == "core-network" ? [module.workspaces["api-dev"].id] : []
+workspace_consumers = {
+  "core-network" = [module.workspaces["api-dev"].id]
+}
 ```
 
 Review and apply the bootstrap plan. Keep the complete list of approved consumers in Terraform. The module defaults to an empty list and removes grants made only in the browser on the next apply.

@@ -3,6 +3,8 @@ title: Recover an interrupted apply
 description: Check what changed after an interrupted Terraform apply, choose a safe checkpoint and review a fresh plan before resuming writes.
 ---
 
+During an upgrade, use the [owner API](/operations/upgrade/#owner-api-during-an-upgrade) while the UI is paused.
+
 Open **Runs** in the workspace and select the original run at `/workspaces/<workspace-id>/runs/<run-id>`. Pause other writers, including scheduled runs, upstream triggers and GitHub workflows. Keep them paused until you verify the result.
 
 :::caution[A missing checkpoint proves very little]
@@ -52,16 +54,16 @@ Resume other writers after a fresh plan shows no unexpected changes. Keep a reco
 
 Use this check after recovery, an upgrade or an approved platform change. It works after state advances past serial 1. Keep other writers paused independently. The installer’s `cutover` and `verify` commands are for the first migration only.
 
-From a trusted Terroir checkout with the [installation tools](/start/install/), substitute the original operator root and hostname. Keep shell tracing off.
+Use the [installation tools](/start/install/) with the original root and hostname. Match the CLI version to the installation. Keep shell tracing off.
 
 ```sh
 umask 077
 platform="$HOME/platform-infra"
 host="tf.example.org"
-node tools/bootstrap/index.ts status "$platform"
+npx @terroir/cli@0.0.1 status "$platform"
 ```
 
-Require `managed` or `managed without backup` before running the check. If you lost the backend metadata, sign in below, [restore the operator root](https://github.com/neekolas/terroir/blob/main/infra/bootstrap/README.md#deploy-a-release-or-gateway-change) and repeat `status`. Stop on any migration prompt.
+Confirm a managed installation. With owner credentials, check that the live service is online and no upgrade is active before running the check. If you lost the backend metadata, sign in below, [restore the operator root](https://github.com/neekolas/terroir/blob/main/infra/bootstrap/README.md#deploy-a-release-or-gateway-change) and repeat `status`. Stop on any migration prompt.
 
 ### Sign in as the owner
 
@@ -76,7 +78,7 @@ env -i PATH="$PATH" HOME="$platform.private" CHECKPOINT_DISABLE=1 \
 
 On **Connect Terraform CLI?**, check the organization, email and `owner` role. Note the public label, such as `Terraform CLI · 12AB-34CD-56EF`, before choosing **Authorize CLI**. Confirm login succeeded.
 
-If you are starting an upgrade, return to [pause new work](/operations/upgrade/#2-pause-new-work-as-the-owner) now.
+If you are starting an upgrade, return to the [upgrade preflight](/operations/upgrade/#preflight) now.
 
 ### Check the remote run
 

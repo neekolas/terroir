@@ -10,7 +10,7 @@ The [generated root](/start/organization/) configures `hashicorp/tfe` 0.84.0 and
 
 ## Create a workspace
 
-For several workspaces, use [one module with `for_each`](/start/organization/#the-rest-of-the-resources). For a standalone workspace, assume the `apps` project already exists as `tfe_project.apps`. Add a workspace to the same root. The local module gets the organization and project ID from that reference.
+For several workspaces, add entries to [the generated map in `workspaces.tf`](/start/organization/#the-rest-of-the-resources). Only those entries contribute grants to the generated gateway manifest. For a standalone workspace, assume the `apps` project already exists as `tfe_project.apps`. Add a workspace to the same root. The local module gets the organization and project ID from that reference.
 
 ```hcl
 module "billing" {
@@ -31,7 +31,7 @@ module "billing" {
 | `execution_mode` | `remote` by default. Use `local` for CLI execution with remote state. |
 | `auto_apply` | `false`. Triggered runs and scheduled runs have separate controls. |
 | `drift_cron` | Omitted. Use five numeric UTC fields, such as `0 6 * * *`. |
-| `remote_state_consumer_ids` | Empty. Set the [complete list of output consumers](/workspaces/variables/#share-outputs-from-core-network-with-api-dev) on the producer. |
+| `remote_state_consumer_ids` | Empty. Use `workspace_consumers` in `workspaces.tf` for the [complete list of output consumers](/workspaces/variables/#share-outputs-from-core-network-with-api-dev) on the producer. |
 | `github_oidc` | Empty. Set [inbound rules](/runs/github/) explicitly. Check inherited project grants too. |
 | `cloud_grants` | Empty. Configure [cloud credentials](/runs/credentials/) separately per phase. |
 

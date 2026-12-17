@@ -1,6 +1,6 @@
 # Terroir manual
 
-The [guides](src/content/docs) cover the first local apply, installation on Cloudflare, workspaces, runs, recovery and current release limits. Astro and Starlight build them as a static site. Fonts and search run locally. Neither interactive example contacts a Terroir service.
+The [guides](src/content/docs) cover the first local apply, installation on Cloudflare, workspaces, runs, the [Terroir CLI](src/content/docs/reference/cli.md), [upgrades](src/content/docs/operations/upgrade.md), recovery and current release limits. Astro and Starlight build them as a static site. Fonts and search run locally. Neither interactive example contacts a Terroir service.
 
 ## Read locally
 

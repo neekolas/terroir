@@ -39,6 +39,7 @@ export const sections = [
   {
     label: "Reference",
     items: [
+      { slug: "reference/cli", label: "Terroir CLI" },
       { slug: "reference/compatibility", label: "Compatibility" },
       { slug: "reference/trust", label: "Trust boundaries" },
       { slug: "reference/performance", label: "Performance" },
