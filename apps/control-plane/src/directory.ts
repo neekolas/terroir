@@ -329,12 +329,28 @@ function registerConsumers(app: App) {
     const ids = resources(snapshot ? snapshot.data : await data(c), "workspaces").map((item) =>
       resourceId(item.id),
     );
-    const { workspaceIds } = await visibility(c.env, c.var.principal);
-    if (ids.some((id) => id === row.id || !workspaceIds.has(id)))
-      fail(422, "Invalid consumer workspace.");
+    const db = c.var.db;
+    const { workspaceIds, managesAllWorkspaces } = await visibility(c.env, c.var.principal);
+    // The stock replace route requires organization-wide workspace management.
+    // The browser instead supplies the reviewed revision and complete prior set.
+    if (c.req.method === "PATCH" && !snapshot && !managesAllWorkspaces)
+      fail(404, "Workspace not found.");
+    const unknown = ids.filter((id) => !workspaceIds.has(id));
+    if (ids.includes(row.id)) fail(422, "Invalid consumer workspace.");
+    if (unknown.length) {
+      // Terraform can delete a consumer before removing its grant. The FK
+      // already removed it. A live workspace still has to be readable.
+      if (
+        c.req.method !== "DELETE" ||
+        (await db
+          .prepare("SELECT 1 FROM workspaces WHERE id IN (SELECT value FROM json_each(?)) LIMIT 1")
+          .bind(JSON.stringify(unknown))
+          .first())
+      )
+        fail(422, "Invalid consumer workspace.");
+    }
     const unique = new Set(ids);
     const requested = JSON.stringify([...unique]);
-    const db = c.var.db;
     const grants = await db
       .prepare("SELECT consumer_id FROM remote_state_consumers WHERE producer_id=?")
       .bind(row.id)
@@ -342,6 +358,13 @@ function registerConsumers(app: App) {
     const current = new Set(grants.results.map((grant) => grant.consumer_id));
     // The list and workspace can refresh independently. Replacing only the
     // visible subset would silently revoke grants the editor never saw.
+    if (
+      c.req.method === "PATCH" &&
+      grants.results.some(({ consumer_id }) => !workspaceIds.has(consumer_id))
+    ) {
+      if (!snapshot) fail(404, "Workspace not found.");
+      fail(409, "An administrator who can see all consumers must replace this list.");
+    }
     if (snapshot && c.req.method === "PATCH") {
       const prior = snapshot.previous;
       const seen = new Set(Array.isArray(prior) ? prior : []);
@@ -350,10 +373,7 @@ function registerConsumers(app: App) {
         seen.size !== current.size ||
         grants.results.some(({ consumer_id }) => !seen.has(consumer_id))
       )
-        fail(
-          409,
-          "The list changed or contains workspaces you cannot see. Review all consumers before replacing it.",
-        );
+        fail(409, "The list changed. Review all consumers before replacing it.");
     }
     // Replaying an idempotent grant must not disable a queued automatic apply.
     const unchanged =

@@ -1,5 +1,5 @@
 import { admin, ciPermissions, resolve, type Team, type Capability } from "@terroir/rbac";
-import { fail, type Env, type Ctx, type Principal } from "../platform";
+import { fail, type Env, type Ctx, type Principal, type Row } from "../platform";
 import { db, revalidate } from "./credentials";
 
 interface Grants {
@@ -174,7 +174,21 @@ export async function visibility(env: Env, p: Principal) {
       workspacePermissions.set(id, capabilities);
     }
   }
-  return { workspaceIds, projectIds, projectPermissions, workspacePermissions, workspaceProjects };
+  const managesAllWorkspaces =
+    !!grants &&
+    (effective(grants).has("admin") ||
+      grants.teams.some(({ attributes }) => {
+        const access = attributes["organization-access"] as Row | undefined;
+        return access?.["manage-workspaces"] === true;
+      }));
+  return {
+    workspaceIds,
+    projectIds,
+    projectPermissions,
+    workspacePermissions,
+    workspaceProjects,
+    managesAllWorkspaces,
+  };
 }
 export async function can(
   env: Env,
