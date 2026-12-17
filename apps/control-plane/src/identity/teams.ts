@@ -128,7 +128,7 @@ async function directory(c: Ctx) {
   const teamUsers = (teamId: string) => [...(byTeam.get(teamId)?.keys() ?? [])];
   const userTeams = (userId: string) => byUser.get(userId) ?? [];
   const source = (teamId: string, userId: string) => byTeam.get(teamId)?.get(userId);
-  return { users, groups, teamUsers, userTeams, source };
+  return { browser, users, groups, teamUsers, userTeams, source };
 }
 async function teams(c: Ctx) {
   // The request body can stall. Authorize and take the merge snapshot only after it arrives.
@@ -138,7 +138,7 @@ async function teams(c: Ctx) {
   const teamId = c.req.param("teamId");
   if (!teamId) checkOrg(c);
   const session = c.var.db;
-  const { groups, users, teamUsers, userTeams } = await directory(c);
+  const { browser, groups, users, teamUsers, userTeams } = await directory(c);
   const current = groups.find((t) => t.id === teamId);
   if (teamId && !current) fail(404, "Team not found");
   if (method === "GET") {
@@ -179,10 +179,15 @@ async function teams(c: Ctx) {
       fail(403, "The owner must delete teams with active tokens or group bindings.");
     return c.body(null, 204);
   }
+  // The browser edits only the name. Check the value shown when the dialog
+  // opened. The conditional update below guards changes after this read.
+  const patch = object(data.attributes);
+  if (browser && current && patch["expected-name"] !== current.name)
+    fail(409, "Team name changed. Reload and review the current name.");
   const attrs: Row = {
     name: current?.name,
     ...(current && JSON.parse(current.attributes)),
-    ...object(data.attributes),
+    ...patch,
   };
   const name = string(attrs.name);
   if (!/^[\w .-]+$/.test(name)) fail(422, "Invalid team name");

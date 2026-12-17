@@ -210,6 +210,13 @@ function WorkspaceForm({
       {item && canChoose && (
         <p>Moving projects changes inherited access, variables and GitHub trust.</p>
       )}
+      {canChoose && a?.["project-remote-state"] && (
+        <p className="warning">
+          Moving this workspace shares all outputs, including sensitive values, with every workspace
+          in the new project. Workspaces in the old project lose access but may keep copies in their
+          state.
+        </p>
+      )}
       <div className="columns">
         <Select
           name="mode"
