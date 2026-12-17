@@ -181,14 +181,16 @@ export function settings(c: Ctx, attrs: Row, rels: Row, old?: Settings): Setting
   if ("tags" in rels) tags = mergeTags(tags, parseTags(object(rels.tags).data, true, tags));
   if (attrs["auto-destroy-at"] || attrs["auto-destroy-activity-duration"])
     fail(422, "Automatic destruction is unavailable.");
+  // The pinned TFE provider uses the plain SDK agent on these routes.
+  // This is a UI hint. It cannot establish ownership or permissions.
+  const agent = c.req.header("user-agent") ?? "";
   return {
     description:
       attrs.description === undefined
         ? (old?.description ?? "")
         : string(attrs.description, "description", 2048),
     managed:
-      old?.managed === true ||
-      (c.req.header("user-agent") ?? "").includes("terraform-provider-tfe/"),
+      old?.managed === true || agent === "go-tfe" || agent.includes("terraform-provider-tfe/"),
     tags,
     mode: readMode(attrs, "default-execution-mode", old?.mode ?? null),
   };

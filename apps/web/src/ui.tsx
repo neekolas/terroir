@@ -169,8 +169,17 @@ export function Badge({ status }: { status?: string }) {
           : "";
   return <span className={"badge " + tone}>{status.replaceAll("_", " ")}</span>;
 }
-export const Managed = ({ item }: { item?: Resource }) =>
-  item?.attributes["iac-managed"] ? <span className="chip">IaC-Managed</span> : null;
+export function Managed({ item, editing }: { item?: Resource; editing?: boolean }) {
+  if (!item?.attributes["iac-managed"]) return null;
+  return editing ? (
+    <p className="warning">
+      Check the Terraform configuration before editing. A later apply can overwrite changes made
+      here.
+    </p>
+  ) : (
+    <span className="chip">Managed via API</span>
+  );
+}
 export function CopyButton({ value }: { value: string }) {
   const [status, set] = useState("");
   return (

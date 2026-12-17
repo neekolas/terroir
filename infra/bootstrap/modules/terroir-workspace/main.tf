@@ -43,6 +43,13 @@ variable "auto_apply" {
   default = false
 }
 
+variable "remote_state_consumer_ids" {
+  description = "Workspace IDs allowed to read all current outputs, including sensitive values."
+  type        = set(string)
+  default     = []
+  nullable    = false
+}
+
 variable "drift_cron" {
   description = "UTC cron expression for drift detection. Omit to disable."
   type        = string
@@ -65,11 +72,13 @@ resource "tfe_workspace" "this" {
 }
 
 resource "tfe_workspace_settings" "this" {
-  workspace_id        = tfe_workspace.this.id
-  execution_mode      = var.execution_mode
-  auto_apply          = var.auto_apply
-  assessments_enabled = var.drift_cron != null
-  global_remote_state = false
+  workspace_id              = tfe_workspace.this.id
+  execution_mode            = var.execution_mode
+  auto_apply                = var.auto_apply
+  assessments_enabled       = var.drift_cron != null
+  global_remote_state       = false
+  project_remote_state      = false
+  remote_state_consumer_ids = var.remote_state_consumer_ids
 }
 
 # Settings rewrites assessments-enabled. Update the schedule afterwards.
