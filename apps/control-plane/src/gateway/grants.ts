@@ -65,7 +65,8 @@ export async function authorized(env: Env, input: Issuance, digest: string, proj
     active.workspaceId !== input.workspaceId ||
     active.phase !== input.phase ||
     active.runId !== input.runId ||
-    active.receiptId !== input.receiptId
+    active.receiptId !== input.receiptId ||
+    !active.gatewayRevision.split(":").includes(input.epoch)
   )
     return false;
   const row = await activation(env, input.workspaceId, input.phase);
