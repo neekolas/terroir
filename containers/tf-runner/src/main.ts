@@ -29,8 +29,12 @@ if (
   throw new Error("Unsafe local daemon configuration");
 
 type Attempt =
-  | { status: "running"; controller: AbortController; done: Promise<void> }
-  | { status: "stopping"; done: Promise<void> }
+  | {
+      status: "running" | "stopping";
+      interrupt: AbortController;
+      force: AbortController;
+      done: Promise<void>;
+    }
   | { status: "stopped" }
   | { status: "finished"; result: PhaseResult };
 
@@ -43,11 +47,14 @@ async function stop(id: string, reason: "cancel" | "force" | "deadline") {
     attempts.set(id, { status: "stopped" });
     return;
   }
-  if (current.status === "running") {
-    attempts.set(id, { status: "stopping", done: current.done });
-    current.controller.abort(reason);
+  if (current.status === "running" || current.status === "stopping") {
+    current.status = "stopping";
+    // The first interrupt starts one drain. A later force must still reach
+    // the process or recovery upload, even if earlier callers disconnected.
+    if (reason === "force") current.force.abort(reason);
+    current.interrupt.abort(reason);
+    await current.done;
   }
-  if (current.status === "running" || current.status === "stopping") await current.done;
 }
 
 async function handle(req: IncomingMessage, res: ServerResponse) {
@@ -100,18 +107,25 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   // Terraform code itself reaches this private port.
   if (!local && attempts.size) return res.writeHead(409).end();
   const duration = phaseTimeoutMs(command);
-  const controller = new AbortController();
+  const interrupt = new AbortController();
+  const force = new AbortController();
   const timeout = setTimeout(
     () => void stop(receiptId, "deadline").catch(() => process.exit(1)),
     duration,
   );
-  const done = phase(command, controller.signal)
+  // Allow 45 s for Terraform, then 10 s more for a final upload and 5 s
+  // for cleanup. The control plane may force earlier on its own clock.
+  const cutoff = setTimeout(() => force.abort("deadline"), duration + 55_000);
+  const done = phase(command, interrupt.signal, force.signal)
     .then((result) => {
-      const canceled = controller.signal.aborted && controller.signal.reason !== "deadline";
+      const canceled = interrupt.signal.reason === "cancel" || force.signal.reason === "force";
       attempts.set(receiptId, canceled ? { status: "stopped" } : { status: "finished", result });
     })
-    .finally(() => clearTimeout(timeout));
-  attempts.set(receiptId, { status: "running", controller, done });
+    .finally(() => {
+      clearTimeout(timeout);
+      clearTimeout(cutoff);
+    });
+  attempts.set(receiptId, { status: "running", interrupt, force, done });
   done.catch(() => process.exit(1));
   return res.writeHead(202).end();
 }
