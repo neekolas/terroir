@@ -22,6 +22,7 @@ type Slot = {
   expires: number;
   headId: string | null;
   transferredFrom: string | null;
+  decisionDeadline: number | null;
 } & (
   | { state: "reserved"; grantedAt: null; transferredFrom: string }
   | { state: "waiting" | "closed"; grantedAt: number | null }
@@ -82,6 +83,8 @@ export class Admission extends Records {
       expires INTEGER NOT NULL,
       headId TEXT,
       transferredFrom TEXT,
+      decisionDeadline INTEGER,
+      CHECK((transferredFrom IS NULL) = (decisionDeadline IS NULL)),
       CHECK(state!='reserved' OR (transferredFrom IS NOT NULL AND grantedAt IS NULL)),
       CHECK(state NOT IN ('granted','dispatched','closing') OR grantedAt IS NOT NULL),
       CHECK(state NOT IN ('dispatched','closing') OR boundAt IS NOT NULL)
@@ -101,7 +104,7 @@ export class Admission extends Records {
       WHEN NOT (
         OLD.runId = NEW.runId AND OLD.speculative = NEW.speculative AND (
           (OLD.receiptId = NEW.receiptId AND OLD.phase = NEW.phase AND
-            OLD.transferredFrom IS NEW.transferredFrom AND
+            OLD.transferredFrom IS NEW.transferredFrom AND OLD.decisionDeadline IS NEW.decisionDeadline AND
             (OLD.grantedAt IS NULL OR OLD.grantedAt IS NEW.grantedAt) AND
             (OLD.boundAt IS NULL OR OLD.boundAt IS NEW.boundAt) AND (
             (OLD.state = NEW.state AND (OLD.state != 'reserved' OR OLD.expires = NEW.expires)) OR
@@ -314,15 +317,25 @@ export class Admission extends Records {
   transfer(runId: string, planReceiptId: string, applyReceiptId: string, approvalDays = 7) {
     return this.tx(() => {
       const prior = this.slot(applyReceiptId);
-      if (prior)
-        return prior.runId === runId &&
-          prior.phase === "apply" &&
-          prior.transferredFrom === planReceiptId &&
-          prior.state === "reserved" &&
-          prior.expires > Date.now() &&
-          this.slot(planReceiptId)?.state === "closed"
-          ? { decisionDeadline: prior.expires - DECISION_GRACE }
-          : null;
+      if (prior) {
+        // A swept reservation still proves the transfer committed. Replaying
+        // its decision deadline lets the run discard it without reopening it.
+        if (
+          prior.runId !== runId ||
+          prior.phase !== "apply" ||
+          prior.transferredFrom !== planReceiptId ||
+          prior.decisionDeadline === null ||
+          prior.grantedAt !== null ||
+          this.slot(planReceiptId)?.state !== "closed"
+        )
+          return null;
+        if (
+          prior.state === "reserved" ||
+          (prior.state === "closed" && prior.decisionDeadline <= Date.now())
+        )
+          return { decisionDeadline: prior.decisionDeadline };
+        return null;
+      }
       if (!freshReceipt(applyReceiptId)) return null;
       const plan = this.liveReceipt(planReceiptId, "plan");
       if (plan?.runId !== runId || plan.speculative || this.active?.receiptId !== planReceiptId)
@@ -332,8 +345,9 @@ export class Admission extends Records {
       const decisionDeadline = Date.now() + approvalDays * DAY;
       this.sql.exec(
         `UPDATE admission SET transferredFrom=receiptId,receiptId=?,phase='apply',state='reserved',
-          grantedAt=NULL,boundAt=NULL,tokenHash=NULL,headId=NULL,expires=? WHERE receiptId=?`,
+          grantedAt=NULL,boundAt=NULL,tokenHash=NULL,headId=NULL,decisionDeadline=?,expires=? WHERE receiptId=?`,
         applyReceiptId,
+        decisionDeadline,
         decisionDeadline + DECISION_GRACE,
         planReceiptId,
       );

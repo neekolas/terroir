@@ -658,17 +658,20 @@ export class RunDO extends DurableObject<Env> {
       await this.wake();
       return;
     }
-    if (!approvalCurrent) fresh.autoApply = false;
-    fresh[phase].finishedAt = new Date().toISOString();
+    const now = Date.now();
+    const expired = decisionDeadline !== undefined && now >= decisionDeadline;
+    if (!approvalCurrent || expired) fresh.autoApply = false;
+    fresh[phase].finishedAt = new Date(now).toISOString();
     if (phase === "plan") {
       transition(fresh, {
         type: "plan-completed",
         hasChanges: fresh.plan.result!.hasChanges,
         allowEmptyApply: !!fresh.options.allowEmptyApply,
-        deadline: decisionDeadline ?? Date.now() + fresh.approvalDays * day,
+        deadline: decisionDeadline ?? now + fresh.approvalDays * day,
       });
       if (fresh.status === "confirmed") fresh.confirmedBy = fresh.creator;
-      if (waiting(fresh)) fresh.pendingPlanEvent = true;
+      if (expired) transition(fresh, { type: "expire", now });
+      else if (waiting(fresh)) fresh.pendingPlanEvent = true;
     } else transition(fresh, { type: "applied" });
     this.save(fresh);
     await this.wake();

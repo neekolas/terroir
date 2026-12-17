@@ -6,7 +6,7 @@ import type { PhaseResult, PhaseSpec, SavedPlan } from "../../packages/runner-po
 import { planArtifacts } from "../../apps/control-plane/src/runner";
 import { RunDO } from "../../apps/control-plane/src/runs/actor";
 import { prepareRun } from "../../apps/control-plane/src/runs/admission";
-import { sha256 } from "../../apps/control-plane/src/runs/model";
+import { sha256, systemRunId } from "../../apps/control-plane/src/runs/model";
 import { indexReference, references } from "../../apps/control-plane/src/runs/references";
 import type { Phase } from "../../apps/control-plane/src/state/admission";
 import { WorkspaceDO } from "../../apps/control-plane/src/state/actor";
@@ -79,7 +79,11 @@ function workspaceHost(db: DatabaseSync) {
     prepare: (text: string) => ({
       first: () => db.prepare(text).get(),
       bind: (...params: SQLInputValue[]) => ({
-        first: () => db.prepare(text).get(...params),
+        first(column?: string) {
+          const row = db.prepare(text).get(...params);
+          return column ? row?.[column] : row;
+        },
+        run: () => ({ meta: db.prepare(text).run(...params) }),
         all: () => ({ results: db.prepare(text).all(...params) }),
       }),
     }),
@@ -368,13 +372,19 @@ test("a lost append reply cannot duplicate a run across history pages", async ()
   });
 });
 
-// Owner: execution. A deployment between approval and dispatch must drain
-// and resume the same approval, even when its Workflow already returned.
-test("a deferred apply keeps its approval across restart and resumes under the same fence", async () => {
-  using db = new DatabaseSync(":memory:");
+async function loseTransfer(db: DatabaseSync, scheduled = false) {
   const { ctx, q, work, approver, jobs, env, run } = await runHost(db, {
     RUNNERS: { getByName: () => receiver },
   });
+  if (scheduled) {
+    const slot = "scheduled:60";
+    assert(q.compareAndSet("committed-configuration", 0, run.config.id));
+    run.id = await systemRunId(run.workspaceId, "scheduled", slot);
+    run.creator = { id: "system-scheduled", name: "Terroir", kind: "organization", owner: false };
+    run.automation = "scheduled";
+    db.prepare(`UPDATE schedules SET pending_kind='scheduled', pending_policy='scheduled',
+      pending_slot=?, pending_run=?, pending_revision=revision, failures=4`).run(slot, run.id);
+  }
   const artifacts = planArtifacts(run.workspaceId, run.id, run.plan.id);
   const savedPlan: SavedPlan = {
     planKey: artifacts.plan,
@@ -415,15 +425,56 @@ test("a deferred apply keeps its approval across restart and resumes under the s
   await actor.execute(jobs.shift()!);
   // A lost transfer reply must not restart the decision window later
   // than the workspace will hold the writer.
-  const now = Date.now();
-  using clock = vi.spyOn(Date, "now").mockReturnValue(now);
   const transfer = q.transfer.bind(q);
   vi.spyOn(q, "transfer").mockImplementationOnce((...args) => {
     assert(transfer(...args));
     throw new Error("Transfer reply lost");
   });
   await assert.rejects(actor.alarm(), /Transfer reply lost/);
+  return {
+    ctx,
+    env,
+    run,
+    q,
+    work,
+    approver,
+    jobs,
+    savedPlan,
+    accepted,
+    finish() {
+      finished = true;
+    },
+  };
+}
+
+// Owner: execution. A replay can arrive after the reservation was swept.
+test("a lost transfer and expired decision do not pause a scheduled workspace", async () => {
+  using db = new DatabaseSync(":memory:");
+  const now = Date.now();
+  using clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  const { ctx, env, run, q, jobs } = await loseTransfer(db, true);
+  clock.mockReturnValue(now + run.approvalDays * 86_400_000 + 300_000);
+  assert.equal(q.busy(), false);
+  const resumed = new RunDO(ctx, env);
+  for (let i = 0; i < 4 && !resumed.snapshot()?.published; i++) await resumed.alarm();
+  assert.equal(resumed.snapshot()?.status, "discarded");
+  assert.deepEqual(jobs, []);
+  assert.deepEqual(
+    { ...db.prepare("SELECT pending_slot, failures, paused FROM schedules").get() },
+    { pending_slot: null, failures: 4, paused: 0 },
+  );
+});
+
+// Owner: execution. A deployment between approval and dispatch must drain
+// and resume the same approval, even when its Workflow already returned.
+test("a deferred apply keeps its approval across restart and resumes under the same fence", async () => {
+  using db = new DatabaseSync(":memory:");
+  const now = Date.now();
+  using clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  const { ctx, env, run, q, work, approver, jobs, savedPlan, accepted, finish } =
+    await loseTransfer(db);
   clock.mockReturnValue(now + 10 * 60_000);
+  const actor = new RunDO(ctx, env);
   await actor.alarm();
   assert.equal(actor.snapshot()?.decisionDeadline, now + run.approvalDays * 86_400_000);
   const pins = actor.snapshot()?.pins;
@@ -459,7 +510,7 @@ test("a deferred apply keeps its approval across restart and resumes under the s
   await replay.alarm();
   assert.equal(replay.snapshot()?.status, "applying");
   assert.equal(replay.snapshot()?.stop, undefined);
-  finished = true;
+  finish();
   await replay.alarm();
   await replay.alarm();
   assert.deepEqual(accepted, [{ receiptId: run.apply.id, fence: run.apply.id, savedPlan }]);
