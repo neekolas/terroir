@@ -57,3 +57,16 @@ export async function confirm(message: string, stopped = "Stopped by operator.")
     rl.close();
   }
 }
+
+export async function askPath() {
+  const rl = createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    return (
+      await rl.question(
+        "Where should the plaintext recovery key be saved? Enter a file path outside the platform directory. ",
+      )
+    ).trim();
+  } finally {
+    rl.close();
+  }
+}

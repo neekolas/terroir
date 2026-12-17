@@ -61,6 +61,8 @@ Check the account and zone, hostname, owner, Access identity provider, recovery 
 
 ## Deploy and hand off
 
+Use file recovery only when the operator explicitly requests it and controls durable private storage on the host. Pass the operator-selected `--recovery-file PATH` to preview and deployment. Never include this file in an agent handoff. On an ephemeral host, stop after initialization and let the operator deploy on a trusted machine.
+
 For Infisical, inject `INFISICAL_TOKEN` for this step. For a custom vault, use a trusted helper installed on the agent host. Keep all tokens out of prompts, arguments, logs and artifacts.
 
 ```sh

@@ -12,7 +12,7 @@ import { getManyValues, none } from "stream-chain/core";
 import { jsonParser, type TokenSource } from "stream-json/core/parser.js";
 
 const usage =
-  "pull-state --account-id ID --bucket NAME --workspace-id ID --version-id ID --sha256 HEX --pq-seed-file FILE --out FILE --writers-fenced [--max-body-bytes BYTES]";
+  "pull-state --workspace-id ID --version-id ID --sha256 HEX --writers-fenced [--max-body-bytes BYTES] (--installation DIR --destination-helper PATH [--recovery-file PATH] | --account-id ID --bucket NAME --pq-seed-file FILE --out FILE)";
 const version = /^sv-[a-zA-Z0-9_-]+$/;
 const digest = /^[0-9a-f]{64}$/;
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -434,6 +434,7 @@ function parseRecovery(args: string[]) {
     allowPositionals: true,
     options: {
       installation: { type: "string" },
+      "recovery-file": { type: "string" },
       "destination-helper": { type: "string" },
       "account-id": { type: "string" },
       bucket: { type: "string" },
@@ -473,7 +474,8 @@ export async function pullState(args: string[]) {
   let bucket = values.bucket;
   let seedPath: string | undefined | (() => Promise<string>) = values["pq-seed-file"];
   let out: string | undefined | ((bytes: Buffer) => void) = values.out;
-  if (installation !== undefined || helper !== undefined) {
+  const recoveryFile = values["recovery-file"];
+  if (installation !== undefined || helper !== undefined || recoveryFile !== undefined) {
     if (
       !installation ||
       !helper ||
@@ -498,7 +500,11 @@ export async function pullState(args: string[]) {
       throw new RecoveryError("This directory has no independent recovery key reference.");
     account = config.cloud.account;
     bucket = config.prefix + "-state";
-    seedPath = () => recoverSeed(config, fingerprint, root);
+    if (config.recovery === "file" && !recoveryFile)
+      throw new RecoveryError("Supply the original key with --recovery-file PATH.");
+    if (config.recovery !== "file" && recoveryFile !== undefined)
+      throw new RecoveryUsageError(usage);
+    seedPath = () => recoverSeed(config, fingerprint, root, recoveryFile);
     out = (payload) => {
       const env = Object.fromEntries(
         Object.entries(process.env).filter(

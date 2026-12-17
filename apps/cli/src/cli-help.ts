@@ -16,9 +16,9 @@ interface Help {
 const catalog = {
   init: {
     title: "Create a shareable organization directory offline",
-    args: "<directory> [--hostname HOST --org NAME --owner EMAIL] [--starter workspace|empty|small-org] [--recovery infisical|external|cloudflare-only] [--vault-project ID --vault-env ENV --vault-path PATH]",
+    args: "<directory> [--hostname HOST --org NAME --owner EMAIL] [--starter workspace|empty|small-org] [--recovery infisical|external|file|cloudflare-only] [--vault-project ID --vault-env ENV --vault-path PATH]",
     prepare:
-      "Choose your hostname, owner, starter and recovery vault. Cloudflare alone is for trials.",
+      "Choose your hostname, owner, starter and recovery method. Infisical is the interactive default.\nFor file recovery, specify --recovery-file PATH during install. Cloudflare alone is for trials.",
     effect:
       "Creates Terraform files, release pins and agent instructions. No cloud writes or secrets.",
     recover: "Edit workspaces.tf and run terroir install with the same directory.",
@@ -27,9 +27,9 @@ const catalog = {
   },
   install: {
     title: "Deploy to Cloudflare and open the first remote plan",
-    args: "<directory> [--account ID] [--idp ID] [--dry-run | --confirm SHA256] [--deploy-only] [--retry RUN --reason TEXT]",
+    args: "<directory> [--account ID] [--idp ID] [--recovery-file PATH] [--dry-run | --confirm SHA256] [--deploy-only] [--retry RUN --reason TEXT]",
     prepare:
-      "Use a temporary Cloudflare API token and the chosen vault. Use --dry-run --json to review a headless deployment.",
+      "Use a temporary Cloudflare API token. For file recovery, choose a private path outside the project. Use --dry-run --json to review a headless deployment.",
     effect:
       "Confirms deployment before writes. --deploy-only stops before owner sign-in. The owner approves Terraform in the browser.",
     recover:
@@ -188,7 +188,7 @@ const catalog = {
   },
   "pull-state": {
     title: "Recover a verified state copy from R2 without the service",
-    args: "--workspace-id ID --version-id ID --sha256 HEX --writers-fenced [--max-body-bytes BYTES]\n  (--installation DIR --destination-helper PATH | --account-id ID --bucket NAME --pq-seed-file FILE --out FILE)",
+    args: "--workspace-id ID --version-id ID --sha256 HEX --writers-fenced [--max-body-bytes BYTES]\n  (--installation DIR --destination-helper PATH [--recovery-file PATH] | --account-id ID --bucket NAME --pq-seed-file FILE --out FILE)",
     prepare:
       "Stop all writers independently. Prove the latest version ID and SHA-256 from receipts. Verify the seed fingerprint. Set read-only R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY and optional R2_SESSION_TOKEN in the environment.",
     effect:

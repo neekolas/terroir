@@ -4,6 +4,7 @@ import { accessSync, constants, realpathSync } from "node:fs";
 import { dirname, isAbsolute, relative, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { publicKeyForSeed, sha256Hex } from "../../packages/crypto/src/index.ts";
+import { recoveryFile } from "./recovery-file.ts";
 import { Halt, request } from "./probes.ts";
 import type { Installation } from "./scaffold.ts";
 
@@ -91,7 +92,8 @@ export function infisicalOrigin() {
   return new URL(url).origin;
 }
 
-async function escrow(config: Installation, root: string): Promise<Escrow> {
+async function escrow(config: Installation, root: string, file?: string): Promise<Escrow> {
+  if (config.recovery === "file") return recoveryFile(root, file);
   const name = "TERROIR_" + config.id.toUpperCase() + "_SEED_V1";
   if (config.recovery === "external") return external(name, root);
   if (config.recovery !== "infisical" || !config.vault)
@@ -173,8 +175,13 @@ async function escrowNewSeed(vault: Escrow, journal: Journal) {
   return verified(vault, expected);
 }
 
-export async function recoverSeed(config: Installation, expectedFingerprint: string, root: string) {
-  return verified(await escrow(config, root), expectedFingerprint);
+export async function recoverSeed(
+  config: Installation,
+  expectedFingerprint: string,
+  root: string,
+  file?: string,
+) {
+  return verified(await escrow(config, root, file), expectedFingerprint);
 }
 
 type Metadata = { name: string; id: string; status: string; scopes?: string[]; comment?: string };
@@ -269,10 +276,17 @@ export async function checkVault(
   store: string | undefined,
   journal: Journal,
   root: string,
+  file?: string,
 ) {
   const api = cloudflare(token, account, store);
   const { pq, hmac } = inspect(config, await api.inspect(config.prefix), journal);
   if (!pq) {
+    if (config.recovery === "file") {
+      const vault = recoveryFile(root, file);
+      const prior = journal.get("vaultFingerprint");
+      if (prior) await verified(vault, prior);
+      else if (!journal.get("vaultAttempt0")) await vault.checkNew();
+    }
     if (config.recovery === "external") helper(root);
     if (config.recovery === "infisical") infisicalOrigin();
   }
@@ -286,6 +300,7 @@ export async function provisionVault(
   store: string,
   journal: Journal,
   root: string,
+  file?: string,
 ) {
   const api = cloudflare(token, account, store);
   const info = async () => inspect(config, await api.inspect(config.prefix), journal);
@@ -301,12 +316,12 @@ export async function provisionVault(
     if (prior) {
       // An acknowledged escrow write can be the last thing that happened.
       // Never replace a missing key or start a second escrow after a timeout.
-      seed = await recoverSeed(config, prior, root);
+      seed = await recoverSeed(config, prior, root, file);
     } else {
       seed =
         config.recovery === "cloudflare-only"
           ? randomBytes(32).toString("base64")
-          : await escrowNewSeed(await escrow(config, root), journal);
+          : await escrowNewSeed(await escrow(config, root, file), journal);
       await journal.put("vaultFingerprint", fingerprint(seed));
     }
     if (!journal.get("vaultPending")) await journal.put("vaultPending", pending);

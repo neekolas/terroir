@@ -43,13 +43,26 @@ Choose `external`. Set `TERROIR_VAULT_HELPER` to an absolute path to a trusted e
 
 On read, return exit code 3 only for an absent key. Other nonzero results stop setup. Exit zero only on success. Keep secrets out of logs, files, arguments and diagnostics. Never test the read command in an interactive terminal.
 
+### Recovery file
+
+Choose `file` to save the **plaintext recovery key** to a location you control. Infisical remains the default. Use encrypted storage outside the project, preferably on a separate device. Limit access to recovery administrators. Keep a protected backup separate from the state bucket credentials.
+
+```sh
+npx @terroir-infra/cli@0.0.1 init ./platform --recovery file
+npx @terroir-infra/cli@0.0.1 install ./platform --recovery-file /protected/acme.key
+```
+
+Replace the example path with an unused filename in an existing directory that other users cannot write to. You can also enter the path at the install prompt. The CLI creates a private file (mode `0600`), reads it back and verifies the fingerprint before uploading the runtime key. It never overwrites a file. Only the recovery choice and public fingerprint go into the project. Record the location separately.
+
+Use the same path for preview and deployment. If interrupted, resume with the original file. Normal operation and upgrades do not require the file. For [offline recovery](/operations/backup/#recover-offline-from-r2), pass `--recovery-file PATH` to `pull-state` with the protected copy on the recovery machine.
+
 ### Cloudflare only
 
 Choose `cloudflare-only` for a disposable trial. The [management interface hides the saved value](https://developers.cloudflare.com/secrets-store/integrations/workers/). This choice leaves you without an independent backup. Losing the only key makes existing state unrecoverable.
 
 ## What stays on the machine
 
-The generated root contains Terraform configuration, provider and release locks, nonsecret deployment identifiers and vault references. Review it before committing. Keep tokens, secrets, state, backups and plan files out. The CLI uses credentials in memory during setup. Your browser, credential manager and shell have separate session lifetimes. Ordinary `terraform login` in application repositories may still save a local credential.
+The generated root contains Terraform configuration, provider and release locks, nonsecret deployment identifiers and vault references. Review it before committing. Keep tokens, secrets, state, backups and plan files out. The CLI uses credentials in memory during setup. Only the explicit `file` option writes the recovery key to disk. Your browser, credential manager and shell have separate session lifetimes. Ordinary `terraform login` in application repositories may still save a local credential.
 
 To inspect the published bytes, see [release checks](/reference/cli/#check-a-download). For access after installation, see [trust boundaries](/reference/trust/).
 

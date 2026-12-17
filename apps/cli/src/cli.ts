@@ -18,7 +18,16 @@ const initFlags = [
   "vault-env",
   "vault-path",
 ];
-const installFlags = ["dry-run", "deploy-only", "account", "idp", "confirm", "reason", "retry"];
+const installFlags = [
+  "recovery-file",
+  "dry-run",
+  "deploy-only",
+  "account",
+  "idp",
+  "confirm",
+  "reason",
+  "retry",
+];
 
 function options(step: Command, args: string[], json: boolean): BootstrapOptions {
   let parsed;
@@ -29,6 +38,7 @@ function options(step: Command, args: string[], json: boolean): BootstrapOptions
       tokens: true,
       options: {
         ...Object.fromEntries(initFlags.map((name) => [name, { type: "string" as const }])),
+        "recovery-file": { type: "string" },
         "deploy-only": { type: "boolean" },
         account: { type: "string" },
         idp: { type: "string" },
@@ -87,7 +97,16 @@ function options(step: Command, args: string[], json: boolean): BootstrapOptions
         confirm !== undefined)
     )
       throw new Usage("A retry requires a stopped run ID and --reason. Inspect the outcome first.");
-    return { ...common, confirm, deployOnly, retry, reason, account, idp };
+    return {
+      ...common,
+      confirm,
+      deployOnly,
+      retry,
+      reason,
+      account,
+      idp,
+      recoveryFile: values["recovery-file"],
+    };
   }
   if (
     step === "upgrade" &&

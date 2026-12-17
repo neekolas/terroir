@@ -11,6 +11,7 @@ export interface BootstrapOptions {
   flags?: Record<string, string | undefined>;
   confirm?: string;
   deployOnly?: boolean;
+  recoveryFile?: string;
   reason?: string;
   account?: string;
   idp?: string;

@@ -55,4 +55,4 @@ The owner starts [maintenance](/operations/upgrade/) with a Terroir login. The C
 
 ## Protect the recovery key
 
-Terroir encrypts hosted state in R2 with a separate key per object. Bucket access alone cannot decrypt it. The control plane uses the installation seed in Secrets Store to unwrap keys. Choose an [independent vault](/reference/setup/#choose-a-recovery-vault) and keep recovery access separate from bucket credentials. [Rehearse recovery](/operations/backup/) with synthetic state before relying on it.
+Terroir encrypts hosted state in R2 with a separate key per object. Bucket access alone cannot decrypt it. The control plane uses the installation seed in Secrets Store to unwrap keys. Choose an [independent vault or protected recovery file](/reference/setup/#choose-a-recovery-vault) and keep recovery access separate from bucket credentials. [Rehearse recovery](/operations/backup/) with synthetic state before relying on it.

@@ -5,7 +5,7 @@ description: Create an organization from a Terraform starter and deploy Terroir 
 
 Choose a starter, edit your workspaces and deploy. Terraform runs inside Terroir from the first plan. You can commit the generated project to a private repository and manage it from another machine.
 
-Use Node.js 24.22.1 or later. You'll need an unused hostname in a Cloudflare zone you control, a [prepared account](/reference/setup/) and a recovery vault for a permanent installation.
+Use Node.js 24.22.1 or later. You'll need an unused hostname in a Cloudflare zone you control, a [prepared account](/reference/setup/) and independent recovery storage for a permanent installation.
 
 :::note[Release candidate]
 These examples use the [published CLI](/reference/cli/) once available. Start with a test account while [live checks](/reference/compatibility/#what-still-needs-a-live-check) are pending. You can also [install from source](/start/source/) or [give an agent setup instructions](/start/agents/).
@@ -20,7 +20,7 @@ npx @terroir-infra/cli@0.0.1 init ./platform
 Enter a hostname such as `tf.example.org`, an organization name and the first owner's email. Only this owner can sign in initially.
 
 - **Starter** — Choose `workspace` for one project and workspace, `empty` to write your own resources or `small-org` for a [small organization](/start/organization/) with teams, permissions and shared variables.
-- **Recovery** — Choose `infisical` or `external` for an existing vault. Both keep a separate copy of the key that unlocks your encrypted state. **`cloudflare-only` is for trials.** Lose its only key and you lose access to state. [Compare vaults](/reference/setup/#choose-a-recovery-vault).
+- **Recovery** — Use `infisical` (the default), `external` for another vault or [`file` for a protected file](/reference/setup/#recovery-file) to keep a separate copy of the key that unlocks your encrypted state. **`cloudflare-only` is for trials.** Lose its only key and you lose access to state. [Compare vaults](/reference/setup/#choose-a-recovery-vault).
 
 `init` creates files only. You can change the starter's Terraform resources before anything is deployed.
 

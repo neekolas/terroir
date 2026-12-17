@@ -16,7 +16,7 @@ export interface Installation {
   hostname: string;
   organization: string;
   owner: string;
-  recovery: "infisical" | "external" | "cloudflare-only";
+  recovery: "infisical" | "external" | "file" | "cloudflare-only";
   vault?: { project: string; environment: string; path: string };
   cloud?: {
     account: string;
@@ -83,8 +83,8 @@ function validate(config: Installation) {
     "Supply the owner's Access email address.",
   );
   check(
-    ["infisical", "external", "cloudflare-only"].includes(config.recovery),
-    "Choose --recovery infisical, external or cloudflare-only.",
+    ["infisical", "external", "file", "cloudflare-only"].includes(config.recovery),
+    "Choose --recovery infisical, external, file or cloudflare-only.",
   );
   const { vault, cloud } = config;
   if (config.recovery === "infisical") {
@@ -356,12 +356,15 @@ export async function initialize(
       );
     const recovery = await ask(
       "recovery",
-      "Recovery vault (infisical, external, cloudflare-only for trials)",
+      "Recovery vault (infisical, external, file, cloudflare-only for trials)",
       interactive ? "infisical" : undefined,
     );
     check(
-      recovery === "infisical" || recovery === "external" || recovery === "cloudflare-only",
-      "Choose --recovery infisical, external or cloudflare-only.",
+      recovery === "infisical" ||
+        recovery === "external" ||
+        recovery === "file" ||
+        recovery === "cloudflare-only",
+      "Choose --recovery infisical, external, file or cloudflare-only.",
     );
     config = { id, prefix: "terroir-" + id.slice(0, 12), hostname, organization, owner, recovery };
     if (recovery === "infisical") {
@@ -400,7 +403,9 @@ export async function initialize(
   const warning =
     config.recovery === "cloudflare-only"
       ? " Trial only. Losing the Cloudflare recovery key permanently locks your encrypted state."
-      : "";
+      : config.recovery === "file"
+        ? " At install, supply --recovery-file PATH on protected storage outside this project. It will contain the plaintext recovery key."
+        : "";
   return {
     phase: "prepared",
     desired: release.version,

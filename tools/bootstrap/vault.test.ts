@@ -1,9 +1,20 @@
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  readFileSync,
+  statSync,
+  mkdtempSync,
+  mkdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { sha256Hex, publicKeyForSeed } from "../../packages/crypto/src/index.ts";
 import type { Installation } from "./scaffold.ts";
+import { recoveryFile } from "./recovery-file.ts";
 import { checkVault, provisionVault, recoverSeed } from "./vault.ts";
 
 const config = {
@@ -121,4 +132,51 @@ test("external recovery refuses a helper symlink into the platform root or a mis
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+// A crash between file creation and recording the fingerprint must leave the
+// original key usable. A new location must never overwrite an existing file.
+test("file escrow is private, create-only and resumable after a lost receipt", async ({
+  onTestFinished,
+}) => {
+  const tmp = mkdtempSync(join(tmpdir(), "terroir-escrow-"));
+  onTestFinished(() => rmSync(tmp, { recursive: true, force: true }));
+  const root = join(tmp, "platform");
+  mkdirSync(root);
+  const file = join(tmp, "backup");
+  const cfg = { ...config, vault: undefined, recovery: "file" as const };
+  const records = new Map<string, string>();
+  const journal = {
+    get: (key: string) => records.get(key),
+    async put(key: string, value: string) {
+      if (key === "vaultFingerprint") throw new Error("interrupted");
+      records.set(key, value);
+    },
+  };
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (init.method !== "GET") throw new Error("Unexpected cloud write");
+    return Response.json({
+      success: true,
+      result: url.endsWith("/quota") ? { secrets: { quota: 2, usage: 0 } } : [],
+    });
+  });
+  const args = [cfg, "test", "a".repeat(32), "b".repeat(32), journal, root, file] as const;
+  await checkVault(...args);
+  expect(existsSync(file)).toBe(false);
+  await expect(provisionVault(...args)).rejects.toThrow("interrupted");
+  const seed = readFileSync(file, "utf8").trim();
+  const fingerprint = sha256Hex(publicKeyForSeed(seed));
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+  expect(records.get("vaultAttempt0")).toBe(fingerprint);
+  await expect(provisionVault(...args)).rejects.toThrow("interrupted");
+  expect(records.has("vaultAttempt1")).toBe(false);
+  await expect(recoveryFile(root, file).create("replacement")).rejects.toThrow("create");
+  expect(await recoverSeed(cfg, fingerprint, root, file)).toBe(seed);
+  await expect(recoverSeed(cfg, "0".repeat(64), root, file)).rejects.toThrow("does not match");
+  symlinkSync(root, join(tmp, "alias"));
+  expect(() => recoveryFile(root, join(tmp, "alias", "key"))).toThrow("outside");
+  symlinkSync(file, join(tmp, "linked"));
+  await expect(recoverSeed(cfg, fingerprint, root, join(tmp, "linked"))).rejects.toThrow("regular");
+  chmodSync(file, 0o644);
+  await expect(recoverSeed(cfg, fingerprint, root, file)).rejects.toThrow("0600");
 });

@@ -16,7 +16,7 @@ Encrypted publication and offline recovery have run on Cloudflare with synthetic
 
 ## Save the recovery evidence
 
-Keep the reviewed platform root and a separate record of the public recovery key fingerprint. Verify that the original seed is available to recovery administrators in your [independent vault](/reference/setup/#choose-a-recovery-vault). Keep vault access separate from bucket credentials. Cloudflare-only trials lack this independent copy. For [legacy installations](/operations/legacy/), preserve the original seed, private receipts and pre-migration backup until migration and recovery checks pass.
+Keep the reviewed platform root and a separate record of the public recovery key fingerprint. Verify that the original seed is available to recovery administrators in your [independent vault or protected file](/reference/setup/#choose-a-recovery-vault). Keep vault access separate from bucket credentials. Cloudflare-only trials lack this independent copy. For [legacy installations](/operations/legacy/), preserve the original seed, private receipts and pre-migration backup until migration and recovery checks pass.
 
 After each commit, keep an independent record of the latest published version.
 
@@ -46,7 +46,7 @@ Terroir checks the expected head under an exclusive lock and requires matching l
 
 1. Block new dispatch outside Terroir. Stop runners, revoke outstanding credentials or wait for expiration and verify no writer remains. Keep this fence through repair. `--writers-fenced` records your assertion. The CLI cannot enforce it.
 2. Prove the latest committed version and SHA-256 from independent receipts and audit records. Resolve any interrupted apply or publication delay first. A bucket listing cannot show whether the newest objects are missing.
-3. Use a verified release, a reviewed platform project and a trusted recovery host. Confirm that the installation fingerprint matches your independent record. Authorize your recovery vault. Provide read-only list and object access to the state bucket via `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and optional `R2_SESSION_TOKEN`.
+3. Use a verified release, a reviewed platform project and a trusted recovery host. Confirm that the installation fingerprint matches your independent record. Authorize your recovery vault. For file recovery, add `--recovery-file /protected/acme.key` to the command below. Use the original private file or a verified copy owned by you, with mode `0600` or `0400`. Provide read-only list and object access to the state bucket via `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and optional `R2_SESSION_TOKEN`.
 4. Supply an absolute path to a trusted executable outside the project. The helper consumes verified plaintext state from standard input and must return zero only after saving it to a private recovery destination. It receives `PATH`, `HOME` and `TERROIR_DESTINATION_*` variables and has two minutes to finish. Keep credentials and state out of logs and command arguments.
 
 ```sh

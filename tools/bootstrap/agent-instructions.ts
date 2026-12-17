@@ -23,6 +23,9 @@ return the reviewed files privately to the operator and stop before deployment.
    with the operator. Pass --account ID and --idp ID when specified. Repeat
    them for deployment. Verify the vault origin and project. Stop on the wrong
    target or unexpected changes. Reserve cloudflare-only for disposable trials.
+   For file recovery require explicit approval and durable private storage.
+   Use --recovery-file PATH for preview and deployment. Never include the
+   key in a handoff. On an ephemeral host let the operator install instead.
 4. Only after authorization run install <directory> --confirm <reviewed-digest>
    --deploy-only --json. For Infisical inject INFISICAL_TOKEN only in this
    trusted process. Keep the approved INFISICAL_API_URL for both steps.

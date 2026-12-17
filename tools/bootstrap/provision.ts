@@ -9,6 +9,7 @@ import { checkVault, provisionVault } from "./vault.ts";
 type Cloud = NonNullable<Installation["cloud"]>;
 type Options = {
   dryRun: boolean;
+  recoveryFile?: string;
   account?: string;
   idp?: string;
   releaseDigest: string;
@@ -297,8 +298,17 @@ export async function provision(
       current.get("release") === options.releaseDigest,
     "Resume the interrupted installation with its original release.",
   );
-  await checkVault(config, token, cloud.account, cloud.store, current ?? empty, root);
+  await checkVault(
+    config,
+    token,
+    cloud.account,
+    cloud.store,
+    current ?? empty,
+    root,
+    options.recoveryFile,
+  );
   const preview = [
+    ...(options.recoveryFile ? ["Plaintext recovery key file " + options.recoveryFile] : []),
     "Installation " + config.id + " / " + config.prefix,
     "Account " + cloud.account + " / zone " + cloud.zone,
     "Access " +
@@ -352,7 +362,15 @@ export async function provision(
       await log.put(name, result.creation_date);
     }
     await access(api, config, cloud, log, true);
-    const keys = await provisionVault(config, token, cloud.account, cloud.store, log, root);
+    const keys = await provisionVault(
+      config,
+      token,
+      cloud.account,
+      cloud.store,
+      log,
+      root,
+      options.recoveryFile,
+    );
     cloud.fingerprint = keys.fingerprint;
     await log.put("pqName", keys.pqName);
     await log.put("hmacName", keys.hmacName);

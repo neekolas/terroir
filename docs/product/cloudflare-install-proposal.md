@@ -97,7 +97,7 @@ The key change is where Terraform starts. The legacy [bootstrap root](../../infr
 
 ### What init writes
 
-`init` is offline once the package is available. Generate a random nonsecret installation ID, derive a valid resource prefix, and write the complete root immediately. No account mutation, secret generation or authentication. Allow flags for the same choices, including `--starter empty|workspace|small-org` and `--recovery infisical|external|cloudflare-only`. Ask for an Infisical project, environment and path only when selected. Suggest a path scoped to the installation.
+`init` is offline once the package is available. Generate a random nonsecret installation ID, derive a valid resource prefix, and write the complete root immediately. No account mutation, secret generation or authentication. Allow flags for the same choices, including `--starter empty|workspace|small-org` and `--recovery infisical|external|file|cloudflare-only`. Ask for an Infisical project, environment and path only when selected. Suggest a path scoped to the installation.
 
 ```text
 platform/
@@ -144,7 +144,7 @@ Record resource IDs and operation progress in the customer account, starting wit
 
 **Cloudflare only** is an explicit trial choice. [The management interface cannot show a saved secret value](https://developers.cloudflare.com/secrets-store/integrations/workers/). Losing the only seed makes state unrecoverable. Show that consequence before creation. This mode cannot meet the current independent escrow requirement. Do not present it as production-ready or promise a later export.
 
-The no-local-storage goal covers files, command arguments, logs, caches and crash paths under installer control. The CLI handles credentials in process memory. Browser sessions and pre-existing credential stores have their own lifetimes. [A normal cf login saves credentials](https://developers.cloudflare.com/cf/get-started/), so avoid requiring it. Start with a temporary token and a direct setup link. Treat in-memory browser authorization with sufficient deployment scopes as a feasibility check. Never print a claim that an externally issued token was revoked just because the CLI exited.
+The explicit `file` recovery option is the sole exception for the seed. The operator supplies a protected destination outside the project at install time. Infisical remains the interactive default. Otherwise the no-local-storage goal covers files, command arguments, logs, caches and crash paths under installer control. The CLI handles credentials in process memory. Browser sessions and pre-existing credential stores have their own lifetimes. [A normal cf login saves credentials](https://developers.cloudflare.com/cf/get-started/), so avoid requiring it. Start with a temporary token and a direct setup link. Treat in-memory browser authorization with sufficient deployment scopes as a feasibility check. Never print a claim that an externally issued token was revoked just because the CLI exited.
 
 ## Published releases first
 

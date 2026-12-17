@@ -7,7 +7,8 @@ import { parseManifest } from "../../apps/oidc-gateway/src/manifest.ts";
 import { deploy } from "./deploy.ts";
 import { installedWorkspace, ownerConnection, runOrganization } from "./owner.ts";
 import { Halt, probe, workers } from "./probes.ts";
-import { confirm, interactive, secret } from "./prompt.ts";
+import { recoveryFilePath } from "./recovery-file.ts";
+import { confirm, interactive, secret, askPath } from "./prompt.ts";
 import { deploymentBindings, provision, teardownPlan } from "./provision.ts";
 import { releaseIdentity, type Release } from "./runtime.ts";
 import {
@@ -94,9 +95,18 @@ async function installCloud(
   const { dryRun, account, idp } = input;
   const files = uploadFiles(root);
   const configurationDigest = digest(bytes);
+  let recoveryFile: string | undefined;
+  if (
+    config.recovery === "file" &&
+    (!config.cloud?.fingerprint || input.recoveryFile !== undefined)
+  ) {
+    const location = input.recoveryFile ?? (interactive() ? await askPath() : undefined);
+    recoveryFile = recoveryFilePath(root, location);
+  }
   const token = await cloudToken();
   const resources = await provision(root, config, token, {
     dryRun,
+    recoveryFile,
     account,
     idp,
     releaseDigest: release.digest,
@@ -270,6 +280,10 @@ export async function platform(input: BootstrapOptions): Promise<CliStatus> {
     "Use the generated platform directory.",
   );
   const config = readInstallation(root);
+  ensure(
+    input.recoveryFile === undefined || config.recovery === "file",
+    "Only --recovery file accepts --recovery-file.",
+  );
   if (step === "teardown-plan") {
     verifyInstallation(root, release);
     return {
