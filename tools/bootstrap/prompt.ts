@@ -47,12 +47,12 @@ export async function secret(prompt: string): Promise<string> {
   }
 }
 
-export async function confirm(message: string) {
+export async function confirm(message: string, stopped = "Stopped by operator.") {
   if (!interactive()) throw new Halt("Review the deployment using install --dry-run --json first.");
   const rl = createInterface({ input: process.stdin, output: process.stderr });
   try {
     const answer = await rl.question(message + " [y/N] ");
-    if (!/^y(es)?$/i.test(answer.trim())) throw new Halt("Stopped by operator.");
+    if (!/^y(es)?$/i.test(answer.trim())) throw new Halt(stopped);
   } finally {
     rl.close();
   }

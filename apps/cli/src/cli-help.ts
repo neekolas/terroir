@@ -151,7 +151,7 @@ const catalog = {
     recover:
       "Keep maintenance enabled after interruption. Use --resume to inspect progress before taking any further action.",
     example:
-      "upgrade ./platform --dry-run\n  terroir upgrade ./platform\n  terroir upgrade ./platform --resume --approve <run-id>",
+      "upgrade ./platform\n  terroir upgrade ./platform --dry-run\n  terroir upgrade ./platform --resume --approve <run-id>",
   },
   gateway: {
     title: "Deploy the applied cloud grant manifest under maintenance",
@@ -196,7 +196,7 @@ const catalog = {
     recover:
       "Keep writers stopped if evidence conflicts. Check commit receipts and pending checkpoints before repair.",
     example:
-      'pull-state --account-id "$ACCOUNT_ID" --bucket "$BUCKET" --workspace-id "$WORKSPACE_ID" --version-id "$VERSION_ID" --sha256 "$SHA256" --pq-seed-file ./escrow/pq-seed --out ./repair/terraform.tfstate --writers-fenced',
+      'pull-state --installation ./platform --workspace-id "$WORKSPACE_ID" --version-id "$VERSION_ID" --sha256 "$SHA256" --destination-helper /trusted/backup --writers-fenced',
   },
 } satisfies Record<string, Help>;
 
@@ -260,7 +260,7 @@ export function help(step?: Command) {
     "",
     ...(step === "upgrade"
       ? [
-          "  --dry-run    Inspect prerequisites and proposed file changes without deploying.",
+          "  --dry-run    Preview changes to managed files offline.",
           "  --resume     Continue the current upgrade using its original target version.",
           "  --approve    Approve only the reviewed run ID. Use with --resume.",
           "  --retry      Request a new plan for this upgrade ID after reconciling the prior attempt.",

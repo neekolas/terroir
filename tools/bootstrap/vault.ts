@@ -80,7 +80,7 @@ function external(name: string, root: string): Escrow {
   };
 }
 
-function infisicalOrigin() {
+export function infisicalOrigin() {
   const url = process.env.INFISICAL_API_URL ?? "https://us.infisical.com";
   if (
     !URL.canParse(url) ||

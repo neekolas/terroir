@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -61,7 +61,9 @@ interface Receipt {
 function journal(options: UpgradeOptions) {
   const path = join(options.vault, "upgrade.json");
   const installation = digest(JSON.stringify([options.origin, options.workspaceId]));
-  let record: Receipt | null = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : null;
+  const file = lstatSync(path, { throwIfNoEntry: false });
+  ensure(!file || (file.isFile() && file.size <= 1024 * 1024), "Check the upgrade journal file.");
+  let record: Receipt | null = file ? JSON.parse(readFileSync(path, "utf8")) : null;
   function matches(id: string, revision?: number) {
     return (
       record?.id === id &&
@@ -188,11 +190,10 @@ async function waitForRun(
         );
         for (const text of plan.operations) options.report("  " + text);
         options.report("Run " + run.id + " · saved plan SHA-256 " + hash);
-        if (!options.approve) {
+        let approval = options.approve;
+        if (!approval) {
           local.save(op, { reviewed: { runId: run.id, plan: hash } });
-          if (!options.resume && options.confirmPlan) {
-            await options.confirmPlan(run.id);
-          } else
+          if (options.resume || !options.confirmPlan)
             return {
               ...summarize(
                 options,
@@ -202,12 +203,12 @@ async function waitForRun(
               ),
               reviewedPlan: plan,
             };
+          await options.confirmPlan(run.id);
+          approval = run.id;
         }
         const reviewed = local.record?.reviewed;
         ensure(
-          (!options.approve || options.approve === run.id) &&
-            reviewed?.runId === run.id &&
-            reviewed.plan === hash,
+          approval === run.id && reviewed?.runId === run.id && reviewed.plan === hash,
           "Review this exact saved plan first with --resume and no approval flag.",
         );
         await api.approve(op, hash);

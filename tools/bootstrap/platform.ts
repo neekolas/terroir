@@ -20,6 +20,7 @@ import {
   verifyInstallation,
   type Installation,
 } from "./scaffold.ts";
+import { infisicalOrigin } from "./vault.ts";
 import { upgrade } from "./upgrade.ts";
 import { client, digest, ensure, type Connection } from "./upgrade-api.ts";
 
@@ -64,6 +65,8 @@ function preview(
     ...(config.vault
       ? [
           "Vault " +
+            infisicalOrigin() +
+            " / " +
             config.vault.project +
             " / " +
             config.vault.environment +
@@ -205,7 +208,13 @@ async function upgradePlatform(
     fromCheckout: release.source === "checkout",
     confirmPlan:
       interactive() && !input.json
-        ? (runId) => confirm("Approve this saved plan for " + runId + "?")
+        ? (runId) =>
+            confirm(
+              "Approve this saved plan for " + runId + "?",
+              "Plan left pending. Maintenance is active. Revoke the deployment token and review the run with " +
+                next(release, "upgrade", root) +
+                " --resume",
+            )
         : undefined,
     report(message) {
       if (!input.json) console.error(message);
@@ -239,7 +248,9 @@ async function upgradePlatform(
   return {
     ...result,
     message:
-      "Revoke temporary deployment credentials at Cloudflare. Commit the reviewed module and release changes after verification.",
+      result.phase === "online"
+        ? "Revoke the deployment token at Cloudflare. Commit the reviewed module and release changes."
+        : "Keep the updated directory. Revoke the temporary deployment token and use a fresh one to resume.",
   };
 }
 
@@ -317,7 +328,7 @@ export async function platform(input: BootstrapOptions): Promise<CliStatus> {
     "Incomplete deployment. Resume install before owner sign-in.",
   );
   const handoff =
-    "Revoke the temporary Cloudflare token at its issuer. Keep this updated directory and resume install as the owner.";
+    "Revoke temporary Cloudflare and vault credentials at their issuers. Keep this updated directory and resume install as the owner.";
   if (
     input.deployOnly ||
     (step === "install" && !interactive() && !process.env.TERROIR_OWNER_TOKEN)
@@ -330,7 +341,7 @@ export async function platform(input: BootstrapOptions): Promise<CliStatus> {
       message: handoff,
     };
   if (deployedNow && interactive())
-    await confirm("Revoke the temporary token at Cloudflare. Ready for owner sign-in?");
+    await confirm("Revoke temporary Cloudflare and vault credentials. Ready for owner sign-in?");
   const owner = await ownerConnection(url);
   const result = await runOrganization(owner, config.id, bytes, step, {
     fingerprint: config.cloud.fingerprint,

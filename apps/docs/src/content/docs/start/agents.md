@@ -10,7 +10,7 @@ An agent can prepare the organization without credentials. It can also deploy to
 Replace the example values and select an exact [published release](/reference/cli/). Use a private working directory that you can retrieve after the agent exits.
 
 ```text
-Prepare Terroir 0.0.1 for acme at tf.example.org.
+Prepare Terroir using @terroir-infra/cli@0.0.1 for acme at tf.example.org.
 The first owner is sam@example.org. Use the workspace starter.
 Use Infisical project PROJECT_ID, environment prod and folder /terroir.
 Restrict deployment to the approved Cloudflare account ACCOUNT_ID.
@@ -54,17 +54,17 @@ Edit [the organization's Terraform](/start/organization/). Review all uploaded H
 Use a trusted host's secret injection to supply a temporary `CLOUDFLARE_API_TOKEN` to the deployment commands. See [account preparation](/reference/setup/). A process that can read the token can use its privileges. If you cannot trust the agent host with those privileges, run the remaining commands on your own machine.
 
 ```sh
-npx @terroir-infra/cli@0.0.1 install ./platform --dry-run --json
+npx @terroir-infra/cli@0.0.1 install ./platform --account ACCOUNT_ID --dry-run --json
 ```
 
-Check the account and zone, hostname, owner, Access identity provider, recovery location, release and upload list. Use `--account ID` or `--idp ID` to resolve ambiguity. Repeat those flags on the deployment. The preview digest covers the deployment and the exact Terraform archive. Obtain approval for that digest. Never automatically copy the latest digest into a deploy command.
+Check the account and zone, hostname, owner, Access identity provider, recovery location, release and upload list. Replace `ACCOUNT_ID` with the approved account. Use `--idp ID` if several identity providers match. For a custom Infisical host, supply the approved `INFISICAL_API_URL` on both commands. Repeat those flags on the deployment. The preview digest covers the deployment and the exact Terraform archive. Obtain approval for that digest. Never automatically copy the latest digest into a deploy command.
 
 ## Deploy and hand off
 
 For Infisical, inject `INFISICAL_TOKEN` for this step. For a custom vault, use a trusted helper installed on the agent host. Keep all tokens out of prompts, arguments, logs and artifacts.
 
 ```sh
-npx @terroir-infra/cli@0.0.1 install ./platform --json \
+npx @terroir-infra/cli@0.0.1 install ./platform --account ACCOUNT_ID --json \
   --confirm REVIEWED_SHA256 --deploy-only
 ```
 

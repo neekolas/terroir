@@ -6,6 +6,25 @@ A single-organization Terraform service for your Cloudflare account. Use a stock
 
 Run `pnpm run docs` after installing dependencies to open the [Astro manual](apps/docs/README.md) locally. It includes a small organization, a GitHub Actions trust simulator and a run you can step through from approval to recovery.
 
+## Operate an installation
+
+Use an exact [published CLI release](docs/release.md) or [install from source](apps/docs/src/content/docs/start/source.md). Choose your hostname, owner, recovery vault and starter, then edit `platform/workspaces.tf` before deployment.
+
+```sh
+npx @terroir-infra/cli@0.0.1 init ./platform
+npx @terroir-infra/cli@0.0.1 install ./platform
+```
+
+The installer manages the Cloudflare deployment. The first Terraform run happens remotely in `platform-bootstrap`. Approve the plan as the owner and keep the generated directory in a protected repository.
+
+- [Install on Cloudflare](apps/docs/src/content/docs/start/install.md) or [give the task to an agent](apps/docs/src/content/docs/start/agents.md). See [account access and vault options](apps/docs/src/content/docs/reference/setup.md) for credentials and recovery.
+- [Continue a legacy installation](apps/docs/src/content/docs/operations/legacy.md) if the original CLI created a private sibling directory.
+- [Model an organization in Terraform](infra/examples/README.md). Link projects, teams and workspaces by reference. Put GitHub trust on the workspace it governs.
+- [Configure GitHub Actions](actions/README.md). Set separate rules for plan and apply per workspace. A plan can read state and execute provider code. Restrict the workflow and source code that may request a proof.
+- [Upgrade the service](apps/docs/src/content/docs/operations/upgrade.md). Plan for downtime while the CLI drains work, deploys the core and runs one owner-approved bootstrap change.
+- [Recover state offline](apps/cli/README.md#recover-bootstrap-state-from-r2). Keep an independent head digest and the seed escrow separate from storage access. Test recovery before relying on it.
+- [Trace a transition](docs/architecture/10-state-machines.md). A stopped apply can leave infrastructure changed even when no checkpoint arrived.
+
 ## Try it locally
 
 Use Node 24.22.1, pnpm 10.33.4, Terraform 1.17.3 and a trusted local [mkcert](https://github.com/FiloSottile/mkcert) installation. The verification scripts also use curl and unzip.
@@ -55,24 +74,6 @@ Use a temporary home so the demo login stays separate from your normal Terraform
 
 Review the single addition and approve it. The output should read `Hello from Terroir`. Inspect the run and state history in the browser. Stop the server with Ctrl-C. Start in a new directory next time because the backend address and identity change.
 
-## Operate an installation
-
-Use an exact [published CLI release](docs/release.md) or [install from source](apps/docs/src/content/docs/start/source.md). Choose your hostname, owner, recovery vault and starter, then edit `platform/workspaces.tf` before deployment.
-
-```sh
-npx @terroir-infra/cli@0.0.1 init ./platform
-npx @terroir-infra/cli@0.0.1 install ./platform
-```
-
-The installer manages the Cloudflare deployment. The first Terraform run happens remotely in `platform-bootstrap`. Approve the plan as the owner and keep the generated directory in a protected repository.
-
-- [Install on Cloudflare](apps/docs/src/content/docs/start/install.md) or [give the task to an agent](apps/docs/src/content/docs/start/agents.md). See [account access and vault options](apps/docs/src/content/docs/reference/setup.md) for credentials and recovery.
-- [Continue a legacy installation](apps/docs/src/content/docs/operations/legacy.md) if the original CLI created a private sibling directory.
-- [Model an organization in Terraform](infra/examples/README.md). Link projects, teams and workspaces by reference. Put GitHub trust on the workspace it governs.
-- [Configure GitHub Actions](actions/README.md). Set separate rules for plan and apply per workspace. A plan can read state and execute provider code. Restrict the workflow and source code that may request a proof.
-- [Upgrade the service](apps/docs/src/content/docs/operations/upgrade.md). Plan for downtime while the CLI drains work, deploys the core and runs one owner-approved bootstrap change.
-- [Recover state offline](apps/cli/README.md#recover-bootstrap-state-from-r2). Keep an independent head digest and the seed escrow separate from storage access. Test recovery before relying on it.
-- [Trace a transition](docs/architecture/10-state-machines.md). A stopped apply can leave infrastructure changed even when no checkpoint arrived.
 
 ## Develop
 

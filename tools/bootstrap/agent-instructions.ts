@@ -9,8 +9,8 @@ Never copy secrets into chat, flags, files, or Git. Do not run Terraform locally
 For a new directory run init <directory> --json --hostname HOST --org ORG
 --owner EMAIL --starter workspace --recovery infisical --vault-project ID
 --vault-env ENV --vault-path PATH as one command with operator-supplied values.
-Use --help for other starters and vaults. If credentials are unavailable,
-return the private directory to the operator and stop before deployment.
+Use init --help for other starters and vaults. If credentials are unavailable,
+return the reviewed files privately to the operator and stop before deployment.
 
 1. Read terroir.json and terroir.lock.json. Confirm the intended hostname,
    organization, owner, recovery vault and release. Review the Terraform diff.
@@ -20,12 +20,14 @@ return the private directory to the operator and stop before deployment.
    Do not initialize a replacement directory after an interruption.
 3. For a new install use install <directory> --dry-run --json with a temporary
    CLOUDFLARE_API_TOKEN injected by the host. Check changes, files and digest
-   with the operator. Stop on the wrong target or unexpected changes. Never
-   choose cloudflare-only for a permanent installation.
+   with the operator. Pass --account ID and --idp ID when specified. Repeat
+   them for deployment. Verify the vault origin and project. Stop on the wrong
+   target or unexpected changes. Reserve cloudflare-only for disposable trials.
 4. Only after authorization run install <directory> --confirm <reviewed-digest>
-   --deploy-only --json. Inject vault access only in this trusted process.
+   --deploy-only --json. For Infisical inject INFISICAL_TOKEN only in this
+   trusted process. Keep the approved INFISICAL_API_URL for both steps.
    Preserve the updated nonsecret directory privately. Ask the operator to
-   revoke the deployment token and run install <directory> interactively
+   revoke deployment and vault access and run install <directory> interactively
    from that directory on their workstation. They review the exact plan.
 5. For later organization changes use apply <directory>. For releases use the
    new pinned CLI and upgrade <directory> --dry-run, then upgrade <directory>
