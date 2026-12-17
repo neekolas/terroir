@@ -162,6 +162,9 @@ importers:
       '@tanstack/react-virtual':
         specifier: 3.15.2
         version: 3.15.2(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@terroir/oidc':
+        specifier: workspace:*
+        version: link:../../packages/oidc
       lucide-react:
         specifier: 1.93.0
         version: 1.93.0(@types/react@19.3.4)(react@19.3.1)

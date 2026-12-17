@@ -1,3 +1,5 @@
+import type { Policy as Rule } from "@terroir/oidc";
+import { GitHubCallers, denials, useGitHubRules } from "./github";
 import { useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { Activity, RefreshCw, ShieldCheck } from "lucide-react";
@@ -22,13 +24,10 @@ import {
   Data,
   Field,
   Head,
-  Modal,
   Panel,
-  Remove,
   SearchBox,
   Select,
   Table,
-  choices,
 } from "./ui";
 
 export function General() {
@@ -399,18 +398,6 @@ type AuditEvent = {
   target: string;
   details?: Record<string, unknown>;
 };
-const denials: Record<string, string> = {
-  invalid_token: "Invalid token",
-  invalid_request: "Invalid request",
-  jti_replayed: "Token already used",
-  invalid_claims: "Invalid claims",
-  unknown_event: "Unsupported event",
-  no_matching_rule: "No matching rule",
-  ambiguous_rules: "Multiple matching rules",
-  pull_request_ceiling: "Pull request permission limit",
-  permission_exceeded: "Permission exceeds rule",
-  bootstrap_requires_push_queue: "Bootstrap requires a push to queue a plan",
-};
 function GitHubActivity({
   events,
   rules,
@@ -723,241 +710,8 @@ export function Gateway({ workspace }: { workspace?: Resource }) {
   );
 }
 
-const rulesPath = "/github-oidc-trust-rules";
-const events = [
-  "push",
-  "pull_request",
-  "pull_request_target",
-  "merge_group",
-  "workflow_dispatch",
-  "schedule",
-];
-const scopes = ["read", "plan", "queue", "apply"];
-type Rule = {
-  id: string;
-  revision: string;
-  name: string;
-  workspace_id: string | null;
-  project_id: string | null;
-  repository_pattern: string;
-  repository_id: string;
-  repository_owner_id: string;
-  workflow_ref_pattern: string;
-  ref_pattern: string;
-  environment?: string;
-  events: string[];
-  max_permission: string;
-  token_ttl_seconds: number;
-  enabled: boolean;
-};
-function Caller({ workspace, rule }: { workspace?: Resource; rule?: Rule }) {
-  const { workspaces, projects } = useOrg();
-  // A rule can constrain both IDs. Preserve either ID even if the directory is
-  // still loading or the workspace has since moved out of the allowed project.
-  function targets(rows: Resource[], current: string | null | undefined) {
-    const options = choices(rows);
-    if (current && !options.some(([id]) => id === current)) options.push([current, current]);
-    return options;
-  }
-  const selectedWorkspace = workspace?.id ?? rule?.workspace_id ?? "";
-  return (
-    <Action
-      title={rule ? "Edit caller" : "Allow caller"}
-      label={rule ? "Edit" : "Allow caller"}
-      primary={!rule}
-      save="Save rule"
-      submit={(f) => {
-        const workspaceId = workspace?.id ?? text(f, "workspace");
-        const projectId = text(f, "project");
-        if (!workspaceId && !projectId) throw new Error("Select a workspace, a project, or both.");
-        const payload = {
-          revision: rule?.revision ?? null,
-          name: text(f, "name"),
-          workspace_id: workspaceId || null,
-          project_id: projectId || null,
-          repository_pattern: text(f, "repo"),
-          repository_id: text(f, "repoId"),
-          repository_owner_id: text(f, "ownerId"),
-          workflow_ref_pattern: text(f, "workflow"),
-          ref_pattern: text(f, "ref"),
-          environment: text(f, "environment") || null,
-          events: f.getAll("event"),
-          max_permission: text(f, "scope"),
-          token_ttl_seconds: Number(text(f, "ttl")),
-          enabled: f.has("enabled"),
-        };
-        return api(rulesPath + "/" + (rule?.id ?? crypto.randomUUID()), "PUT", payload);
-      }}
-    >
-      <p className="warning">
-        Plan code can access secrets and state. Protect allowed branches, workflows and
-        environments. A pull request can include untrusted code.
-      </p>
-      <Field name="name" label="Name" defaultValue={rule?.name} />
-      {workspace ? (
-        <p>
-          Workspace · <strong>{workspace.attributes.name}</strong>
-        </p>
-      ) : (
-        <Select
-          name="workspace"
-          label="Workspace"
-          optional
-          value={selectedWorkspace}
-          options={[
-            ["", "All workspaces in selected project"],
-            ...targets(workspaces, selectedWorkspace),
-          ]}
-        />
-      )}
-      <Select
-        name="project"
-        label="Project restriction"
-        optional
-        value={rule?.project_id ?? ""}
-        options={[["", "No project restriction"], ...targets(projects, rule?.project_id)]}
-      />
-      <p>
-        When both are selected, the rule stops matching if the workspace moves to another project.
-      </p>
-      <Field
-        name="repo"
-        label="Repository pattern"
-        placeholder="owner/repo"
-        defaultValue={rule?.repository_pattern}
-      />
-      <div className="columns">
-        <Field
-          name="repoId"
-          label="Repository ID"
-          pattern="[0-9]+"
-          defaultValue={rule?.repository_id}
-        />
-        <Field
-          name="ownerId"
-          label="Owner ID"
-          pattern="[0-9]+"
-          defaultValue={rule?.repository_owner_id}
-        />
-      </div>
-      <Field
-        name="workflow"
-        label="Workflow ref pattern"
-        placeholder="owner/repo/.github/workflows/plan.yml@refs/heads/main"
-        defaultValue={rule?.workflow_ref_pattern}
-      />
-      <Field
-        name="ref"
-        label="Git ref pattern"
-        placeholder="refs/heads/main"
-        defaultValue={rule?.ref_pattern}
-      />
-      <Field name="environment" optional label="Environment" defaultValue={rule?.environment} />
-      <div className="row">
-        {events.map((e) => (
-          <label className="check" key={e}>
-            <input
-              type="checkbox"
-              name="event"
-              value={e}
-              defaultChecked={rule?.events.includes(e)}
-            />
-            {e}
-          </label>
-        ))}
-      </div>
-      <div className="columns">
-        <Select
-          name="scope"
-          label="Maximum permission"
-          value={rule?.max_permission}
-          options={scopes}
-        />
-        <Field
-          type="number"
-          name="ttl"
-          label="Lifetime in seconds"
-          defaultValue={rule?.token_ttl_seconds ?? 900}
-          min={60}
-          max={900}
-        />
-      </div>
-      <CheckBox name="enabled" label="Enable this rule" checked={rule?.enabled} />
-    </Action>
-  );
-}
-function Simulate({ workspace }: { workspace?: Resource }) {
-  const { workspaces } = useOrg();
-  const [response, set] = useState<{ matched: boolean }>();
-  return (
-    <>
-      <Action
-        label="Test claims"
-        title="Test GitHub claims"
-        submit={async (f) => {
-          const claims = JSON.parse(text(f, "claims"));
-          set(
-            await api(rulesPath + "/test", "POST", {
-              workspace_id: text(f, "ws"),
-              requested_permission: text(f, "scope"),
-              requested_ttl_seconds: 900,
-              claims,
-            }),
-          );
-        }}
-      >
-        <Select
-          name="ws"
-          label="Workspace"
-          options={choices(workspace ? [workspace] : workspaces)}
-        />
-        <Select name="scope" label="Requested permission" options={scopes} />
-        <label>
-          Decoded claims (JSON)
-          <textarea
-            name="claims"
-            rows={11}
-            required
-            defaultValue={JSON.stringify(
-              {
-                sub: "",
-                repository: "",
-                repository_id: "",
-                repository_owner_id: "",
-                workflow_ref: "",
-                ref: "",
-                event_name: "",
-              },
-              null,
-              2,
-            )}
-          />
-        </label>
-        <p>
-          Use decoded claims only. Never paste a signed token. This test does not issue credentials.
-        </p>
-      </Action>
-      {response && (
-        <Modal
-          title={response.matched ? "Access allowed" : "Access denied"}
-          close={() => set(undefined)}
-        >
-          <pre>{JSON.stringify(response, null, 2)}</pre>
-        </Modal>
-      )}
-    </>
-  );
-}
 export function GitHub({ workspace }: { workspace?: Resource }) {
-  const { projects, workspaces } = useOrg();
-  const rules = useRead<Rule[]>(rulesPath);
-  const visible = workspace
-    ? rules.data?.filter(
-        (r) =>
-          r.workspace_id === workspace.id ||
-          (!r.workspace_id && r.project_id === rel(workspace, "project")),
-      )
-    : rules.data;
+  const rules = useGitHubRules();
   return (
     <>
       {!workspace && (
@@ -966,66 +720,7 @@ export function GitHub({ workspace }: { workspace?: Resource }) {
           description="Control which workflows can request workspace access."
         />
       )}
-      <Panel
-        title="GitHub Actions callers"
-        tools={
-          <>
-            <Simulate workspace={workspace} />
-            <Caller workspace={workspace} />
-          </>
-        }
-      >
-        <div className="pad">
-          <p>Issuer · https://token.actions.githubusercontent.com</p>
-          <p>Audience · {location.origin}</p>
-        </div>
-        <Data result={{ ...rules, data: visible }} empty="No callers allowed">
-          {(rows) =>
-            rows.map((r) => (
-              <div key={r.id} className="line stack">
-                <div className="spread">
-                  <h2>
-                    {r.name} <Badge status={r.enabled ? "Enabled" : "Disabled"} />
-                  </h2>
-                  {(!workspace || r.workspace_id === workspace.id) && (
-                    <div className="row">
-                      <Caller workspace={workspace} rule={r} />
-                      <Remove
-                        path={rulesPath + "/" + r.id}
-                        name={r.name}
-                        payload={{ revision: r.revision }}
-                      />
-                    </div>
-                  )}
-                </div>
-                <p>
-                  {r.workspace_id && (
-                    <>
-                      Workspace ·{" "}
-                      {workspaces.find((w) => w.id === r.workspace_id)?.attributes.name ??
-                        r.workspace_id}{" "}
-                      ·{" "}
-                    </>
-                  )}
-                  {r.project_id
-                    ? "Project · " +
-                      (projects.find((p) => p.id === r.project_id)?.attributes.name ?? r.project_id)
-                    : "No project restriction"}{" "}
-                  · {r.max_permission} · {r.token_ttl_seconds}s
-                </p>
-                <code>
-                  {r.repository_pattern} · repository {r.repository_id} · owner{" "}
-                  {r.repository_owner_id}
-                  <br />
-                  {r.workflow_ref_pattern}
-                  <br />
-                  {r.ref_pattern} · {r.environment || "Any environment"} · {r.events.join(", ")}
-                </code>
-              </div>
-            ))
-          }
-        </Data>
-      </Panel>
+      <GitHubCallers workspace={workspace} rules={rules} />
       {!workspace && <Audit github={rules.data ?? []} />}
     </>
   );

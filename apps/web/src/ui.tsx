@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode, type InputHTMLAttributes } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode, type InputHTMLAttributes } from "react";
 import { Link } from "@tanstack/react-router";
 import { Check, Copy, Search, X, Inbox, RefreshCw } from "lucide-react";
 import { api, message, refresh, type Resource } from "./api";
@@ -232,7 +232,7 @@ export function Select({
   label: string;
   name: string;
   value?: string;
-  options: (string | [string, string])[];
+  options: readonly (string | [string, string])[];
   optional?: boolean;
 }) {
   return (
@@ -266,7 +266,8 @@ export function Modal({
   busy?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
+  // Close before React removes the dialog so the browser restores focus to its opener.
+  useLayoutEffect(() => {
     const node = ref.current!;
     node.showModal();
     node.querySelector<HTMLElement>("input:not([type=checkbox]), textarea, select")?.focus();
