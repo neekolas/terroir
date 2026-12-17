@@ -1,0 +1,54 @@
+---
+title: Drift and triggers
+description: Check production for drift, schedule a regular plan and run a downstream workspace after an upstream apply.
+---
+
+Use a **drift check** to detect changes outside Terraform, a **scheduled run** to plan on a clock or a **run trigger** to react to another workspace. All three use the destination's last committed configuration. They never fetch a new Git revision.
+
+Start with a remote workspace that has an applied configuration. An uploaded speculative plan is insufficient. The reserved `platform-bootstrap` workspace cannot receive scheduled or triggered runs.
+
+## Investigate drift
+
+The [small organization example](https://github.com/neekolas/terroir/blob/main/infra/examples/small-org.tf.example) checks `api-prod` daily at 06:00 UTC. Its `cron` setting schedules a refresh-only plan.
+
+1. Open **Drift & schedules** and find `api-prod`. Choose **Check now** with plan permission. If the workspace is busy, wait for its [current run](/runs/lifecycle/) to finish.
+2. A clean check reports `healthy`. For `drifted`, expand **Drifted resources** and follow **Inspect drift plan**. Compare the resource addresses and actions with any intentional changes outside Terraform.
+3. If the committed configuration is still correct, choose **Queue remediation** with apply access. This creates a fresh plan for [manual review](/runs/approvals/). Terroir never applies the drift check itself. If the external change should stay, update the configuration first.
+
+## Set a schedule
+
+With settings access, choose **Schedule** on the workspace row. Use five numeric UTC cron fields in minute, hour, day of month, month and day of week order.
+
+| Goal | Settings |
+| --- | --- |
+| Check for drift every morning | Enter `0 6 * * *` under **Cron expression (UTC)** and select **Enable scheduled checks** |
+| Plan every Monday at 08:30 UTC | Enter `30 8 * * 1` under **Scheduled run**. Leave this field blank to disable regular runs |
+| Automatically apply scheduled changes | Set a regular run schedule and enable **Apply scheduled changes automatically**. This requires apply access |
+
+Both clocks can run on the same workspace. If they coincide, the regular run goes first and the check remains due. A busy workspace can delay either. If another editor changed the schedule, reopen it and review the saved settings. Wait for a pending automatic apply to finish before editing.
+
+:::note[Pausing leaves existing plans in place]
+**Pause schedules** stops future work on both clocks. To release a workspace held by a plan awaiting approval, review or discard that plan separately.
+:::
+
+Five consecutive automatic errors pause both schedules. A failed check preserves unresolved drift, so **Last check** may point to a newer attempt than **Inspect drift plan**. Canceled, discarded and expired plans give no health verdict.
+
+Fix the failure and use **Check now** to verify. Manual checks can update the drift result without changing the failure count. Clear **Pause schedules** in **Schedule** and save to resume and reset the count.
+
+## Run api-dev after core-network changes
+
+With read access on `core-network` and settings access on `api-dev`, open **api-dev → Settings → Run triggers → Add trigger**. Select `core-network` as **Source workspace**. For a Terraform-managed installation, edit the `api-dev` entry in the module's `workspaces` map instead.
+
+```hcl
+api-dev = {
+  project       = "apps"
+  directory     = "api/dev"
+  triggers_from = ["core-network"]
+}
+```
+
+Terroir rejects duplicates, self-references and cycles. Each successful upstream apply that advances state queues one delivery per trigger. Grant [output access](/workspaces/variables/) separately if the downstream code needs values.
+
+Triggered plans require approval by default. **Settings → Edit settings → Automatically apply triggered runs** is independent of ordinary and scheduled auto-apply. A destination settings change invalidates automatic approval for the original revision.
+
+If delivery fails, Terroir waits five minutes between attempts. After five failures, inspect the warning under **Run triggers**. Check remote execution and the destination's committed configuration. With destination settings and queue access, choose **Retry delivery**. Terroir looks for the original run first. Any new plan created on retry requires approval.
