@@ -1,3 +1,4 @@
+import { LogStream } from "./log-stream";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -371,7 +372,13 @@ export function RunDetail({ workspace, id }: { workspace: Resource; id: string }
               {source && !source.attributes["log-read-url"] ? (
                 <p className="pad">Logs have expired or are unavailable.</p>
               ) : source ? (
-                <Console key={source.id} source={source} incomplete={incomplete} />
+                <Console
+                  key={source.id}
+                  runId={run.id}
+                  phase={current}
+                  source={source}
+                  incomplete={incomplete}
+                />
               ) : (
                 <p className="pad">Waiting for logs…</p>
               )}
@@ -424,7 +431,17 @@ function ansi(line: string) {
     );
   });
 }
-function Console({ source, incomplete }: { source: Resource; incomplete: boolean }) {
+function Console({
+  runId,
+  phase,
+  source,
+  incomplete,
+}: {
+  runId: string;
+  phase: string;
+  source: Resource;
+  incomplete: boolean;
+}) {
   const [lines, setLines] = useState<string[]>([]);
   const [done, finish] = useState(false);
   const [reconnecting, reconnect] = useState(false);
@@ -440,20 +457,45 @@ function Console({ source, incomplete }: { source: Resource; incomplete: boolean
   useEffect(() => {
     if (!available) return;
     const controller = new AbortController();
-    const decoder = new TextDecoder();
-    let offset = 0,
-      retries = 0,
-      timer: number;
+    const stream = new LogStream();
+    let timer: number,
+      socket: WebSocket | undefined,
+      reconnects = 0,
+      retries = 0;
     fail("");
     reconnect(false);
     finish(false);
     setLines([]);
-    async function read() {
+
+    function unavailable() {
+      controller.abort();
+      clearTimeout(timer);
+      socket?.close();
+      reconnect(false);
+      setLines([]);
+      fail("Log unavailable. Check your access or the retention period.");
+    }
+
+    function receive(bytes: Uint8Array) {
+      const chunk = stream.receive(bytes);
+      reconnect(false);
+      if (chunk) {
+        setLines((previous) =>
+          previous.slice(0, -1).concat(((previous.at(-1) ?? "") + chunk).split("\n")),
+        );
+      }
+      if (stream.done) {
+        clearTimeout(timer);
+        finish(true);
+      }
+    }
+
+    async function poll() {
       try {
         const link = new URL(url.current!, location.origin);
         if (link.origin !== location.origin || !link.pathname.startsWith("/signed/"))
           throw new Error();
-        link.searchParams.set("offset", String(offset));
+        link.searchParams.set("offset", String(stream.offset));
         link.searchParams.set("limit", "65536");
         const res = await fetch(link, {
           signal: controller.signal,
@@ -465,43 +507,78 @@ function Console({ source, incomplete }: { source: Resource; incomplete: boolean
         if (!res.ok) throw new Error();
         const bytes = new Uint8Array(await res.arrayBuffer());
         if (controller.signal.aborted) return;
-        if (retries) {
-          retries = 0;
-          reconnect(false);
-        }
-        const end = bytes.at(-1) === 3;
-        const chunk = decoder.decode(
-          bytes.subarray(offset === 0 && bytes[0] === 2 ? 1 : 0, end ? -1 : undefined),
-          { stream: !end },
-        );
-        offset += bytes.length;
-        if (chunk)
-          setLines((previous) =>
-            previous.slice(0, -1).concat(((previous.at(-1) ?? "") + chunk).split("\n")),
-          );
-        if (end) finish(true);
-        else timer = window.setTimeout(read, bytes.length ? 0 : 900);
+        receive(bytes);
+        retries = 0;
+        if (!stream.done) timer = window.setTimeout(poll, bytes.length ? 0 : 900);
       } catch (error) {
-        if (!controller.signal.aborted) {
-          // Keep both the decoder and exact byte cursor across interrupted reads.
-          // Permission failures clear the current transcript immediately.
-          if (error instanceof TypeError && retries < 4) {
-            reconnect(true);
-            timer = window.setTimeout(read, 500 * 2 ** retries++);
-            return;
-          }
-          reconnect(false);
-          setLines([]);
-          fail("Log unavailable. Check your access or the retention period.");
-        }
+        if (controller.signal.aborted) return;
+        if (error instanceof TypeError && retries < 4) {
+          reconnect(true);
+          timer = window.setTimeout(poll, 500 * 2 ** retries++);
+        } else unavailable();
       }
     }
-    void read();
+
+    function connect() {
+      const path = "/ws/runs/" + runId + "/" + phase + "?offset=" + stream.offset;
+      let ws: WebSocket;
+      try {
+        socket = ws = new WebSocket(path);
+      } catch {
+        void poll();
+        return;
+      }
+      ws.binaryType = "arraybuffer";
+      function disconnected() {
+        if (controller.signal.aborted || stream.done || socket !== ws) return;
+        socket = undefined;
+        clearTimeout(timer);
+        ws.close();
+        reconnect(true);
+        // Keep both the decoder and the committed byte offset across
+        // transports. Only one socket or HTTP reader can advance the cursor.
+        if (reconnects++ < 2) timer = window.setTimeout(connect, 500 * reconnects);
+        else void poll();
+      }
+      function heartbeat() {
+        clearTimeout(timer);
+        timer = window.setTimeout(() => {
+          if (ws.readyState !== WebSocket.OPEN) return disconnected();
+          ws.send("ping");
+          timer = window.setTimeout(disconnected, 15000);
+        }, 15000);
+      }
+      timer = window.setTimeout(disconnected, 15000);
+      ws.onopen = () => {
+        if (controller.signal.aborted || socket !== ws) return;
+        reconnect(false);
+        heartbeat();
+      };
+      ws.onmessage = (event) => {
+        if (controller.signal.aborted || socket !== ws) return;
+        heartbeat();
+        if (event.data === "pong") return;
+        try {
+          if (!(event.data instanceof ArrayBuffer)) throw new Error();
+          receive(new Uint8Array(event.data));
+          if (!stream.done && ws.readyState === WebSocket.OPEN) ws.send(String(stream.offset));
+        } catch {
+          unavailable();
+        }
+      };
+      ws.onclose = (event) => {
+        if (controller.signal.aborted || socket !== ws) return;
+        if (event.code === 4003) unavailable();
+        else disconnected();
+      };
+    }
+    connect();
     return () => {
       controller.abort();
       clearTimeout(timer);
+      socket?.close();
     };
-  }, [source.id, attempt, available]);
+  }, [runId, phase, attempt, available]);
   const viewer = useVirtualizer({
     count: lines.length,
     getScrollElement: () => scroll.current,
