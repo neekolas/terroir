@@ -1,0 +1,4 @@
+**
+!packages/runner-port/src/*.ts
+!containers/tf-runner/src/*.ts
+!containers/tf-runner/install.sh

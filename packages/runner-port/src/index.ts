@@ -1,0 +1,65 @@
+export { extractConfiguration, configurationPath } from "./archive.ts";
+export type Phase = "plan" | "apply";
+
+export interface PhaseOptions {
+  isDestroy?: boolean;
+  refresh?: boolean;
+  refreshOnly?: boolean;
+  minimalRefresh?: boolean;
+  targetAddrs?: string[];
+  replaceAddrs?: string[];
+  allowEmptyApply?: boolean;
+}
+
+export interface SavedPlan {
+  planKey: string;
+  planDigest: string;
+  planJsonKey: string;
+  lockKey: string;
+  lockDigest: string;
+  platform: string;
+  imageDigest: string;
+}
+
+export interface PhaseSpec {
+  runId: string;
+  workspaceId: string;
+  receiptId: string;
+  phase: Phase;
+  terraformVersion: string;
+  workingDirectory: string;
+  instance?: "standard-1" | "standard-2" | "standard-3" | "standard-4";
+  token: string;
+  managementToken?: string;
+  configKey: string;
+  configDigest: string;
+  options: PhaseOptions;
+  variables: {
+    category: "env" | "terraform";
+    key: string;
+    value: string;
+    hcl: boolean;
+    sensitive: boolean;
+  }[];
+  savedPlan?: SavedPlan;
+}
+
+export interface PhaseResult {
+  started: boolean;
+  exitCode: number;
+  hasChanges: boolean;
+  resourceAdditions: number;
+  resourceChanges: number;
+  resourceDestructions: number;
+  resourceReplacements: number;
+  resourceImports: number;
+  savedPlan?: SavedPlan;
+  error?: string;
+}
+
+export interface PhaseCommand extends PhaseSpec {
+  origin: string;
+  relaySecret: string;
+  imageDigest: string;
+  providers: { epoch: string; aws: boolean; gcp?: { serviceAccount: string } };
+}
