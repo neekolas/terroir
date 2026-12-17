@@ -34,7 +34,8 @@ function policy(ruleId: string, data: Row): Policy {
     fail(422, "Invalid GitHub event");
   if (data.enabled !== undefined && typeof data.enabled !== "boolean")
     fail(422, "Invalid enabled value");
-  return {
+  if (data.id !== undefined && data.id !== ruleId) fail(422, "Trust rule ID must match the URL");
+  const rule: Policy = {
     id: ruleId,
     revision: id("rev"),
     name: string(data.name),
@@ -51,6 +52,10 @@ function policy(ruleId: string, data: Row): Policy {
     max_permission: scope(data.max_permission),
     token_ttl_seconds: ttl(data.token_ttl_seconds),
   };
+  // An ignored typo could enable a rule or drop its environment constraint.
+  if (Object.keys(data).some((key) => !Object.hasOwn(rule, key)))
+    fail(422, "Unknown GitHub trust rule field");
+  return rule;
 }
 function parseRule(row: { policy: string }): Policy {
   return JSON.parse(row.policy);

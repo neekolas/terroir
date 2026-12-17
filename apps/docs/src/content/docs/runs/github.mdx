@@ -26,6 +26,8 @@ Add this argument inside `module "api_prod"` in the [organization example](/star
 
 <Code code={rule} lang="hcl" />
 
+A new rule is enabled by default. To stage it without granting access, add `enabled = false` inside `main`. Set `token_ttl_seconds` from 60 to 900 to limit the lifetime of each token. The default is 900 seconds. Terraform rejects unknown fields in a rule. Check inherited project rules before relying on a suspension.
+
 Run the reviewed platform change and have an owner approve the rule. For a [direct provider workspace](/workspaces/provider/#use-the-provider-directly), pass this inner map as `rules` to `terroir-github-oidc`.
 
 If you manage rules through the UI, open **Settings → GitHub Actions callers → Allow caller** as an organization owner. Set the same conditions. The full workflow reference for this example is `acme/infra/.github/workflows/terraform.yml@refs/heads/main`. Give each rule a single owner so a later Terraform apply preserves your intent.
