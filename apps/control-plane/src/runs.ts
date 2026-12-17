@@ -1,4 +1,4 @@
-import { getObject, openSecret } from "./artifacts";
+import { getObject, openSecret, openStreamedObject } from "./artifacts";
 import { audit } from "./events";
 import { can, requirePermission } from "./identity";
 import { fail, json, run, workspace, type App, type Ctx, type Row } from "./platform";
@@ -6,6 +6,7 @@ import { runner } from "./runner";
 import { signedUrl, verifySigned } from "./signed";
 import { defaultConfiguration, mayCancel, prepareRun, startRun } from "./runs/admission";
 import { registerConfiguration } from "./runs/configuration";
+import { planDisplay } from "./runs/display";
 import { checkPins } from "./runs/dispatch";
 import {
   authorize,
@@ -284,31 +285,45 @@ export function registerRuns(app: App) {
       headers: { "cache-control": "no-store", "content-type": "application/octet-stream" },
     });
   });
-  app.get("/api/v2/plans/:id/json-output", async (c) => {
-    const r = await getRun(c.env, toRunId("plan", c.req.param("id")));
-    await requirePermission(c, "state:read", r.workspaceId);
-    if (!r.plan.result?.savedPlan?.planJsonKey || r.expired) fail(404, "Plan unavailable");
-    return c.redirect(
-      await signedUrl(
-        c.env,
-        "GET",
-        "/plans/" + c.req.param("id") + "/json-output",
-        c.var.principal,
-      ),
-      307,
-    );
-  });
-  app.get("/signed/:sig/plans/:id/json-output", async (c) => {
-    const p = await verifySigned(c);
-    const r = await getRun(c.env, toRunId("plan", c.req.param("id")));
-    await authorize(c.env, p, "state:read", r.workspaceId);
-    const key = r.plan.result?.savedPlan?.planJsonKey;
-    if (!key || r.expired) fail(404, "Plan unavailable");
-    await audit(c.env, p, "plan.download", r.id, { workspaceId: r.workspaceId });
-    const bytes = await getObject(c.env, c.env.ARTIFACTS_BUCKET, key);
-    if (!bytes) fail(404, "Plan unavailable");
-    return new Response(new Uint8Array(bytes), {
-      headers: { "cache-control": "no-store", "content-type": "application/json" },
+  for (const representation of ["json-output", "json-output-redacted"] as const) {
+    app.get(`/api/v2/plans/:id/${representation}`, async (c) => {
+      const r = await getRun(c.env, toRunId("plan", c.req.param("id")));
+      await requirePermission(c, "state:read", r.workspaceId);
+      if (!r.plan.result?.savedPlan?.planJsonKey || r.expired) fail(404, "Plan unavailable");
+      c.header("cache-control", "no-store");
+      return c.redirect(
+        await signedUrl(
+          c.env,
+          "GET",
+          "/plans/" + c.req.param("id") + "/" + representation,
+          c.var.principal,
+        ),
+        307,
+      );
     });
-  });
+    app.get(`/signed/:sig/plans/:id/${representation}`, async (c) => {
+      const p = await verifySigned(c);
+      const r = await getRun(c.env, toRunId("plan", c.req.param("id")));
+      await authorize(c.env, p, "state:read", r.workspaceId);
+      const result = r.plan.result;
+      const key = result?.savedPlan?.planJsonKey;
+      if (!result || !key || r.expired) fail(404, "Plan unavailable");
+      await audit(c.env, p, "plan.download", r.id, { workspaceId: r.workspaceId });
+      let body: Uint8Array<ArrayBuffer> | string;
+      if (representation === "json-output-redacted") {
+        const object = await openStreamedObject(c.env, c.env.ARTIFACTS_BUCKET, key);
+        if (!object) fail(404, "Plan unavailable");
+        body = await planDisplay(object.body, result.hasChanges);
+      } else {
+        body =
+          (await getObject(c.env, c.env.ARTIFACTS_BUCKET, key)) ?? fail(404, "Plan unavailable");
+      }
+      // Recheck the grant and retention after storage and rendering work.
+      if ((await getRun(c.env, r.id)).expired) fail(404, "Plan unavailable");
+      await authorize(c.env, await verifySigned(c), "state:read", r.workspaceId);
+      return new Response(body, {
+        headers: { "cache-control": "no-store", "content-type": "application/json" },
+      });
+    });
+  }
 }

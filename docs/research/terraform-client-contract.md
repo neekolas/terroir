@@ -25,6 +25,14 @@ Honor refresh, refresh-only, minimal-refresh, targets, replacements and run vari
 
 [go-tfe LogReader](https://github.com/hashicorp/go-tfe/blob/v1.112.0/logreader.go#L49-L136) replaces the entire query. Sign the path, verb, scope and expiry. Permit bounded offset and limit. Bytes are indexed across **one** STX, payload and **one** terminal ETX. Enforce the requested limit including markers. Empty live polls are not EOF. Split UTF-8 and marker-only reads must work across hot/archive handoff. Preserve a log capability for the phase read lifetime with revocation checks. A 60-second artifact URL cannot serve a two-hour log reader. [Plan JSON](https://developer.hashicorp.com/terraform/cloud-docs/api-docs/plans) redirects with 307 to a short-lived signed object. Keep full JSON gated as strictly as state. CI can use sanitized results or counts only.
 
+### Showing a saved remote plan
+
+[Terraform 1.17.3](https://github.com/hashicorp/terraform/blob/v1.17.3/internal/cloud/backend_show.go#L60-L66) requests `plans/:id/json-output` for `show -json` and `plans/:id/json-output-redacted` for plain `show`. Both require `state:read` at the redirect and at download. The signed path binds the representation. Treat raw JSON as secret.
+
+Terroir streams the existing encrypted plan into [Terraform’s display format](https://github.com/hashicorp/terraform/blob/v1.17.3/internal/command/jsonformat/plan.go#L30-L53). It keeps actions, counts, public addresses and top-level attribute names. It masks even nonsensitive values and hides nested keys and import IDs. Keep secrets out of names and instance keys.
+
+The renderer accepts plan format 1.2. Unsupported shapes, deferred changes and action invocations return 422. That includes nesting beyond 128 levels or packed keys and numbers longer than 8,192 characters. Each display entry is limited to 150,000 parser tokens and 2,097,152 UTF-16 code units. Across the plan it allows 10,000 entries, 65,536 resource sensitivity and unknown markers and 4,194,304 UTF-16 code units of display JSON. Oversized displays return 413. Use `show -json` only in a protected environment.
+
 ## State has two different protocols
 
 * **External cloud client.** [Workspace lock and unlock](https://github.com/hashicorp/terraform/blob/v1.17.3/internal/cloud/state.go#L334-L364) use a reason and the authenticated holder. [Force unlock](https://github.com/hashicorp/terraform/blob/v1.17.3/internal/cloud/state.go#L501-L534) expects `org/workspace` as CLI input. Return 409 for a held workspace. A pending upload delaying unlock needs a JSON:API error whose decoded text contains `latest state version is still pending` (use 422). A generic 409 maps to a different [SDK error](https://github.com/hashicorp/go-tfe/blob/v1.112.0/tfe.go#L1058-L1085). Test [unlock retry](https://github.com/hashicorp/go-tfe/blob/v1.112.0/workspace.go#L1227-L1248).
