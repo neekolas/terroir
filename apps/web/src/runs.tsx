@@ -1,4 +1,5 @@
 import { LogStream } from "./log-stream";
+import { displayAddress, PlanReview } from "./plan";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -429,6 +430,9 @@ export function RunDetail({ workspace, id }: { workspace: Resource; id: string }
                 </div>
                 {plan && <Summary plan={plan} />}
               </div>
+              {plan && workspace.attributes.permissions?.["can-read-state-versions"] && (
+                <PlanReview plan={plan} />
+              )}
             </Panel>
             {recovery && <Recovery workspace={workspace} run={run} recovery={recovery} />}
             {driftCount !== undefined && driftCount > 0 && (
@@ -436,10 +440,10 @@ export function RunDetail({ workspace, id }: { workspace: Resource; id: string }
                 {drift?.length ? (
                   <>
                     <Table headers={["Address", "Type", "Changes"]}>
-                      {drift.map((resource) => (
-                        <tr key={resource.address}>
+                      {drift.map((resource, index) => (
+                        <tr key={index}>
                           <td>
-                            <code>{resource.address}</code>
+                            <code>{displayAddress(resource.address)}</code>
                           </td>
                           <td>{resource.type}</td>
                           <td>{resource.actions.join(", ")}</td>
