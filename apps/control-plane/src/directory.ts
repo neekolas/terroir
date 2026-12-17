@@ -1,4 +1,4 @@
-import { requirePermission, visibility } from "./identity";
+import { permissions, requirePermission, visibility } from "./identity";
 import { fail, id, json, type App, type Ctx } from "./platform";
 import { Records } from "./records";
 import {
@@ -6,6 +6,7 @@ import {
   data,
   defaultProject,
   document,
+  legacyTag,
   mergeTags,
   mode,
   name,
@@ -121,7 +122,8 @@ function registerOrg(app: App) {
     const visible = await visibility(c.env, c.var.principal);
     const tags = await c.var.db
       .prepare(`SELECT DISTINCT tag.value->>'key' AS key FROM workspaces w,json_each(w.settings,'$.tags') tag
-      WHERE (w.id,w.project_id) IN (SELECT key,value FROM json_each(?)) AND instr(lower(tag.value->>'key'),lower(?))>0 ORDER BY key`)
+      WHERE (w.id,w.project_id) IN (SELECT key,value FROM json_each(?))
+        AND tag.value->>'value'='' AND instr(lower(tag.value->>'key'),lower(?))>0 ORDER BY key`)
       .bind(JSON.stringify(allowedProjects(visible)), c.req.query("q") ?? "")
       .all<{ key: string }>();
     return pageOf(
@@ -146,7 +148,7 @@ function registerProjects(app: App) {
   app.get(projects, async (c) => present(c, await entry(c, "projects")));
   app.patch(projects, async (c) => {
     const row = await entry(c, "projects");
-    await requirePermission(c, "admin", undefined, row.id);
+    await requirePermission(c, "settings", undefined, row.id);
     const { attrs, rels } = await document(c, "projects", row.id);
     const updated = settings(c, attrs, rels, JSON.parse(row.settings));
     return present(
@@ -162,7 +164,7 @@ function registerProjects(app: App) {
   });
   app.delete(projects, async (c) => {
     const row = await entry(c, "projects");
-    await requirePermission(c, "admin", undefined, row.id);
+    await requirePermission(c, "delete-project", undefined, row.id);
     if (row.id === defaultProject) fail(422, "Cannot delete the default project.");
     await write(
       c.var.db.prepare("DELETE FROM projects WHERE id=? AND revision=?").bind(row.id, row.revision),
@@ -171,13 +173,13 @@ function registerProjects(app: App) {
   });
   app.post(projects + "/relationships/workspaces", async (c) => {
     const dest = await entry(c, "projects");
-    await requirePermission(c, "admin", undefined, dest.id);
+    await requirePermission(c, "move-workspaces", undefined, dest.id);
     const items = resources(await data(c), "workspaces");
     if (!items.length || items.length > 100) fail(422, "Choose 1–100 workspaces.");
     const revisions = new Map<string, number>();
     for (const item of items) {
       const row = await entry(c, "workspaces", resourceId(item.id));
-      await requirePermission(c, "admin", undefined, row.project_id);
+      await requirePermission(c, "move-workspaces", row.id, row.project_id);
       if (row.name === bootstrapName) fail(403, "The bootstrap workspace cannot be moved.");
       revisions.set(row.id, row.revision);
     }
@@ -193,31 +195,36 @@ async function workspaceByPath(c: Ctx) {
 
 async function updateWorkspace(c: Ctx) {
   const row = await workspaceByPath(c);
-  await requirePermission(c, "settings", row.id);
+  const allowed = await permissions(c.env, c.var.principal, row.id, row.project_id);
+  if (!allowed.has("read")) fail(404, "Workspace not found.");
   const { attrs, rels } = await document(c, "workspaces", row.id);
   const target = projectId(rels, row.project_id);
+  const moving = target !== row.project_id;
+  const moveOnly = moving && Object.keys(attrs).length === 0 && Object.keys(rels).length === 1;
+  if (!moveOnly && !allowed.has("settings")) fail(403, "Permission denied.");
   const next = name(attrs.name === undefined ? row.name : attrs.name);
   const bootstrap = row.name === bootstrapName;
-  if (bootstrap) await requirePermission(c, "owner");
+  if (bootstrap && !allowed.has("owner")) fail(403, "Permission denied.");
   if ((next === bootstrapName) !== bootstrap || (bootstrap && target !== row.project_id))
     fail(403, "The bootstrap workspace name and project are fixed.");
-  if (target !== row.project_id) {
-    await requirePermission(c, "admin", undefined, row.project_id);
-    await requirePermission(c, "admin", undefined, target);
+  if (moving) {
+    if (!allowed.has("move-workspaces")) fail(403, "Permission denied.");
+    await requirePermission(c, "move-workspaces", undefined, target);
   }
   const previous: WorkspaceSettings = JSON.parse(row.settings);
-  const updated = workspaceSettings(c, attrs, rels, bootstrap, previous);
+  const updated = moveOnly ? previous : workspaceSettings(c, attrs, rels, bootstrap, previous);
   if (
-    updated.globalRemoteState !== previous.globalRemoteState ||
-    updated.projectRemoteState !== previous.projectRemoteState
+    !allowed.has("admin") &&
+    (updated.globalRemoteState !== previous.globalRemoteState ||
+      updated.projectRemoteState !== previous.projectRemoteState)
   )
-    await requirePermission(c, "admin", row.id);
+    fail(403, "Permission denied.");
   return present(c, await save(c, row.id, next, updated, row, target));
 }
 
 async function remove(c: Ctx, safe: boolean) {
   const row = await workspaceByPath(c);
-  await requirePermission(c, "admin", row.id);
+  await requirePermission(c, "delete-workspace", row.id, row.project_id);
   await deleteWorkspace(c, row, safe);
   return c.body(null, 204);
 }
@@ -247,12 +254,12 @@ function registerWorkspaces(app: App) {
 
 async function updateTags(c: Ctx, row: Entry, flat: boolean) {
   const ws = row.project_id !== undefined;
-  if (ws) await requirePermission(c, "settings", row.id);
-  else await requirePermission(c, "admin", undefined, row.id);
+  if (ws) await requirePermission(c, "settings", row.id, row.project_id);
+  else await requirePermission(c, "settings", undefined, row.id);
   if (row.name === bootstrapName && ws) await requirePermission(c, "owner");
   const s: Settings = JSON.parse(row.settings);
   const changes = parseTags(await data(c), flat, s.tags);
-  s.tags = mergeTags(s.tags, changes, c.req.method === "DELETE");
+  s.tags = mergeTags(s.tags, flat ? changes.filter(legacyTag) : changes, c.req.method === "DELETE");
   const updated = await save(c, row.id, row.name, s, row, row.project_id);
   return flat ? c.body(null, 204) : json(bindings(updated, false));
 }
@@ -278,7 +285,7 @@ function registerTags(app: App) {
     return pageOf(
       c,
       info(row)
-        .tags.filter((t) => t.key.includes(q))
+        .tags.filter((t) => legacyTag(t) && t.key.includes(q))
         .map(flatTag),
     );
   });

@@ -11,7 +11,7 @@ import {
 import { latestRunId, phaseResource, runResource } from "../runs";
 import { stateInfo, stateVersionResource, workspaceOutputs } from "../state";
 import { workspaceVariableRefs } from "../variables";
-import { defaultProject, tagId, type Settings, type Tag } from "./input";
+import { defaultProject, legacyTag, tagId, type Settings, type Tag } from "./input";
 import { entry, info, select, type Entry } from "./store";
 
 function ref(type: string, id: string) {
@@ -37,7 +37,7 @@ export async function organization(c: Ctx) {
       "user-tokens-enabled": true,
       permissions: {
         "can-create-project": allowed.has("admin"),
-        "can-create-team": allowed.has("admin"),
+        "can-create-team": allowed.has("owner"),
         "can-create-workspace": allowed.has("create-workspaces"),
         "can-update": allowed.has("admin"),
         "can-update-api-token": allowed.has("tokens"),
@@ -117,6 +117,7 @@ async function workspaceData(env: Env, row: Entry, allowed: Set<Permission>, sta
       )
     : null;
   const permissions = workspacePermissions(allowed);
+  const names = ws.tags.filter(legacyTag);
   const related: Row = {
     organization: { data: ref("organizations", env.ORG_NAME) },
     project: { data: ref("projects", ws.projectId) },
@@ -125,7 +126,7 @@ async function workspaceData(env: Env, row: Entry, allowed: Set<Permission>, sta
     },
     "current-run": { data: currentRun ? ref("runs", currentRun) : null },
     "locked-by": { data: holderRef },
-    tags: { data: refs(ws.tags.map(flatTag)) },
+    tags: { data: refs(names.map(flatTag)) },
   };
   const resource = {
     ...ref("workspaces", ws.id),
@@ -162,18 +163,18 @@ async function workspaceData(env: Env, row: Entry, allowed: Set<Permission>, sta
       locked,
       "lock-reason": reason,
       "resource-count": head?.resourceCount ?? 0,
-      "tag-names": ws.tags.map((t) => t.key),
+      "tag-names": names.map((t) => t.key),
       actions: { "is-destroyable": !locked && (head?.resourceCount ?? 0) === 0 && !ws.bootstrap },
       permissions: {
         ...permissions,
         "can-manage-sharing": allowed.has("admin") && !ws.bootstrap,
-        "can-destroy": allowed.has("admin") && !ws.bootstrap,
-        "can-force-delete": allowed.has("admin") && !ws.bootstrap,
+        "can-destroy": allowed.has("delete-workspace") && !ws.bootstrap,
+        "can-force-delete": allowed.has("delete-workspace") && !ws.bootstrap,
       },
     },
     relationships: related,
     links: {
-      "self-html": "/workspaces/" + encodeURIComponent(ws.id),
+      "self-html": `/app/${encodeURIComponent(env.ORG_NAME)}/workspaces/${encodeURIComponent(ws.name)}`,
     },
   };
   return { resource, currentRun, head, holderRef, holder };
@@ -189,7 +190,7 @@ export async function workspaceResource(env: Env, id: string, principal?: Princi
     ? await permissions(env, principal, id, row.project_id)
     : new Set<Permission>();
   if (principal && (principal.kind === "executor" || !allowed.has("read")))
-    fail(403, "Workspace read permission required.");
+    fail(404, "Workspace not found.");
   return (await workspaceData(env, row, allowed, false)).resource;
 }
 
@@ -234,7 +235,7 @@ export async function present(
             await sharedOutputs(row, relationships);
             return { ...ref("workspaces", row.id), attributes: { name: row.name }, relationships };
           }
-          fail(403, "Workspace read permission required.");
+          fail(404, "Workspace not found.");
         }
         const ws = await workspaceData(env, row, allowed, true);
         resource = ws.resource;
@@ -277,7 +278,7 @@ export async function present(
             tags.forEach(include);
           }
         }
-        if (wants("tags")) info(row).tags.map(flatTag).forEach(include);
+        if (wants("tags")) info(row).tags.filter(legacyTag).map(flatTag).forEach(include);
       } else {
         if (!visible?.projectIds.has(row.id)) await requirePermission(c, "read", undefined, row.id);
         resource = projectResource(row, env.ORG_NAME);

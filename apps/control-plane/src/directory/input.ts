@@ -91,6 +91,11 @@ export function name(value: unknown, project = false) {
   return s;
 }
 
+// Legacy tag names represent the subset of bindings with no value.
+export function legacyTag(tag: Tag) {
+  return tag.value === "";
+}
+
 export function tagId(key: string) {
   return "tag-" + encodeURIComponent(key);
 }
@@ -164,7 +169,7 @@ export function settings(c: Ctx, attrs: Row, rels: Row, old?: Settings): Setting
     const names = attrs["tag-names"];
     if (!Array.isArray(names)) fail(422, "Expected a list of tag names.");
     tags = mergeTags(
-      [],
+      tags.filter((tag) => !legacyTag(tag)),
       parseTags(
         names.map((name) => ({ type: "tags", attributes: { name } })),
         true,
