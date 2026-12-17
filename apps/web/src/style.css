@@ -684,7 +684,7 @@ dialog > form {
   flex-direction: column;
   min-height: 0;
 }
-dialog > form > fieldset {
+dialog > form > .form-body {
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;

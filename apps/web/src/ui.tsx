@@ -341,16 +341,18 @@ export function Action(props: ActionProps) {
               }
             }}
           >
-            <fieldset disabled={busy} className="stack pad">
-              {opened.children}
-              {opened.confirm && (
-                <Field
-                  label={"Type " + opened.confirm + " to confirm"}
-                  name="confirm"
-                  spellCheck={false}
-                />
-              )}
-            </fieldset>
+            <div className="form-body">
+              <fieldset disabled={busy} className="stack pad">
+                {opened.children}
+                {opened.confirm && (
+                  <Field
+                    label={"Type " + opened.confirm + " to confirm"}
+                    name="confirm"
+                    spellCheck={false}
+                  />
+                )}
+              </fieldset>
+            </div>
             <footer className="row">
               {error && (
                 <p className="bad" role="alert">
