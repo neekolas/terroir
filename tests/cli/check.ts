@@ -283,6 +283,11 @@ output "proof" { value = terraform_data.fixture.output }
       ),
       "Expected a parked remote plan",
     );
+    const display = await cli("show", plan);
+    assert(display.includes("terraform_data.fixture") && display.includes("(sensitive value)"));
+    assert(!display.includes(JSON.stringify(name)), "Human plan disclosed the fixture value");
+    const raw = JSON.parse(await cli("show", "-json", plan));
+    assert.equal(raw.resource_changes[0].change.after.input, name);
     const applied = await terraform(client, ["apply"], "yes\n");
     assert(applied.includes("Only 'yes' will be accepted"), "Missing interactive confirmation");
     assert(
