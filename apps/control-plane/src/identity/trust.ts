@@ -249,8 +249,8 @@ async function exchange(c: Ctx) {
     claims: Object.fromEntries(fields.map((k) => [k, claims[k]])),
   };
   const subject = "ci-" + (await digest(JSON.stringify(admission)));
-  const issued = await newToken(session, "ci", subject, expiry, null, { ...admission });
   const jti = await digest(claims.jti!);
+  const issued = await newToken(session, "ci", subject, expiry, null, { ...admission }, jti);
   const intent = await beginCredential(
     env,
     { ...anonymous, id: subject, name: String(claims.repository) },
@@ -264,28 +264,33 @@ async function exchange(c: Ctx) {
       permission,
     },
   );
+  // Mint only if the proof is unused, then mark it used in the same transaction.
+  // Only an acknowledged batch can distinguish a replay from our own commit.
+  let minted;
   try {
-    await session.batch([
+    [, , minted] = await session.batch([
       session.prepare("DELETE FROM ci_oidc_jti_replay WHERE expires<=unixepoch()"),
       session.prepare(
         "DELETE FROM api_tokens WHERE kind IN ('ci','management') AND expires<=unixepoch()",
       ),
-      session
-        .prepare("INSERT INTO ci_oidc_jti_replay(jti,expires) VALUES(?,?)")
-        .bind(jti, claims.exp! + 60),
       issued.insert,
+      session
+        .prepare(
+          "INSERT INTO ci_oidc_jti_replay(jti,expires) SELECT ?,? FROM api_tokens WHERE id=?",
+        )
+        .bind(jti, claims.exp! + 60, issued.tokenId),
     ]);
-  } catch (error) {
-    if (await db(env).prepare("SELECT 1 FROM ci_oidc_jti_replay WHERE jti=?").bind(jti).first()) {
-      await finishMutation(env, intent, {
-        action: "ci.oidc_exchange_denied",
-        status: 409,
-        reason: "jti_replayed",
-        latencyMs: Date.now() - started,
-      });
-      return c.json({ error: "jti_replayed" }, 409);
-    }
-    throw error;
+  } catch {
+    fail(503, "Could not confirm token exchange. Retry with a fresh proof.");
+  }
+  if (!minted.results.length) {
+    await finishMutation(env, intent, {
+      action: "ci.oidc_exchange_denied",
+      status: 409,
+      reason: "jti_replayed",
+      latencyMs: Date.now() - started,
+    });
+    return c.json({ error: "jti_replayed" }, 409);
   }
   await finishMutation(env, intent, {
     action: "ci.oidc_exchange_succeeded",
