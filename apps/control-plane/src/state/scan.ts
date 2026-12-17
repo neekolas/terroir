@@ -25,7 +25,10 @@ const invalid = (): never => fail(422, "Invalid Terraform v4 state");
 // response even when a large state consists almost entirely of outputs.
 export const MAX_OUTPUTS = 2 * 1024 * 1024;
 const MAX_OUTPUT_TOKENS = 150_000;
-const maxPackedLength = 8192;
+// Historical uploads could finish an 8,192-unit prefix in the next 16 KiB
+// feed. Keep that full range for re-reads, rollback and subsequent writes.
+// Measure decoded keys and number spellings in UTF-16 code units.
+const maxPackedLength = 24_576;
 
 class Resource {
   fields: Row = Object.create(null);

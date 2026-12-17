@@ -11,19 +11,25 @@ import stateEnvelope from "./xwing-draft09.json" with { type: "json" };
 
 // Recovery owns this boundary. Local R2 ignores SSE-C, so exercise the S3
 // serializer and check the actual key headers against the original key bytes.
-test("pull-state distinguishes an authenticated abort from an unpublished commit", async () => {
+test("pull-state restores historical state after verifying an interrupted upload was aborted", async () => {
   const dir = await mkdtemp(join(tmpdir(), "recovery-"));
   const seedPath = join(dir, "seed");
   const out = join(dir, "state");
   // First seed, encapsulation and shared secret from draft-connolly-cfrg-xwing-kem-09,
   // Appendix C. The fixture wraps 00..1f with that shared secret using Node OpenSSL
-  // (AES-256-GCM, IV 00..0b, v1 AAD and HKDF/HMAC) independently of @terroir/crypto.
+  // (AES-256-GCM, IV 0c..17, v1 AAD and HKDF/HMAC) independently of @terroir/crypto.
   const seed = "f5wrpOiPgn1hYEVQdgWFPtc7gJP277yI6xpurPpm7yY=";
   const bucket = "terroir-state";
   const workspace = "ws-demo";
   const prefix = "state/ws-demo/sv-example/";
   const key = prefix + "terraform.tfstate";
-  const bytes = Buffer.from('{"version":4,"serial":0,"lineage":"sample"}\n');
+  // Historical inline uploads accepted this 9,000-character provider key in
+  // one read. Recovery must succeed even with a split after its 8,192nd byte.
+  const bytes = Buffer.from(
+    '{"version":4,"serial":0,"lineage":"sample","resources":[{"type":"example_object","name":"demo","instances":[{"attributes":{"input":{"' +
+      "k".repeat(9_000) +
+      '":9007199254740993}}}]}]}\n',
+  );
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   const proof = { workspace, id: "sv-example", sha256 };
   const objects = new Map<string, Buffer>();
@@ -75,7 +81,9 @@ test("pull-state distinguishes an authenticated abort from an unpublished commit
           response: {
             statusCode: 200,
             headers: { "content-length": String(data.length) },
-            body: Readable.from([data]),
+            body: Readable.from(
+              name === key ? [data.subarray(0, 8_500), data.subarray(8_500)] : [data],
+            ),
           },
         };
       },
