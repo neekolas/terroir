@@ -2,7 +2,8 @@ import { requirePermission } from "./identity";
 import { fail, workspace, type Env, type App, type Ctx } from "./platform";
 import { parse } from "./state/snapshot";
 import { readBounded } from "./state/uploads";
-import { gate, type Gate } from "./state/gate";
+import { activeUpgrade, gate, type Gate } from "./state/gate";
+import { registerUpgrade } from "./upgrade";
 
 export { maintenanceEnabled } from "./state/gate";
 
@@ -15,10 +16,10 @@ async function toggle(env: Env, enabled: boolean) {
       through_id = CASE WHEN enabled = ?1 THEN through_id ELSE '' END,
       checked = CASE WHEN enabled = ?1 THEN checked ELSE 0 END,
       revision = revision + (enabled != ?1), enabled = ?1
-      WHERE singleton = 1 RETURNING *`)
+      WHERE singleton = 1 AND active_upgrade IS NULL RETURNING *`)
     .bind(+enabled)
     .first<Gate>();
-  if (!row) fail(503, "Maintenance gate unavailable");
+  if (!row) fail(409, "Finish the active upgrade before changing maintenance");
   return row;
 }
 
@@ -43,6 +44,15 @@ async function status(env: Env, start: Gate) {
   for (let i = 0; i < page.length; i += 6) {
     const rows = await Promise.all(page.slice(i, i + 6).map(({ id }) => inspect(env, id)));
     for (const row of rows) if (row) blockers.push(row);
+  }
+
+  const upgrade = activeUpgrade(env, start);
+  // A parked plan can own the queue without an executing writer. The
+  // upgrade needs a vacant bootstrap workspace, including on a resumed scan.
+  if (upgrade?.phase === "draining" && !partial && !blockers.length) {
+    const store = workspace(env, upgrade.workspaceId);
+    if (await store.busy())
+      blockers.push({ workspaceId: upgrade.workspaceId, reason: "bootstrap-busy" });
   }
 
   // The gate was committed before enumeration. A workspace created after
@@ -78,5 +88,6 @@ async function maintenance(c: Ctx) {
 }
 
 export function registerMaintenance(app: App) {
+  registerUpgrade(app, status);
   app.on(["GET", "PUT"], "/api/v1/admin/maintenance", maintenance);
 }

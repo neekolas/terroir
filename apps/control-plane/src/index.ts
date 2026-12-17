@@ -1,7 +1,7 @@
 import { errorResponse } from "@terroir/tfe-protocol";
 import { Hono } from "hono";
 import { routePath } from "hono/route";
-import { ApiError, fail, requestLimit, type AppEnv, type Env } from "./platform";
+import { ApiError, fail, requestLimit, type AppEnv, type Ctx, type Env } from "./platform";
 import { registerIdentity, authenticate, bootstrapStatus } from "./identity";
 import { registerDirectory } from "./directory";
 import { registerState } from "./state";
@@ -12,6 +12,7 @@ import { registerRunner } from "./runner";
 import { registerGateway } from "./gateway";
 import { registerEvents, beginMutation, finishMutation, audit } from "./events";
 import { maintenanceEnabled, registerMaintenance } from "./maintenance";
+import { gate, activeUpgrade, type Upgrade } from "./state/gate";
 import { registerAutomation, tick } from "./automation";
 
 export { ProjectDO } from "./directory";
@@ -36,7 +37,21 @@ app.onError((e, c) => {
   console.error("Unhandled request error", c.req.method, routePath(c), e.name);
   return errorResponse(500, "Internal server error");
 });
-app.notFound(() => errorResponse(404, "Not found"));
+app.notFound(async (c) => {
+  if (
+    !c.env.ASSETS ||
+    !["GET", "HEAD"].includes(c.req.method) ||
+    /^\/(api|internal|signed|oauth|ws|\.well-known)(\/|$)/.test(c.req.path)
+  )
+    return errorResponse(404, "Not found");
+  if ((await gate(c.env)).active_upgrade)
+    return c.html(
+      "<!doctype html><title>Terroir maintenance</title><main><h1>Terroir is being upgraded</h1><p>Try again in a few minutes.</p></main>",
+      503,
+      { "Cache-Control": "no-store", "Retry-After": "30" },
+    );
+  return c.env.ASSETS.fetch(c.req.raw);
+});
 
 app.get("/.well-known/terraform.json", (c) =>
   c.json({
@@ -57,6 +72,54 @@ app.get("/api/v2/ping", (c) =>
   c.body(null, 204, { "TFP-API-Version": "2.7", "TFP-AppName": "Terraform Enterprise" }),
 );
 
+// Existing runners authenticate separately and must be able to checkpoint,
+// stop and release their state locks while the installation drains.
+async function paused(c: Ctx) {
+  const path = c.req.path;
+  if (path.startsWith("/internal/") || path.startsWith("/oauth/")) return false;
+  const row = await gate(c.env);
+  if (!row.enabled) return false;
+  const upgrade = activeUpgrade(c.env, row);
+  if (upgrade) return !upgradeWrite(c, upgrade);
+  return (
+    c.req.method === "POST" &&
+    /^\/api\/(?:v2\/(?:runs|runs\/[^/]+\/actions\/(?:apply|retry)|workspaces\/[^/]+\/configuration-versions)|internal\/drift\/[^/]+\/check)$/.test(
+      path,
+    )
+  );
+}
+
+function upgradeWrite(c: Ctx, u: Upgrade) {
+  const { path, method } = c.req;
+  if (method === "PUT" && path.startsWith("/signed/")) {
+    if (path.endsWith("/configuration-versions/" + u.configurationId + "/upload"))
+      return u.phase === "configuring" && u.configurationId !== null;
+    return u.phase === "draining" && path.includes("/state-versions/");
+  }
+  const p = c.var.principal;
+  if (p?.kind === "management")
+    return (
+      u.phase === "draining" ||
+      (u.phase === "configuring" && p.id === u.runId && p.workspaceId === u.workspaceId)
+    );
+  if (!p || p.kind !== "user" || !p.owner || p.id !== u.ownerId) return false;
+  if (path === "/api/v1/admin/upgrade") return true;
+  if (
+    method === "POST" &&
+    (/^\/api\/v2\/runs\/[^/]+\/actions\/(cancel|force-cancel|discard)$/.test(path) ||
+      /^\/api\/v2\/workspaces\/[^/]+\/actions\/(unlock|force-unlock|reconcile)$/.test(path))
+  )
+    return true;
+  if (u.phase === "verifying") return path.startsWith("/api/v1/admin/gateway/");
+  if (u.phase !== "configuring" || c.req.header("X-Terroir-Upgrade") !== u.id || method !== "POST")
+    return false;
+  return (
+    path === "/api/v2/runs" ||
+    path === "/api/v2/workspaces/" + u.workspaceId + "/configuration-versions" ||
+    (u.runId !== null && path === "/api/v2/runs/" + u.runId + "/actions/apply")
+  );
+}
+
 app.use("*", async (c, next) => {
   const path = new URL(c.req.url).pathname;
   if (/%2f|%5c|%00|\/\//i.test(path)) fail(400, "Ambiguous path");
@@ -75,17 +138,8 @@ app.use("*", async (c, next) => {
     c.set("principal", principal);
   }
   c.set("db", c.env.DB.withSession("first-primary"));
-  // Stop admitting new work while the workspace barriers drain existing
-  // writers. Keep checkpoint, cancel, reconciliation and unlock paths open.
-  if (
-    c.req.method === "POST" &&
-    /^\/api\/(?:v2\/(?:runs|runs\/[^/]+\/actions\/(?:apply|retry)|workspaces\/[^/]+\/configuration-versions)|internal\/drift\/[^/]+\/check)$/.test(
-      c.req.path,
-    ) &&
-    (await maintenanceEnabled(c.env))
-  ) {
+  if (mutation && (await paused(c))) {
     // Only this pre-handler decision proves a write was never attempted.
-    // An ordinary 503 could mean the server lost the reply after committing.
     const response = errorResponse(503, "Deployment in progress. Retry after maintenance.");
     response.headers.set("X-Terroir-Admission", "paused");
     response.headers.set("Retry-After", "2");
