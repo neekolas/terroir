@@ -1,0 +1,117 @@
+# Run Terraform from GitHub Actions
+
+Both actions ship with Node 24 bundles. Pin the **full commit SHA** of the reviewed Terroir repository in each `uses` line. If it is private, enable Actions access from the caller repository. The job needs Git and an Actions runner that supports Node 24. It does not install Terroir dependencies.
+
+## Establish trust first
+
+Use a dedicated remote workspace. Restrict repository write access to trusted Terraform authors. Plan code can read state, input variables and credentials, run providers and send data elsewhere. Masking cannot prevent an intentional disclosure. A signed base repository ID alone cannot prove that a PR came from a trusted author. A contributor who can change a permitted workflow may bypass checks in its YAML. For untrusted contributors use separate tests with synthetic credentials and **do not configure a PR grant**. See [GitHub OIDC claims](https://docs.github.com/en/actions/reference/security/oidc) and [Terraform's code trust model](https://developer.hashicorp.com/terraform/cloud-docs/architectural-details/security-model).
+
+Merge the [CODEOWNERS example](examples/CODEOWNERS) into the infrastructure repo after granting the named reviewer teams write access. Review [example GitHub protections](examples/protections.tf) from a separate administrative Terraform root. Import any existing resources and review the plan before applying. Keep GitHub administration credentials outside Terroir jobs. Verify main protection, ownership of workflow changes, environment reviewers and branch restrictions. Keep the Terroir grant restricted to main even when the GitHub environment admits other protected branches.
+
+Create explicit, enabled rules **for this workspace**. Verify both decisions in Terroir's simulator. Replace all sample identifiers with the target repository, numeric IDs and configured host. For the direct workflow below use these conditions.
+
+| Condition                | Trusted PR                                                     | Protected merge                                              |
+| ------------------------ | -------------------------------------------------------------- | ------------------------------------------------------------ |
+| Issuer                   | `https://token.actions.githubusercontent.com`                  | Same                                                         |
+| Audience                 | `https://tf.example.com`                                       | Same                                                         |
+| Repository               | `acme/infra`                                                   | Same                                                         |
+| Repository ID / owner ID | `123456` / `7890`                                              | Same                                                         |
+| Workspace                | `network`                                                      | Same                                                         |
+| Event                    | `pull_request`                                                 | `push`                                                       |
+| Workflow                 | `acme/infra/.github/workflows/terraform.yml@refs/pull/*/merge` | `acme/infra/.github/workflows/terraform.yml@refs/heads/main` |
+| Ref                      | `refs/pull/*/merge`                                            | `refs/heads/main`                                            |
+| Environment              | No condition                                                   | `production`                                                 |
+| Maximum permission       | `plan`                                                         | `queue`                                                      |
+| Lifetime                 | 900 seconds                                                    | 900 seconds                                                  |
+
+For a reusable workflow, set the workflow condition to the exact `job_workflow_ref` of the reviewed reusable workflow pinned by SHA. Keep repository IDs, event and ref bound to the caller. Verify real claims before granting access. Remove unused rules. Narrow the action inputs and the grant together.
+
+## Example caller
+
+Place this in the **customer repository** at `.github/workflows/terraform.yml`. Replace the repository, action pin, hostname, organization and workspace. Add path filters for every configuration and shared module the workspace uses. The checkout uses GitHub's event commit, including the PR merge commit. Keep the privileged job free of untrusted commands.
+
+```yaml
+name: Terraform
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  plan:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    concurrency:
+      group: network-plan-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: acme/terroir/actions/terroir-run@REVIEWED_SHA
+        with:
+          hostname: tf.example.com
+          organization: acme
+          workspace: network
+          mode: plan
+  propose:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: acme/terroir/actions/terroir-run@REVIEWED_SHA
+        with:
+          hostname: tf.example.com
+          organization: acme
+          workspace: network
+          mode: apply
+          auto-approve: "false"
+```
+
+Both plan modes (`plan`, `speculative-plan`) produce a speculative configuration. For optional PR summaries set `comment-pr: "true"` and grant the plan job `pull-requests: write`. Set `check-run: "true"` with `checks: write` for a native check. Repeat `contents: read` and `id-token: write` if overriding job permissions. Reusable workflows need these permissions in the caller too. Upserts replace the Actions bot's workspace-specific comment. The job prints status transitions. Summaries contain counts and a link. Open the run in Terroir to see logs.
+
+The merge job requests **queue only**. Review the linked plan and confirm that exact run in Terroir. GitHub success means the plan completed, even if manual approval is outstanding. Only for an ordinary, protected merge with explicit automation approval, change the merge rule to `apply` and set `auto-approve: "true"` to confirm automatically. A destroy always needs `apply`. The action never retries an ambiguous write. On failure, inspect the existing run before starting another. Set `timeout-seconds` below the job timeout with room for API requests and reporting. On poll timeout the action reports `incomplete` and exits unsuccessfully. A job cancellation attempts cleanup only for an active speculative plan. Manual handoffs and mutations outlive the job.
+
+**Bootstrap** uses a separate repository and workspace. Use only the protected push trigger and `propose` job above, with the bootstrap repository, IDs, workflow, workspace and exact queue grant. Disable speculative runs, PR trust, auto-apply and unattended triggers. Only an organization owner can confirm after reviewing the linked plan. Anyone who can run merged plan code can read write credentials in bootstrap state. Protect the merge before planning. Keep deployment credentials out of the runner.
+
+## Configuration contents
+
+The action packages committed Git blobs from `GITHUB_SHA` and requires a matching checkout. Commit the provider lock file. Exclude unrelated content with a gitignore-style `.terraformignore` at the upload root. The archive omits Git metadata, `.terraform`, state, crash logs, `.tfplan` files and `.env` files. Exclude links and submodules. Resolve Git LFS content outside this workflow. The preflight limits are 10,000 regular files, USTAR paths, 48 MiB expanded and 32 MiB compressed.
+
+For a workspace configured with a subdirectory, upload from the repository root so sibling modules remain available. Otherwise `working-directory` selects the subtree to upload. Use `var-file` for committed, included files relative to the Terraform root. Terraform parses copies named `zz_terroir_00000.auto.tfvars` or `.auto.tfvars.json` in input order. Normal auto-file ordering applies. Use `vars` for one run variable per line. Keep secrets in Terroir. See [all run inputs and outputs](terroir-run/action.yml).
+
+## Obtain a token for another trusted step
+
+```yaml
+- uses: acme/terroir/actions/terroir-auth@REVIEWED_SHA
+  id: auth
+  with:
+    hostname: tf-prod.example.com
+    organization: acme
+    workspace: network
+    permission: plan
+    token-ttl: "300"
+```
+
+This example exports `TF_TOKEN_tf__prod_example_com` to later job steps. Set `export-tf-token: "false"` to use only the masked `steps.auth.outputs.token`. Never pass that output into a shell script through expression substitution. The token covers the requested workspace and expires without automatic renewal. CI permissions exclude state downloads and raw plan JSON. Use the run action for remote plans. See [auth inputs and outputs](terroir-auth/action.yml).
+
+## Local verification
+
+With the root frozen install and Node 24, run these commands from the repository root. The process test uses Git, OpenSSL and tar. It exercises a loopback HTTPS fixture without GitHub credentials.
+
+```sh
+pnpm --filter @terroir/actions-shared build
+pnpm --filter @terroir/actions-shared check
+node tools/lane.ts pnpm exec vitest run actions/shared/actions.test.ts
+```
+
+Commit the generated bundles with their source. To verify an existing checkout, run the check before rebuilding.

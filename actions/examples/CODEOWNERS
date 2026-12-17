@@ -1,0 +1,6 @@
+# Adapt and merge into .github/CODEOWNERS in the infrastructure repo.
+*                  @acme/infra-reviewers
+/.github/          @acme/platform-reviewers
+/.github/workflows/ @acme/platform-reviewers
+/.github/actions/   @acme/platform-reviewers
+/.github/CODEOWNERS @acme/platform-reviewers
