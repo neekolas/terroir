@@ -1,10 +1,8 @@
 import { initialRun } from "@terroir/domain";
 import { sweepConfigurations } from "./configuration-store";
 import { sealSecret } from "../artifacts";
-import { can } from "../identity";
 import { fail, id, run, workspace, type Env, type Principal, type Row } from "../platform";
 import {
-  acceptsCaller,
   read,
   authorize,
   bool,
@@ -238,10 +236,4 @@ export async function sweepRuns(env: Env, ws: string) {
   await sweepConfigurations(env, ws);
   const refs = await references(env, ws, "runs", 0, 20);
   await Promise.all(refs.ids.map((ref) => run(env, ref).reconcile()));
-}
-
-export async function mayCancel(env: Env, r: RunRecord, actor: Principal) {
-  return (
-    acceptsCaller(r, actor) && (await can(env, actor, r.planOnly ? "plan" : "queue", r.workspaceId))
-  );
 }

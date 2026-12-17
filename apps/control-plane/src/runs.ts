@@ -4,7 +4,7 @@ import { can, requirePermission } from "./identity";
 import { fail, json, run, workspace, type App, type Ctx, type Row } from "./platform";
 import { runner } from "./runner";
 import { signedUrl, verifySigned } from "./signed";
-import { defaultConfiguration, mayCancel, prepareRun, startRun } from "./runs/admission";
+import { defaultConfiguration, prepareRun, startRun } from "./runs/admission";
 import { registerConfiguration } from "./runs/configuration";
 import { checkPins } from "./runs/dispatch";
 import {
@@ -249,7 +249,7 @@ export function registerRuns(app: App) {
         ok = await actor.confirm(p, reason);
       } else ok = await actor.cancel("discarded", p, reason);
     } else if (action === "cancel") {
-      if (!(await mayCancel(c.env, r, p))) fail(403, "Cannot cancel this run");
+      await requirePermission(c, r.planOnly ? "plan" : "queue", r.workspaceId);
       ok = await actor.cancel("canceled", p, reason);
     } else if (action === "force-cancel") {
       await requirePermission(c, "admin", r.workspaceId);

@@ -2,11 +2,19 @@ import { canForceCancel, forceCancelAvailableAt } from "@terroir/domain";
 import type { Phase } from "@terroir/runner-port";
 import { workspaceResource } from "../directory";
 import { organization } from "../directory/resources";
-import { canContinue, permissions } from "../identity";
+import { permissions } from "../identity";
 import { workspace, fail, json, type Ctx, type Env, type Principal, type Row } from "../platform";
 import { signedUrl } from "../signed";
 import { configurationResource } from "./configuration";
-import { acceptsCaller, authorize, getRun, terminal, waiting, type RunRecord } from "./model";
+import {
+  acceptsCaller,
+  authorize,
+  ciAdmissionCurrent,
+  getRun,
+  terminal,
+  waiting,
+  type RunRecord,
+} from "./model";
 
 const ref = (type: string, id: string) => ({ type, id });
 export const phaseId = (r: RunRecord, phase: Phase) =>
@@ -36,7 +44,7 @@ export async function resource(
   const current =
     pending &&
     r.pins?.generation === (await workspace(env, r.workspaceId).generation()) &&
-    (r.creator.kind !== "ci" || (await canContinue(env, r.creator, "queue", r.workspaceId)));
+    (await ciAdmissionCurrent(env, r));
   const recovery =
     r.recovery && !r.recovery.retryId ? await workspace(env, r.workspaceId).recovery() : null;
   const cancelable = !terminal(r) && !r.stop && !r[r.phase].result;
