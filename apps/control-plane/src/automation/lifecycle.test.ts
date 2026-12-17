@@ -5,6 +5,10 @@ import { expect, test } from "vitest";
 import {
   scheduleStep,
   claimSlot,
+  manualCheck,
+  editSchedule,
+  scheduleOutcome,
+  scheduleAuthorization,
   completeSlot,
   deliveryStep,
   triggerAuthorization,
@@ -23,6 +27,7 @@ function setup() {
     "0006_automation",
     "0009_automation_cursors",
     "0010_drift",
+    "0014_schedule_claims",
   ])
     db.exec(
       readFileSync(new URL("../../migrations/" + migration + ".sql", import.meta.url), "utf8"),
@@ -65,8 +70,8 @@ test("overlapping clocks claim every due UTC minute once, including ties and rep
           expect(step().kind).toBe("dispatch");
           db.exec("UPDATE schedules SET pending_run='run'");
           expect(step()).toEqual({ kind: "observe", runId: "run" });
-          expect(complete.run(1, "healthy", "past", "old", "ws", previous).changes).toBe(0);
-          expect(complete.run(1, "healthy", "now", "run", "ws", slot).changes).toBe(1);
+          expect(complete.run("healthy", "past", "run", "ws", previous).changes).toBe(0);
+          expect(complete.run("healthy", "now", "run", "ws", slot).changes).toBe(1);
           // A second tick read the same inputs before the first one committed.
           expect(claim.run(...args).changes).toBe(0);
           previous = slot;
@@ -79,34 +84,98 @@ test("overlapping clocks claim every due UTC minute once, including ties and rep
   );
 });
 
-test("failed checks preserve the drift plan and its time through auto-pause", () => {
+test("only scheduled failures count toward auto-pause, preserving drift evidence", () => {
   const db = setup();
   try {
+    const claim = db.prepare(claimSlot);
+    const manual = db.prepare(manualCheck);
     const finish = db.prepare(completeSlot);
-    const check = (success: number, status: string, n: number) => {
-      db.exec("UPDATE schedules SET pending_slot='manual'");
-      finish.run(success, status, "time" + n, "run" + n, "ws", "manual");
-    };
-    check(1, "drifted", 0);
-    for (let i = 1; i <= 5; i++) {
-      check(0, "healthy", i);
-      expect(db.prepare("SELECT * FROM schedules").get()).toMatchObject({
+    const read = db.prepare("SELECT * FROM schedules");
+    const attach = db.prepare("UPDATE schedules SET pending_run=?");
+    expect(manual.run("manual-first", "ws").changes).toBe(1);
+    attach.run("evidence");
+    finish.run("drifted", "first", "evidence", "ws", "manual-first");
+    const stops = ["canceled", "force_canceled", "discarded", "discarded", "canceled"] as const;
+    for (const [prev, stop] of stops.entries()) {
+      const i = prev + 1;
+      // A manual check can fail before the scheduler even has a run ID.
+      expect(manual.run("manual-" + i, "ws").changes).toBe(1);
+      finish.run("errored", "now", null, "ws", "manual-" + i);
+      const prior = read.get()!;
+      const slot = "scheduled:" + i;
+      expect(claim.run(prev, i, slot, "scheduled", "ws", 1, prev, prev).changes).toBe(1);
+      attach.run("stopped");
+      finish.run(scheduleOutcome(stop, true), "now", "stopped", "ws", slot);
+      expect(read.get()).toMatchObject({ ...prior, run_checked: i });
+      expect(claim.run(i, i, "drift:" + i, "drift", "ws", 1, prev, i).changes).toBe(1);
+      attach.run("run" + i);
+      finish.run(scheduleOutcome("errored", false), "now", "run" + i, "ws", "drift:" + i);
+      expect(read.get()).toMatchObject({
         status: "drifted",
-        drifted_at: "time0",
-        run_id: "run0",
+        drifted_at: "first",
+        run_id: "evidence",
         last_attempt_run_id: "run" + i,
         paused: Number(i === 5),
-        revision: i === 5 ? 2 : 1, // A pre-pause dialog cannot resume the schedule.
+        revision: i === 5 ? 2 : 1,
         failures: i,
       });
     }
-    check(1, "healthy", 6);
-    expect(db.prepare("SELECT * FROM schedules").get()).toMatchObject({
+    manual.run("manual-final", "ws");
+    attach.run("last");
+    const clean = scheduleOutcome("planned_and_finished", false);
+    finish.run(clean, "now", "last", "ws", "manual-final");
+    expect(read.get()).toMatchObject({
       status: "healthy",
       drifted_at: null,
-      run_id: "run6",
-      failures: 0,
+      run_id: "last",
+      failures: 5,
+      paused: 1,
     });
+  } finally {
+    db.close();
+  }
+});
+
+test("a schedule edit leaves a parked run alone and excludes its stale result", () => {
+  const db = setup();
+  try {
+    const save = db.prepare(editSchedule);
+    const pause = (revision: number) =>
+      save.run("0 3 * * *", "0 6 * * *", 1, 1, 1, 1, 1, "ws", revision).changes;
+    const grant = db.prepare(scheduleAuthorization);
+    const read = db.prepare("SELECT 1 enabled,* FROM schedules");
+    db.exec("UPDATE schedules SET status='drifted',run_id='evidence',failures=2");
+    const claim = db.prepare(claimSlot);
+    claim.run(0, 60, "scheduled:60", "scheduled", "ws", 1, 0, 0);
+    db.exec("UPDATE schedules SET pending_run='awaiting'");
+    expect(pause(1)).toBe(1);
+    expect(pause(1)).toBe(0);
+    expect(scheduleStep(read.get() as unknown as ScheduleClock, 120)).toEqual({
+      kind: "observe",
+      runId: "awaiting",
+    });
+    expect(db.prepare(manualCheck).run("manual", "ws").changes).toBe(0);
+    const finish = db.prepare(completeSlot);
+    expect(finish.run("healthy", "now", "wrong", "ws", "scheduled:60").changes).toBe(0);
+    expect(
+      finish.run(scheduleOutcome("applied", true), "now", "awaiting", "ws", "scheduled:60").changes,
+    ).toBe(1);
+    expect(read.get()).toMatchObject({
+      revision: 2,
+      paused: 1,
+      pending_slot: null,
+      run_id: "evidence",
+      status: "drifted",
+      failures: 2,
+    });
+    db.exec("UPDATE schedules SET checked=0,run_checked=0,paused=0");
+    claim.run(0, 120, "scheduled:120", "scheduled", "ws", 2, 0, 0);
+    db.exec("UPDATE schedules SET pending_run='automatic'");
+    expect(pause(2)).toBe(0);
+    expect(grant.get("ws", "automatic")).toMatchObject({ pending_slot: "scheduled:120" });
+    expect(grant.get("ws", "wrong")).toBeUndefined();
+    db.exec("UPDATE schedules SET revision=revision+1");
+    expect(grant.get("ws", "automatic")).toBeUndefined();
   } finally {
     db.close();
   }

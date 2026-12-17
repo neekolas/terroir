@@ -1,3 +1,4 @@
+import type { RunStatus } from "@terroir/domain";
 import { Cron } from "croner";
 import { fail } from "../platform";
 
@@ -14,12 +15,16 @@ export function next(expr: unknown, after: number) {
 }
 
 export interface ScheduleClock {
+  revision: number;
+  auto_apply: number;
   enabled: number;
   cron: string;
   paused: number;
   scheduled_cron: string | null;
   pending_slot: string | null;
   pending_kind: "scheduled" | "drift" | null;
+  pending_revision: number | null;
+  pending_policy: "manual-check" | "scheduled" | "auto-apply" | null;
   pending_run: string | null;
   checked: number;
   run_checked: number | null;
@@ -29,7 +34,15 @@ export interface ScheduleClock {
 // resumes the pending operation. Never advance the other clock, even on a tie.
 export function scheduleStep(s: ScheduleClock, now: number) {
   if (s.pending_run) return { kind: "observe", runId: s.pending_run } as const;
-  if (s.pending_slot) return { kind: "dispatch" } as const;
+  if (s.pending_slot) {
+    if (!s.pending_kind) fail(503, "Schedule claim is incomplete");
+    return {
+      kind: "dispatch",
+      operation: s.pending_kind,
+      slot: s.pending_slot,
+      autoApply: s.pending_policy === "auto-apply" && s.pending_revision === s.revision,
+    } as const;
+  }
   if (s.paused) return { kind: "idle" } as const;
   const runChecked = s.run_checked ?? s.checked;
   const drift = s.enabled ? next(s.cron, s.checked) : Infinity;
@@ -41,6 +54,7 @@ export function scheduleStep(s: ScheduleClock, now: number) {
   return {
     kind: "claim",
     operation,
+    autoApply: operation === "scheduled" && !!s.auto_apply,
     slot,
     values: [
       operation === "drift" ? time : s.checked,
@@ -51,22 +65,71 @@ export function scheduleStep(s: ScheduleClock, now: number) {
   } as const;
 }
 
-export const claimSlot = `UPDATE schedules SET checked=?,run_checked=?,pending_slot=?,pending_kind=?
-  WHERE workspace_id=? AND revision=? AND checked=? AND coalesce(run_checked,checked)=?
+export const claimSlot = `UPDATE schedules SET checked=?1,run_checked=?2,pending_slot=?3,pending_kind=?4,
+  pending_revision=revision,
+  pending_policy=CASE WHEN ?4='scheduled' AND auto_apply THEN 'auto-apply' ELSE 'scheduled' END
+  WHERE workspace_id=?5 AND revision=?6 AND checked=?7 AND coalesce(run_checked,checked)=?8
     AND pending_slot IS NULL AND NOT paused`;
 
-// Success replaces health evidence. Failure changes only the last attempt if
-// drift is still unresolved. A late observation cannot finish a different slot.
+export const manualCheck = `UPDATE schedules SET pending_slot=?,pending_kind='drift',
+  pending_revision=revision,pending_policy='manual-check'
+  WHERE workspace_id=? AND pending_slot IS NULL AND EXISTS(
+    SELECT 1 FROM workspaces WHERE id=schedules.workspace_id AND NOT bootstrap AND delete_token IS NULL)`;
+
+// A parked plan still owns its workspace lease. Edit the next schedule without
+// freeing that lease or trying to revoke a job already granted automatic apply.
+export const editSchedule = `UPDATE schedules SET cron=?,scheduled_cron=?,auto_apply=?,paused=?,
+  failures=CASE WHEN paused AND NOT ? THEN 0 ELSE failures END, revision=revision+1,
+  checked=CASE WHEN ? THEN unixepoch() ELSE checked END,
+  run_checked=CASE WHEN ? THEN unixepoch() ELSE coalesce(run_checked,checked) END
+  WHERE workspace_id=? AND revision=? AND (pending_slot IS NULL OR pending_policy='manual-check'
+    OR (pending_run IS NOT NULL AND (pending_policy='scheduled' OR pending_revision<>revision)))`;
+
+// A run may start before the worker attaches pending_run. The caller must
+// verify the deterministic ID for the returned slot even in that window.
+export const scheduleAuthorization = `SELECT s.pending_slot FROM schedules s
+  JOIN workspaces w ON w.id=s.workspace_id
+  WHERE s.workspace_id=? AND s.pending_revision=s.revision AND NOT s.paused AND s.auto_apply
+    AND s.pending_kind='scheduled' AND s.pending_policy='auto-apply'
+    AND (s.pending_run IS NULL OR s.pending_run=?) AND NOT w.bootstrap AND w.delete_token IS NULL`;
+
+// The run machine settles an expired approval as discarded. Neither a human
+// decision nor an expiry tells us whether a drift check succeeded.
+export function scheduleOutcome(status: RunStatus, hasChanges: boolean) {
+  switch (status) {
+    case "applied":
+      return "healthy";
+    case "planned_and_finished":
+      return hasChanges ? "drifted" : "healthy";
+    case "errored":
+      return "errored";
+    case "canceled":
+    case "force_canceled":
+    case "discarded":
+      return "ignored";
+    default:
+      return null;
+  }
+}
+
+// Release exactly the observed slot and run. Stale outcomes release only the
+// claim. A manual check may update evidence but never the failure streak.
 export const completeSlot = `UPDATE schedules SET
-  status=CASE WHEN ?1 THEN ?2 WHEN status='drifted' THEN status ELSE 'errored' END,
-  failures=CASE WHEN ?1 THEN 0 ELSE failures+1 END,
-  paused=CASE WHEN NOT ?1 AND failures>=4 THEN 1 ELSE paused END,
-  revision=revision + CASE WHEN NOT ?1 AND failures>=4 AND NOT paused THEN 1 ELSE 0 END,
-  last_checked_at=?3,last_attempt_run_id=?4,
-  drifted_at=CASE WHEN NOT ?1 THEN drifted_at WHEN ?2='drifted' THEN ?3 END,
-  run_id=CASE WHEN NOT ?1 AND status='drifted' THEN run_id ELSE ?4 END,
-  pending_slot=NULL,pending_run=NULL,pending_kind=NULL
-  WHERE workspace_id=?5 AND pending_slot=?6`;
+  status=CASE WHEN outcome='ignored' OR (outcome='errored' AND status='drifted') THEN status ELSE outcome END,
+  failures=CASE WHEN outcome='ignored' OR pending_policy='manual-check' THEN failures
+    WHEN outcome='errored' THEN failures+1 ELSE 0 END,
+  paused=paused OR pause,revision=revision+pause,
+  last_checked_at=CASE WHEN outcome='ignored' THEN last_checked_at ELSE ?2 END,
+  last_attempt_run_id=CASE WHEN outcome='ignored' THEN last_attempt_run_id ELSE ?3 END,
+  drifted_at=CASE WHEN outcome='drifted' THEN ?2 WHEN outcome='healthy' THEN NULL ELSE drifted_at END,
+  run_id=CASE WHEN outcome='ignored' OR (outcome='errored' AND status='drifted') THEN run_id ELSE ?3 END,
+  pending_slot=NULL,pending_run=NULL,pending_kind=NULL,pending_revision=NULL,pending_policy=NULL
+  FROM (SELECT workspace_id AS ws,
+      CASE WHEN pending_revision=revision THEN ?1 ELSE 'ignored' END AS outcome,
+      CASE WHEN pending_revision=revision AND pending_policy<>'manual-check' AND ?1='errored'
+        AND failures>=4 AND NOT paused THEN 1 ELSE 0 END AS pause
+    FROM schedules WHERE workspace_id=?4 AND pending_slot=?5 AND pending_run IS ?3) AS attempt
+  WHERE workspace_id=attempt.ws`;
 
 export interface Delivery {
   edge: string;
