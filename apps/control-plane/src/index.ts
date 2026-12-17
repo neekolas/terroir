@@ -83,8 +83,14 @@ app.use("*", async (c, next) => {
       c.req.path,
     ) &&
     (await maintenanceEnabled(c.env))
-  )
-    fail(503, "Deployment in progress. Retry after maintenance.");
+  ) {
+    // Only this pre-handler decision proves a write was never attempted.
+    // An ordinary 503 could mean the server lost the reply after committing.
+    const response = errorResponse(503, "Deployment in progress. Retry after maintenance.");
+    response.headers.set("X-Terroir-Admission", "paused");
+    response.headers.set("Retry-After", "2");
+    return response;
+  }
   const route = routePath(c, -1);
   // Run decisions have their own transactional outbox in RunDO.
   const intent =
