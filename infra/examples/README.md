@@ -39,7 +39,9 @@ Place [github-rule.tf.example](github-rule.tf.example) **inside `module "api_pro
 
 Use a separate rule with `permission = "plan"`, `events = ["pull_request"]` and `ref = "refs/pull/*/merge"` for trusted PRs only. Select a specific protected environment if required. Anyone who can supply plan code can read the workspace inputs. The repository ID alone cannot establish the contributor's identity. Keep PRs disabled for bootstrap.
 
-Rule keys such as `main` are local to a workspace. A direct workflow uses the specified repository, filename and ref. For a reusable workflow, replace `workflow` with a full `workflow_ref` pinned to the reviewed commit. Use `enabled = false` to suspend a rule. The default token lifetime is 900 seconds. Set `token_ttl_seconds` to an integer from 60 through 900 to shorten it.
+Rule keys such as `main` are local to a workspace. A direct workflow uses the specified repository, filename and ref. For a reusable workflow, replace `workflow` with a full `workflow_ref` pinned to the reviewed commit. Rules start enabled. Use `enabled = false` to suspend a rule. The default token lifetime is 900 seconds. Set `token_ttl_seconds` to an integer from 60 through 900 to shorten it.
+
+Pass the rule map directly. The module checks the supplied keys against its schema before planning a grant. A wrapper that first converts rules to an object type can [discard misspelled fields](https://developer.hashicorp.com/terraform/language/expressions/type-constraints#conversion-of-complex-types) before those checks run.
 
 In **Settings → GitHub Actions callers → Test claims**, verify the desired event and try a different ref and permission. Check inherited project rules too. An omitted or disabled workspace rule cannot override a matching project grant.
 
