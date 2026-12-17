@@ -348,8 +348,8 @@ export async function phase(command: PhaseCommand, signal: AbortSignal): Promise
           try {
             stage = "recovery upload";
             const stat = await backup.stat();
-            if (stat.isFile() && stat.size <= 95 * 1024 * 1024) {
-              await io.stage(await backup.readFile());
+            if (stat.isFile() && stat.size > 0 && stat.size <= command.maxBodyBytes) {
+              await io.stage(backup, stat.size);
               stage = "apply";
             }
           } finally {

@@ -76,6 +76,7 @@ export interface PhaseResult {
 
 export interface PhaseCommand extends PhaseSpec {
   origin: string;
+  maxBodyBytes: number;
   relaySecret: string;
   imageDigest: string;
   providers: { epoch: string; aws: boolean; gcp?: { serviceAccount: string } };

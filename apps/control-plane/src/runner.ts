@@ -12,7 +12,7 @@ import { getObject, putObject } from "./artifacts";
 import { stageState } from "./state";
 import { enabledProviders, gatewayRevision } from "./gateway";
 import { authorizeExecutor, livePhase } from "./runs";
-import { fail, run, type App, type Env } from "./platform";
+import { fail, requestLimit, run, type App, type Env } from "./platform";
 
 export function runner(env: Env, runId: string, phase: Phase) {
   return env.RUNNERS.getByName(`runner:${phase}:${runId}`);
@@ -125,7 +125,14 @@ export class RunnerDO extends DurableObject<Env> {
     )
       throw new Error("Inactive phase");
     return {
-      command: { ...spec, origin: this.env.APP_ORIGIN, imageDigest, providers, relaySecret },
+      command: {
+        ...spec,
+        origin: this.env.APP_ORIGIN,
+        maxBodyBytes: requestLimit(this.env),
+        imageDigest,
+        providers,
+        relaySecret,
+      },
       inputs: {
         startup,
         configKey: spec.configKey,

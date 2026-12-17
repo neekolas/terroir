@@ -1,9 +1,28 @@
 import { createHash } from "node:crypto";
+import type { FileHandle } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { PhaseCommand } from "../../../packages/runner-port/src/index.ts";
 
 export function digest(bytes: Uint8Array) {
   return createHash("sha256").update(bytes).digest("hex");
+}
+
+// Rewind the same open file on a lost acknowledgement. Never reopen a name
+// in the Terraform working directory or buffer a whole checkpoint in memory.
+type Checkpoint = { file: FileHandle; size: number };
+type Payload = Uint8Array<ArrayBuffer> | Checkpoint;
+function checkpointBody({ file, size }: Checkpoint) {
+  let at = 0;
+  return new ReadableStream<Uint8Array<ArrayBuffer>>({
+    async pull(controller) {
+      const block = new Uint8Array(Math.min(size - at, 256 * 1024));
+      const { bytesRead } = await file.read(block, 0, block.length, at);
+      if (!bytesRead) throw new Error("Incomplete recovery file");
+      at += bytesRead;
+      controller.enqueue(block.subarray(0, bytesRead));
+      if (at === size) controller.close();
+    },
+  });
 }
 
 export function relay(
@@ -13,21 +32,23 @@ export function relay(
 ) {
   let sequence = 0;
   let logsIncomplete = false;
-  async function request(kind: string, body?: Uint8Array<ArrayBuffer> | string) {
+  async function request(kind: string, body?: Payload, recoveryWindow?: AbortSignal) {
     const logs = kind === "logs";
-    const recovery = kind === "recovery";
-    const timeout = AbortSignal.timeout(logs ? 5_000 : 90_000);
+    const checkpoint = body !== undefined && "file" in body;
     const response = await fetch(command.origin + "/internal/executor/v1/" + kind, {
       method: logs || kind === "preflight" ? "POST" : body === undefined ? "GET" : "PUT",
       headers: {
         authorization: "Bearer " + command.token,
         "x-runner-secret": command.relaySecret,
-        ...(recovery ? { "x-terroir-run": command.runId } : {}),
+        ...(checkpoint
+          ? { "x-terroir-run": command.runId, "content-length": String(body.size) }
+          : {}),
         ...(logs ? { "x-log-sequence": String(sequence) } : {}),
       },
-      body,
+      ...(checkpoint ? { body: checkpointBody(body), duplex: "half" } : { body }),
       redirect: "error",
-      signal: recovery ? timeout : AbortSignal.any([signal, timeout]),
+      signal:
+        recoveryWindow ?? AbortSignal.any([signal, AbortSignal.timeout(logs ? 5_000 : 90_000)]),
     });
     if (!response.ok) {
       await response.body?.cancel();
@@ -38,13 +59,16 @@ export function relay(
 
   // The log sequence and recovery content digest are idempotency keys.
   // Never retry dispatch, and never advance a sequence on lost acknowledgement.
-  async function deliver(kind: "logs" | "recovery", body: Uint8Array<ArrayBuffer> | string) {
+  async function deliver(kind: "logs" | "recovery", body: Payload) {
+    // A canceled apply can still stage its last checkpoint. Bound the entire
+    // retry sequence to the closing window, independently of cancellation.
+    const recoveryWindow = kind === "recovery" ? AbortSignal.timeout(240_000) : undefined;
     for (let attempt = 0; ; attempt++) {
       try {
-        await request(kind, body);
+        await request(kind, body, recoveryWindow);
         return;
       } catch (error) {
-        if (attempt >= 2 || (kind === "logs" && signal.aborted)) throw error;
+        if (attempt >= 2 || (recoveryWindow ?? signal).aborted) throw error;
         await sleep(100 * (attempt + 1));
       }
     }
@@ -63,8 +87,8 @@ export function relay(
       if (digest(bytes) !== expected) throw new Error("Artifact digest mismatch");
       return bytes;
     },
-    async stage(bytes: Uint8Array<ArrayBuffer>) {
-      await deliver("recovery", bytes);
+    async stage(file: FileHandle, size: number) {
+      await deliver("recovery", { file, size });
     },
     async upload(kind: string, bytes: Uint8Array<ArrayBuffer>) {
       const receipt = (await (await request(kind, bytes)).json()) as {
