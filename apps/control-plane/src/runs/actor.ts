@@ -14,6 +14,7 @@ import { resolveVariables } from "../variables";
 import { workspace, run, type Env, type Principal } from "../platform";
 import { checkPins } from "./dispatch";
 import { LogStore } from "./log";
+import { LogSockets } from "./log-socket";
 import {
   indexReference,
   read,
@@ -51,7 +52,18 @@ export class RunWorkflow extends WorkflowEntrypoint<Env, Job> {
 
 export class RunDO extends DurableObject<Env> {
   private logs = new LogStore(this.ctx.storage.sql, this.env);
+  private sockets = new LogSockets(this.ctx, this.env, () => this.snapshot(), this.logs);
   private advancing = false;
+
+  override fetch(request: Request) {
+    return this.sockets.accept(request);
+  }
+  webSocketMessage(socket: WebSocket, message: string | ArrayBuffer) {
+    return this.sockets.message(socket, message);
+  }
+  webSocketClose(socket: WebSocket, code: number) {
+    if (code !== 1006) socket.close();
+  }
 
   snapshot(): RunRecord | null {
     return this.ctx.storage.kv.get<RunRecord>("run") ?? null;
@@ -63,6 +75,7 @@ export class RunDO extends DurableObject<Env> {
   }
   private save(r: RunRecord) {
     this.ctx.storage.kv.put("run", r);
+    if (terminal(r) || r.plan.finishedAt) this.sockets.notify();
   }
   private async wake(ms = 1) {
     await this.ctx.storage.setAlarm(Date.now() + ms);
@@ -156,8 +169,9 @@ export class RunDO extends DurableObject<Env> {
     receipt.expiresAt = Math.max(receipt.expiresAt ?? 0, expiresAt);
     this.save(r);
   }
-  appendLog(phase: Phase, receiptId: string, chunk: string, seq: number) {
-    return this.logs.append(() => this.current(), phase, receiptId, chunk, seq);
+  async appendLog(phase: Phase, receiptId: string, chunk: string, seq: number) {
+    await this.logs.append(() => this.current(), phase, receiptId, chunk, seq);
+    this.sockets.notify(phase);
   }
   readLog(phase: Phase, offset: number, limit: number) {
     const r = this.current();
