@@ -11,7 +11,7 @@ import stateEnvelope from "./xwing-draft09.json" with { type: "json" };
 
 // Recovery owns this boundary. Local R2 ignores SSE-C, so exercise the S3
 // serializer and check the actual key headers against the original key bytes.
-test("pull-state restores historical state after verifying an interrupted upload was aborted", async () => {
+test("pull-state verifies interrupted uploads and the checkpoint chain to the proven head", async () => {
   const dir = await mkdtemp(join(tmpdir(), "recovery-"));
   const seedPath = join(dir, "seed");
   const out = join(dir, "state");
@@ -112,7 +112,7 @@ test("pull-state restores historical state after verifying an interrupted upload
         }),
       ),
     );
-    const pull = () => recover(client, bucket, proof, seedPath, out);
+    const pull = (head = proof) => recover(client, bucket, head, seedPath, out);
     const pending = "state/ws-demo/sv-pending/";
     const attempt = {
       schema: 1,
@@ -146,6 +146,43 @@ test("pull-state restores historical state after verifying an interrupted upload
     expect(await readFile(out)).toEqual(bytes);
     expect((await stat(out)).mode & 0o077).toBe(0);
     await expect(pull()).rejects.toMatchObject({ code: "EEXIST" });
+
+    // A later executor checkpoint needs an authenticated receipt agreeing
+    // with its predecessor. The earlier proof must no longer restore.
+    await rm(out);
+    const next = Buffer.from('{"version":4,"serial":1,"lineage":"sample"}\n');
+    const head = {
+      workspace,
+      id: "sv-next",
+      sha256: createHash("sha256").update(next).digest("hex"),
+    };
+    const checkpoint = {
+      workspaceId: workspace,
+      id: head.id,
+      sha256: head.sha256,
+      md5: createHash("md5").update(next).digest("hex"),
+      key: "state/ws-demo/sv-next/terraform.tfstate",
+      serial: 1,
+      lineage: "sample",
+      sequence: 2,
+      previousId: proof.id,
+      receiptId: "apply-1",
+    };
+    const receipt = "state/ws-demo/receipts/apply-1/" + head.sha256 + ".json";
+    const writeReceipt = (previousId: string | null) =>
+      add(receipt, Buffer.from(JSON.stringify({ ...checkpoint, failure: null, previousId })));
+    await add(checkpoint.key, next);
+    await add(
+      "state/ws-demo/sv-next/commit.json",
+      Buffer.from(JSON.stringify({ schema: 1, ...checkpoint })),
+    );
+    await expect(pull(head)).rejects.toThrow("Missing checkpoint receipt");
+    await writeReceipt(null);
+    await expect(pull(head)).rejects.toThrow("Conflicting checkpoint receipt");
+    await writeReceipt(proof.id);
+    await expect(pull()).rejects.toThrow("Invalid or conflicting commit history");
+    await pull(head);
+    expect(await readFile(out)).toEqual(next);
   } finally {
     client.destroy();
     await rm(dir, { recursive: true, force: true });
