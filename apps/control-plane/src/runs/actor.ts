@@ -26,6 +26,12 @@ import {
 
 const day = 86_400_000;
 const executionLimit = 2 * 60 * 60_000;
+interface Retry {
+  next: RunRecord;
+  receiptId: string;
+  reason: string;
+  headId: string | null;
+}
 type Job = { runId: string; phase: Phase; receiptId: string };
 
 export class RunWorkflow extends WorkflowEntrypoint<Env, Job> {
@@ -82,10 +88,11 @@ export class RunDO extends DurableObject<Env> {
     await indexReference(this.env, r.workspaceId, "runs", r.id);
     this.ctx.storage.kv.put("indexed", true);
   }
-  async confirm(actor: Principal) {
+  async confirm(actor: Principal, reason?: string) {
     const r = this.current();
     if (!waiting(r) || r.stop || Date.now() >= (r.decisionDeadline ?? 0)) return false;
     r.confirmedBy = actor;
+    (r.decisions ??= []).push({ actor, action: "confirmed", reason });
     transition(r, "confirmed");
     this.save(r);
     await this.wake(30_000);
@@ -93,7 +100,11 @@ export class RunDO extends DurableObject<Env> {
     await this.wake();
     return true;
   }
-  async cancel(kind: "canceled" | "force_canceled" | "discarded") {
+  async cancel(
+    kind: "canceled" | "force_canceled" | "discarded",
+    actor: Principal,
+    reason?: string,
+  ) {
     const r = this.current();
     if (
       terminal(r) ||
@@ -102,10 +113,33 @@ export class RunDO extends DurableObject<Env> {
       (r.stop && !(kind === "force_canceled" && r.stop === "canceled"))
     )
       return false;
+    (r.decisions ??= []).push({
+      actor,
+      reason,
+      action: kind === "discarded" ? "discard" : kind === "canceled" ? "cancel" : "force-cancel",
+    });
     r.stop = kind;
     this.save(r);
     await this.wake();
     return true;
+  }
+  private async publishDecisions() {
+    // A force cancellation can supersede graceful cancellation while the
+    // executor drains. Keep both decisions and their distinct actors.
+    for (;;) {
+      const r = this.current();
+      const pending = r.decisions?.find((d) => !d.published);
+      if (!pending) return;
+      await audit(this.env, pending.actor, "run." + pending.action, r.id, {
+        eventId: r.id,
+        workspaceId: r.workspaceId,
+        receiptId: pending.action === "confirmed" ? r.apply.id : r[r.phase].id,
+        reason: pending.reason,
+      });
+      const fresh = this.current();
+      fresh.decisions!.find((d) => d.action === pending.action)!.published = true;
+      this.save(fresh);
+    }
   }
   recordExpiry(receiptId: string, expiresAt: number) {
     const r = this.current(),
@@ -199,7 +233,14 @@ export class RunDO extends DurableObject<Env> {
       const store = workspace(this.env, r.workspaceId);
       if (this.current().stop) return;
       if (
-        !(await store.dispatch(runId, phase, receiptId, pins.head?.id ?? null, await sha256(token)))
+        !(await store.dispatch(
+          runId,
+          phase,
+          receiptId,
+          pins.head?.id ?? null,
+          await sha256(token),
+          pins.generation,
+        ))
       ) {
         this.fail("Workspace lease or state has changed. Queue a fresh plan.");
         return;
@@ -208,6 +249,7 @@ export class RunDO extends DurableObject<Env> {
       if (active.stop || terminal(active)) return;
       active.pins = pins;
       active[phase].dispatched = true;
+      active[phase].sent = false;
       this.save(active);
       const managementToken = r.bootstrap
         ? await issueManagement(this.env, r.workspaceId, runId, phase, receiptId)
@@ -216,7 +258,11 @@ export class RunDO extends DurableObject<Env> {
         this.fail("Workspace lease expired.");
         return;
       }
+      const dispatch = this.current();
+      dispatch[phase].sent = true;
+      this.save(dispatch);
       const result = await runner(this.env, runId, phase).execute({
+        gatewayRevision: pins.gateway,
         runId,
         phase,
         receiptId,
@@ -233,14 +279,15 @@ export class RunDO extends DurableObject<Env> {
       });
       this.saveResult(job, result);
     } catch {
-      // Loss of the dispatch response is not permission to run another command.
-      const known = this.current()[phase].dispatched
-        ? await runner(this.env, runId, phase)
-            .inspect(receiptId)
-            .catch(() => null)
-        : null;
-      if (known) this.saveResult(job, known);
-      else this.fail("The runner could not confirm the outcome.");
+      // A lost RPC can leave Terraform running. The alarm inspects this exact
+      // receipt until it has a result or the execution deadline expires.
+      const latest = this.current();
+      if (!terminal(latest) && latest.phase === phase && !latest.stop && !latest[phase].result) {
+        if (latest[phase].sent) {
+          latest[phase].detached = true;
+          this.save(latest);
+        } else this.fail("The runner could not start.");
+      }
     } finally {
       await this.wake();
     }
@@ -262,14 +309,24 @@ export class RunDO extends DurableObject<Env> {
     this.advancing = true;
     try {
       await this.ensureIndex(this.current());
-      const r = this.current();
+      let r = this.current();
       if (terminal(r)) {
-        await this.publish(r);
+        await this.resumeRetry();
+        await this.publishDecisions();
+        await this.publish(this.current());
         return;
       }
       if (r.stop) {
         await this.finishStopped(r);
         return;
+      }
+      if (r.decisions?.some((d) => !d.published)) {
+        await this.publishDecisions();
+        r = this.current();
+        if (r.stop) {
+          await this.finishStopped(r);
+          return;
+        }
       }
       if (waiting(r)) {
         if (Date.now() < (r.decisionDeadline ?? 0)) {
@@ -286,17 +343,22 @@ export class RunDO extends DurableObject<Env> {
       const receipt = r[phase];
       if (receipt.result) {
         if (receipt.result.exitCode !== 0) {
-          this.fail("Terraform " + phase + " failed. Check the phase log.");
+          this.fail(
+            receipt.result.started
+              ? "Terraform " + phase + " failed. Check the phase log."
+              : "Runner startup or authorization failed. Queue a fresh plan.",
+          );
           await this.finishStopped(this.current());
         } else await this.complete(r);
         return;
       }
       if (receipt.started) {
-        const result = receipt.dispatched
-          ? await runner(this.env, r.id, phase)
-              .inspect(receipt.id)
-              .catch(() => null)
-          : null;
+        const result =
+          receipt.dispatched && receipt.sent !== false
+            ? await runner(this.env, r.id, phase)
+                .inspect(receipt.id)
+                .catch(() => null)
+            : null;
         if (result) {
           this.saveResult({ runId: r.id, phase, receiptId: receipt.id }, result);
           await this.wake();
@@ -305,10 +367,17 @@ export class RunDO extends DurableObject<Env> {
         if (Date.now() - receipt.started >= executionLimit) {
           this.fail("Execution deadline exceeded.");
           await this.finishStopped(this.current());
+        } else if (receipt.detached) {
+          await this.wake(3_000);
         }
         return;
       }
       const store = workspace(this.env, r.workspaceId);
+      if (!r.planOnly && (await store.generation()) !== r.admissionGeneration) {
+        this.fail("The workspace requires a fresh plan following an uncertain apply.");
+        await this.wake();
+        return;
+      }
       const grant = await store.admit(
         r.id,
         phase,
@@ -324,7 +393,17 @@ export class RunDO extends DurableObject<Env> {
         await this.wake(5_000);
         return;
       }
-      if (this.current().stop) {
+      const granted = this.current();
+      if (granted.stop) {
+        await this.wake();
+        return;
+      }
+      if (granted[phase].started) return;
+      if (!receipt.grantedAt) {
+        granted[phase].grantedAt = Date.now();
+        this.save(granted);
+      } else if (Date.now() - receipt.grantedAt >= executionLimit) {
+        this.fail("The execution workflow did not start before its deadline.");
         await this.wake();
         return;
       }
@@ -417,18 +496,30 @@ export class RunDO extends DurableObject<Env> {
     await store.close(r.id, "apply", r.apply.id);
     if (r.bootstrap) await revokeManagement(this.env, receipt.id);
     let stopped = true;
-    if (receipt.dispatched && !receipt.result) {
+    if (receipt.dispatched && receipt.sent !== false && !receipt.result) {
+      const force = this.current().stop !== "canceled";
       stopped = await runner(this.env, r.id, phase)
-        .cancel(receipt.id, r.stop !== "canceled")
+        .cancel(receipt.id, force)
         .catch(() => false);
-      if (!stopped && r.stop === "canceled" && this.current().stop === "canceled") {
-        await this.wake(5_000);
-        return;
+      if (!stopped && !force) {
+        if (
+          this.current().stop === "canceled" &&
+          Date.now() - (receipt.started ?? 0) < executionLimit
+        ) {
+          await this.wake(5_000);
+          return;
+        }
+        // A forced stop can arrive while the original SIGINT is in flight.
+        // Attempt termination before releasing into an uncertain outcome.
+        stopped = await runner(this.env, r.id, phase)
+          .cancel(receipt.id, true)
+          .catch(() => false);
       }
     }
     const uncertain =
       phase === "apply" &&
       !!receipt.dispatched &&
+      receipt.sent !== false &&
       (!receipt.result || (receipt.result.started && receipt.result.exitCode !== 0));
     await store.release(r.id, "plan", r.plan.id, false);
     await store.release(r.id, "apply", r.apply.id, uncertain, stopped);
@@ -451,17 +542,56 @@ export class RunDO extends DurableObject<Env> {
     r.recovery.stopped = true;
     this.save(r);
   }
-  async markRetry(retryId: string) {
+  async approveRetry(next: RunRecord, reason: string, headId: string | null) {
     const r = this.current();
-    if (!r.recovery || r.recovery.retryId) return false;
-    r.recovery.retryId = retryId;
-    this.save(r);
-    await this.wake();
+    if (!r.recovery?.stopped || r.recovery.retryId || this.ctx.storage.kv.get("retry"))
+      return false;
+    // Persist the authorized, fresh manual plan before clearing the workspace
+    // fence. Only this actor can claim the decision for the interrupted run.
+    const retry: Retry = { next, reason, headId, receiptId: r.recovery.receiptId };
+    this.ctx.storage.kv.put("retry", retry);
+    await this.wake(30_000);
+    // A concurrent alarm may already have completed this same claim.
+    return (await this.resumeRetry()) || this.current().recovery?.retryId === next.id;
+  }
+  private async resumeRetry() {
+    const retry = this.ctx.storage.kv.get<Retry>("retry");
+    if (!retry) return false;
+    const { next, headId, reason, receiptId } = retry;
+    const prior = this.current();
+    const details = {
+      eventId: next.id,
+      workspaceId: prior.workspaceId,
+      headId,
+      receiptId,
+      reason,
+      retryId: next.id,
+    };
+    await audit(this.env, next.creator, "run.retry_requested", prior.id, details);
+    const store = workspace(this.env, prior.workspaceId);
+    if (!(await store.acknowledge(receiptId, headId, next.id))) {
+      await audit(this.env, next.creator, "run.retry_rejected", prior.id, details);
+      this.ctx.storage.kv.delete("retry");
+      return false;
+    }
+    // Both acknowledgement and enqueue are idempotent for this run ID.
+    await run(this.env, next.id).start(next);
+    await audit(this.env, next.creator, "run.retry", prior.id, details);
+    const old = this.current();
+    old.recovery!.retryId = next.id;
+    this.save(old);
+    this.ctx.storage.kv.delete("retry");
     return true;
   }
   private async publish(r: RunRecord) {
     if (!r.published) {
-      await audit(this.env, r.confirmedBy ?? r.creator, "run." + r.status, r.id, {
+      const decision = r.decisions?.at(-1);
+      const actor =
+        r.stop === "discarded" && !decision
+          ? { id: "system-expiry", name: "Terroir", kind: "organization" as const, owner: false }
+          : (decision?.actor ?? r.confirmedBy ?? r.creator);
+      await audit(this.env, actor, "run." + r.status, r.id, {
+        reason: decision?.reason,
         workspaceId: r.workspaceId,
         eventId: r.id,
         receiptId: r[r.phase].id,
@@ -480,6 +610,10 @@ export class RunDO extends DurableObject<Env> {
       this.save(r);
     }
     if (r.recovery) {
+      if (this.ctx.storage.kv.get("retry")) {
+        await this.wake();
+        return;
+      }
       // Recovery evidence remains inspectable even after an operator retries.
       await this.ctx.storage.deleteAlarm();
       return;

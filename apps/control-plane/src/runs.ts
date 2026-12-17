@@ -4,7 +4,7 @@ import { can, requirePermission } from "./identity";
 import { fail, json, run, workspace, type App, type Ctx, type Row } from "./platform";
 import { runner } from "./runner";
 import { signedUrl, verifySigned } from "./signed";
-import { defaultConfiguration, mayCancel, startRun } from "./runs/admission";
+import { defaultConfiguration, mayCancel, prepareRun, startRun } from "./runs/admission";
 import { registerConfiguration } from "./runs/configuration";
 import { checkPins } from "./runs/dispatch";
 import {
@@ -56,19 +56,12 @@ async function retry(c: Ctx, r: RunRecord) {
     await actor.markStopped(recovery.receiptId);
   }
   const retryId = "run-" + (await sha256("retry:" + recovery.receiptId));
-  await audit(c.env, p, "run.retry", r.id, {
-    workspaceId: r.workspaceId,
-    reason: body.reason,
-    receiptId: recovery.receiptId,
-    headId: current.headId,
-    retryId,
-  });
 
   const variables = r.sealedVariables
     ? JSON.parse(await openSecret(c.env, r.id, r.sealedVariables))
     : [];
   const opts = r.options;
-  const next = await startRun(
+  const next = await prepareRun(
     c.env,
     r.workspaceId,
     p,
@@ -80,18 +73,33 @@ async function retry(c: Ctx, r: RunRecord) {
       refresh: opts.refresh,
       "refresh-only": opts.refreshOnly,
       "minimal-refresh": opts.minimalRefresh,
+      "allow-empty-apply": opts.allowEmptyApply,
       "target-addrs": opts.targetAddrs,
       "replace-addrs": opts.replaceAddrs,
       variables,
     },
     retryId,
+    undefined,
+    recovery.receiptId,
   );
-  // Persist the fresh plan in the paused queue before clearing the recovery
-  // fence. Concurrent retries refer to the same immutable run.
-  if (!(await store.acknowledge(recovery.receiptId, current.headId)))
-    fail(409, "Recovery checkpoint changed");
-  await actor.markRetry(retryId);
+  if (!(await actor.approveRetry(next, body.reason, current.headId)))
+    fail(409, "Recovery has already been handled or the checkpoint changed.");
   return present(c, next, 201);
+}
+
+async function actionReason(c: Ctx) {
+  if (!c.req.raw.body) return;
+  const text = await c.req.text();
+  if (!text.trim()) return;
+  const body = JSON.parse(text) as {
+    reason?: unknown;
+    comment?: unknown;
+    data?: { attributes?: { comment?: unknown } };
+  };
+  const reason = body?.reason ?? body?.comment ?? body?.data?.attributes?.comment;
+  if (reason === undefined) return;
+  if (typeof reason !== "string" || reason.length > 2048) fail(422, "Invalid action reason");
+  return reason.trim() || undefined;
 }
 
 async function list(c: Ctx, workspaceIds: string[]) {
@@ -170,7 +178,12 @@ export function registerRuns(app: App) {
     if (typeof ws !== "string" || (cv !== undefined && typeof cv !== "string"))
       fail(422, "Workspace and configuration IDs required");
     await requirePermission(c, "runs:read", ws);
-    const config = cv ? await configuration(c.env, cv) : await defaultConfiguration(c.env, ws);
+    // The browser promises the last committed configuration. The public TFC
+    // endpoint defaults to the latest non-speculative, non-provisional upload.
+    const browser = new URL(c.req.url).pathname.startsWith("/api/internal/");
+    const config = cv
+      ? await configuration(c.env, cv)
+      : await defaultConfiguration(c.env, ws, browser);
     const key = c.req.header("Idempotency-Key");
     const runId = key
       ? "run-" + (await sha256(JSON.stringify([c.var.principal.id, ws, key])))
@@ -210,6 +223,7 @@ export function registerRuns(app: App) {
     const action = c.req.param("action");
     await requirePermission(c, "runs:read", r.workspaceId);
     if (action === "retry") return retry(c, r);
+    const reason = await actionReason(c);
     let ok;
     if (action === "apply" || action === "discard") {
       await requirePermission(c, r.bootstrap ? "owner" : "apply", r.workspaceId);
@@ -217,14 +231,14 @@ export function registerRuns(app: App) {
       if (action === "apply") {
         if (!waiting(r) || !(await checkPins(c.env, { ...r, confirmedBy: p }, "apply")))
           fail(409, "Plan is stale or unavailable. Queue a fresh plan.");
-        ok = await actor.confirm(p);
-      } else ok = await actor.cancel("discarded");
+        ok = await actor.confirm(p, reason);
+      } else ok = await actor.cancel("discarded", p, reason);
     } else if (action === "cancel") {
       if (!(await mayCancel(c.env, r, p))) fail(403, "Cannot cancel this run");
-      ok = await actor.cancel("canceled");
+      ok = await actor.cancel("canceled", p, reason);
     } else if (action === "force-cancel") {
       await requirePermission(c, "admin", r.workspaceId);
-      ok = await actor.cancel("force_canceled");
+      ok = await actor.cancel("force_canceled", p, reason);
     } else fail(404, "Unknown run action");
     if (!ok) fail(409, "Run no longer accepts this action");
     return new Response(null, { status: 202 });
