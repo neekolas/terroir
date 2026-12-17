@@ -20,14 +20,20 @@ variable "gateway_worker_id" {
   }
 }
 variable "organization" { type = string }
-variable "project" { type = string }
+variable "project" {
+  type = string
+  validation {
+    condition     = trimspace(var.project) == var.project && can(regex("^[A-Za-z0-9 _-]{1,100}$", var.project))
+    error_message = "Use the exact project name. Dots are reserved for spaces in gateway audiences."
+  }
+}
 variable "workspace" { type = string }
 variable "prefix" { type = string }
 
 locals {
   issuer    = "oidc.cloudflare.com/accounts/${var.cloudflare_account_id}"
   phases    = toset(["plan", "apply"])
-  audiences = { for phase in local.phases : phase => "terroir:${var.organization}:${var.project}:${var.workspace}:${phase}" }
+  audiences = { for phase in local.phases : phase => "terroir:${var.organization}:${replace(var.project, " ", ".")}:${var.workspace}:${phase}" }
 }
 
 resource "aws_iam_openid_connect_provider" "cloudflare" {

@@ -40,9 +40,10 @@ resource "tfe_team_access" "workspace" {
 }
 
 resource "restapi_object" "groups" {
-  for_each    = { for name, t in var.teams : name => t if length(t.groups) > 0 }
-  path        = "/api/v1/admin/team-bindings"
-  object_id   = tfe_team.team[each.key].id
-  create_path = "/api/v1/admin/team-bindings/${tfe_team.team[each.key].id}"
-  data        = jsonencode({ groups = sort(each.value.groups) })
+  for_each          = { for name, t in var.teams : name => t if length(t.groups) > 0 }
+  path              = "/api/v1/admin/team-bindings"
+  object_id         = tfe_team.team[each.key].id
+  create_path       = "/api/v1/admin/team-bindings/${tfe_team.team[each.key].id}"
+  ignore_changes_to = ["id"]
+  data              = jsonencode({ groups = sort(each.value.groups) })
 }

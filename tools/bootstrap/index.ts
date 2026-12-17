@@ -20,7 +20,7 @@ import { publicKeyForSeed } from "../../packages/crypto/src/index.ts";
 const [step, target, fingerprint] = process.argv.slice(2);
 if (!target)
   throw new Error(
-    "Usage: node tools/bootstrap/index.ts <init|infra|seed|deploy|domain|org|revoke|cutover|verify|gateway> <directory> [key fingerprint]",
+    "Usage: node tools/bootstrap/index.ts <init|infra|seed|deploy|domain|org|org-owner|revoke|cutover|verify|gateway> <directory> [key fingerprint]",
   );
 process.umask(0o077);
 const repo = resolve(import.meta.dirname, "../..");
@@ -95,7 +95,7 @@ function capture(args: string[]) {
       "Unable to read Terraform " + args[0] + ". Check the backend and operator session.",
     );
   try {
-    return JSON.parse(result.stdout);
+    return args[0] === "state" ? snapshot(result.stdout) : JSON.parse(result.stdout);
   } catch {
     throw new Error("Invalid JSON from Terraform.");
   }
@@ -110,7 +110,7 @@ function apply(file?: string, token?: string) {
   terraform(["apply"], {
     ...cloud(),
     HOME: vault,
-    ...(token ? { TF_VAR_management_token: token, TFE_TOKEN: token } : {}),
+    ...(token ? { TF_VAR_management_token: token } : {}),
   });
 }
 
@@ -217,7 +217,7 @@ function deployInitial(env: Record<string, string>) {
     env,
   );
   cf("oidc-gateway", deploy, env);
-  if (!existsSync(privatePath("boot"))) {
+  if (!existsSync(privatePath("worker.json")) && !existsSync(privatePath("boot"))) {
     const boot = "tfc_boot_" + randomBytes(32).toString("base64url");
     save("boot", boot);
     save(
@@ -244,23 +244,51 @@ function deployInitial(env: Record<string, string>) {
   );
 }
 
-async function revoke() {
+async function revoke(token: string) {
   const { APP_ORIGIN } = JSON.parse(read("seeded"));
-  const response = await request(APP_ORIGIN + "/api/v1/admin/bootstrap/revoke", read("boot"), {});
-  if (!response.ok)
-    throw new Error("Revocation failed. Inspect the day-zero grant. HTTP " + response.status);
-  save("revoked", "true");
-  unlinkSync(privatePath("boot"));
+  const response = await request(APP_ORIGIN + "/api/v1/admin/bootstrap/revoke", token, {});
+  if (response.status !== 204)
+    throw new Error(
+      "Revocation not confirmed. Inspect the grant and recover with an owner login. HTTP " +
+        response.status,
+    );
+  if (!existsSync(privatePath("revoked"))) save("revoked", "true");
+  if (existsSync(privatePath("boot"))) unlinkSync(privatePath("boot"));
+}
+
+// Never renew the day-zero credential. An owner can repeat the authenticated
+// revoke even if the bearer expired or the original acknowledgement was lost.
+async function revokeAsOwner(env: Record<string, string>): Promise<string> {
+  if (existsSync(privatePath("before.tfstate")) || backendType() !== "local")
+    throw new Error("Migration already started. Inspect both heads before resuming.");
+  if (env.APP_ORIGIN !== JSON.parse(read("seeded")).APP_ORIGIN)
+    throw new Error("Unexpected bootstrap host.");
+  const auth = ownerToken(env);
+  await revoke(auth);
+  return auth;
+}
+
+function ownerToken(env: Record<string, string>): string {
+  const hostname = new URL(env.APP_ORIGIN).hostname;
+  const path = ".terraform.d/credentials.tfrc.json";
+  if (!existsSync(privatePath(path))) terraform(["login", hostname]);
+  const auth = JSON.parse(read(path)).credentials?.[hostname]?.token;
+  if (typeof auth !== "string" || !auth.startsWith("tfc_u_"))
+    throw new Error("Missing owner login for this host.");
+  return auth;
+}
+
+function backendType() {
+  return JSON.parse(readFileSync(join(root, ".terraform", "terraform.tfstate"), "utf8")).backend
+    ?.type;
 }
 
 async function cutover(env: Record<string, string>) {
-  read("revoked");
-  if (existsSync(privatePath("before.tfstate")))
-    throw new Error("Migration already started. Inspect both heads before resuming.");
-  const hostname = new URL(env.APP_ORIGIN).hostname;
   const workspace = capture(["output", "-json", "workspace_ids"])["platform-bootstrap"];
-  terraform(["login", hostname]);
-  const auth = JSON.parse(read(".terraform.d/credentials.tfrc.json")).credentials[hostname].token;
+  if (typeof workspace !== "string" || !/^ws-[a-zA-Z0-9_-]+$/.test(workspace))
+    throw new Error("Complete the organization apply before migrating.");
+  const hostname = new URL(env.APP_ORIGIN).hostname;
+  const auth = await revokeAsOwner(env);
   const url = env.APP_ORIGIN + "/api/v2/workspaces/" + encodeURIComponent(workspace);
   const response = await request(url, auth);
   if (!response.ok) throw new Error("Owner cannot access bootstrap workspace.");
@@ -292,24 +320,97 @@ async function cutover(env: Record<string, string>) {
     { flag: "wx" },
   );
   terraform(["init", "-lockfile=readonly"]);
-  verify();
+  await verify();
 }
 
-function verify() {
-  const before = JSON.parse(read("before.tfstate"));
-  const metadata = JSON.parse(readFileSync(join(root, ".terraform", "terraform.tfstate"), "utf8"));
-  if (metadata.backend?.type !== "cloud") throw new Error("Expected an active cloud backend.");
-  const after = capture(["state", "pull"]);
+// Preserve the original decimal for Terraform numbers JS would round.
+// A distinct type keeps these values separate from strings in state.
+class Decimal {
+  readonly text: string;
+  constructor(text: string) {
+    this.text = text;
+  }
+}
+
+function snapshot(text: string) {
+  const state = JSON.parse(text, (_key: string, value: unknown, context?: { source: string }) =>
+    typeof value === "number" && context && context.source !== String(value)
+      ? new Decimal(context.source)
+      : value,
+  );
+  // Terraform serializes check result maps as arrays in arbitrary order.
+  // Preserve every check and object, including duplicates and failure details.
+  const compare = (a: unknown, b: unknown) => JSON.stringify(a).localeCompare(JSON.stringify(b));
+  for (const check of state.check_results ?? []) check.objects?.sort(compare);
+  state.check_results?.sort(compare);
+  return state;
+}
+
+// Terraform 1.17.3 refreshes an empty cloud destination in PersistState and
+// assigns a new lineage at serial one. Only accept that transition once.
+async function verify() {
+  const raw = read("before.tfstate");
+  let before;
+  try {
+    before = snapshot(raw);
+  } catch {
+    throw new Error("Invalid bootstrap backup. Keep writers fenced.");
+  }
+  if (backendType() !== "cloud") throw new Error("Expected an active cloud backend.");
+  const env = before.outputs.bindings.value;
+  const workspace = before.outputs.workspace_ids.value["platform-bootstrap"];
+  const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
   if (
-    !before.lineage ||
-    before.lineage !== after.lineage ||
-    !Number.isSafeInteger(after.serial) ||
-    after.serial < before.serial ||
-    !isDeepStrictEqual(before.resources, after.resources) ||
-    !isDeepStrictEqual(before.outputs, after.outputs)
+    env.APP_ORIGIN !== JSON.parse(read("seeded")).APP_ORIGIN ||
+    !/^ws-[\w-]+$/.test(workspace) ||
+    !uuid.test(before.lineage) ||
+    !Number.isSafeInteger(before.serial)
   )
-    throw new Error("State changed. Keep writers fenced and inspect the protected backup.");
-  console.log("Matching lineage, resources and outputs. Serial", before.serial, "->", after.serial);
+    throw new Error("Unexpected bootstrap backup.");
+  const after = capture(["state", "pull"]);
+  const response = await request(
+    env.APP_ORIGIN + "/api/v2/workspaces/" + workspace + "/state-versions",
+    ownerToken(env),
+  );
+  if (!response.ok) throw new Error("Unable to verify bootstrap history.");
+  const { meta, data } = (await response.json()) as {
+    meta: { pagination: { "total-count": number } };
+    data: { id: string; attributes: Record<string, unknown> }[];
+  };
+  const head = data[0]?.attributes;
+  if (
+    meta.pagination["total-count"] !== 1 ||
+    data.length !== 1 ||
+    !/^sv-[\w-]+$/.test(data[0].id) ||
+    head.status !== "finalized" ||
+    head["marker-pending"] !== false ||
+    typeof head.sha256 !== "string" ||
+    !/^[a-f0-9]{64}$/.test(head.sha256) ||
+    head.serial !== 1 ||
+    head.lineage !== after.lineage ||
+    !uuid.test(after.lineage) ||
+    after.lineage === before.lineage ||
+    !isDeepStrictEqual({ ...before, serial: 1, lineage: after.lineage }, after)
+  )
+    throw new Error(
+      "Expected the first committed copy of the protected backup. Keep writers fenced.",
+    );
+  const receipt = {
+    workspace,
+    local: { lineage: before.lineage, serial: before.serial, sha256: hash(raw) },
+    cloud: {
+      lineage: after.lineage,
+      serial: after.serial,
+      sha256: head.sha256,
+      version: data[0].id,
+    },
+  };
+  if (!existsSync(privatePath("migration.json"))) save("migration.json", JSON.stringify(receipt));
+  else if (!isDeepStrictEqual(receipt, JSON.parse(read("migration.json"))))
+    throw new Error("State identity changed since cutover. Keep writers fenced.");
+  console.log(
+    "Verified initial cloud state and saved both identities in the private migration receipt.",
+  );
 }
 
 if (step === "init") init();
@@ -317,7 +418,10 @@ else {
   const stat = lstatSync(vault);
   if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0)
     throw new Error("Expected a private operator directory.");
-  if (existsSync(privatePath("revoked")) && !["cutover", "verify", "gateway"].includes(step))
+  if (
+    existsSync(privatePath("revoked")) &&
+    !["org-owner", "cutover", "verify", "gateway"].includes(step)
+  )
     throw new Error("Day-zero access has ended.");
   if (["infra", "seed", "deploy", "domain"].includes(step) && existsSync(join(root, "org.tf")))
     throw new Error("Organization configuration is already active.");
@@ -335,22 +439,35 @@ else {
       read("worker.json");
       apply("domain.tf");
       break;
-    case "org":
+    case "org-owner":
+    case "org": {
       if (!existsSync(join(root, "domain.tf")))
         throw new Error("Configure the Worker domain first.");
-      if (bindings().APP_ORIGIN !== JSON.parse(read("seeded")).APP_ORIGIN)
+      const env = bindings();
+      if (env.APP_ORIGIN !== JSON.parse(read("seeded")).APP_ORIGIN)
         throw new Error("Unexpected bootstrap host.");
-      apply("org.tf", read("boot"));
-      await revoke();
+      if (step === "org-owner") {
+        apply("org.tf", await revokeAsOwner(env));
+        break;
+      }
+      const expiry = Number(JSON.parse(read("worker.json")).BOOTSTRAP_TOKEN_EXPIRES_AT);
+      if (!Number.isSafeInteger(expiry) || expiry <= Date.now() / 1000 + 300)
+        throw new Error(
+          "Less than five minutes of bootstrap access left. Use org-owner to recover.",
+        );
+      const token = read("boot");
+      apply("org.tf", token);
+      await revoke(token);
       break;
+    }
     case "revoke":
-      await revoke();
+      await revoke(read("boot"));
       break;
     case "cutover":
       await cutover(bindings());
       break;
     case "verify":
-      verify();
+      await verify();
       break;
     case "gateway": {
       const path = privatePath("gateway.json");
