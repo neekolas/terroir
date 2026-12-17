@@ -35,10 +35,10 @@ const workflowStartLimit = 2 * 60 * 60_000;
 
 // A person may approve or cancel a run started by GitHub. Preserve the
 // actual decision actor and identify the originating workflow separately.
-function workflowSource(r: RunRecord) {
+function workflowSource(r: RunRecord, eventTime?: string) {
   const { admission } = r.creator as Principal & { admission?: Admission };
   if (r.creator.kind !== "ci" || !admission) return;
-  const at = r.timestamps[r.status.replaceAll("_", "-") + "-at"];
+  const at = eventTime ?? r.timestamps[r.status.replaceAll("_", "-") + "-at"];
   return {
     repository: admission.claims.repository,
     ref: admission.claims.ref,
@@ -176,6 +176,20 @@ export class RunDO extends DurableObject<Env> {
     // executor drains. Keep both decisions and their distinct actors.
     for (;;) {
       const r = this.current();
+      if (r.pendingPlanEvent) {
+        // Confirmation can race a lost audit reply. Keep the original plan
+        // timestamp and deduplicate by run even after the apply is underway.
+        await audit(this.env, r.creator, "run.planned", r.id, {
+          eventId: r.id,
+          receiptId: r.plan.id,
+          workspaceId: r.workspaceId,
+          ...workflowSource(r, r.plan.finishedAt),
+        });
+        const fresh = this.current();
+        delete fresh.pendingPlanEvent;
+        this.save(fresh);
+        continue;
+      }
       const pending = r.decisions?.find((d) => !d.published);
       if (!pending) return;
       await audit(this.env, pending.actor, "run." + pending.action, r.id, {
@@ -381,7 +395,9 @@ export class RunDO extends DurableObject<Env> {
         await this.finishStopped(r);
         return;
       }
-      if (r.decisions?.some((d) => !d.published)) {
+      // A failing notification must not keep an expired plan in the queue.
+      const due = waiting(r) && Date.now() >= (r.decisionDeadline ?? 0);
+      if (!due && (r.pendingPlanEvent || r.decisions?.some((d) => !d.published))) {
         await this.publishDecisions();
         r = this.current();
         if (r.stop) {
@@ -545,14 +561,10 @@ export class RunDO extends DurableObject<Env> {
         deadline: Date.now() + (fresh.approvalDays ?? 7) * day,
       });
       if (fresh.status === "confirmed") fresh.confirmedBy = fresh.creator;
+      if (waiting(fresh)) fresh.pendingPlanEvent = true;
     } else transition(fresh, { type: "applied" });
     this.save(fresh);
     await this.wake();
-    if (waiting(fresh))
-      await audit(this.env, fresh.creator, "run.planned", fresh.id, {
-        workspaceId: fresh.workspaceId,
-        ...workflowSource(fresh),
-      });
   }
   private async finishStopped(r: RunRecord) {
     const store = workspace(this.env, r.workspaceId);
