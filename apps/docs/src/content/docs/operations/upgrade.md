@@ -19,13 +19,7 @@ unset TF_CLI_CONFIG_FILE TF_WORKSPACE TF_DATA_DIR
 node "$bootstrap" status "$platform"
 ```
 
-Require `managed` or `managed without backup`. Retain `migration.json` and at least one of `org.sha256` or `before.tfstate`. If both proofs survive, they must agree. For lost backend metadata, [restore the original operator root](https://github.com/neekolas/terroir/blob/main/infra/bootstrap/README.md#deploy-a-release-or-gateway-change). Stop on a migration prompt.
-
-For earlier installations, resolve these issues before deploying.
-
-- For roots created before `terraform_data.installation_identity`, compare the original inputs with receipts, deployed bindings and live Access policy. [Adopt the guard](https://github.com/neekolas/terroir/blob/main/infra/bootstrap/README.md#choose-the-installation-identity) separately. Expect just the guard and a clean follow-up plan. Stop if a previously adopted guard is missing.
-- If the runner still has `Account API Tokens Write`, [replace the infrastructure token](https://github.com/neekolas/terroir/blob/main/infra/bootstrap/README.md#replace-an-infrastructure-token) with one that only reads token metadata before admitting further runs.
-- Confirm migration `0011` is installed so maintenance is available. On builds before timestamped receipts, finish or discard outstanding plans and empty the queue. Before migration `0013`, [check project names for case collisions](https://github.com/neekolas/terroir/blob/main/apps/control-plane/MAINTENANCE.md#prerelease-project-names) and resolve them while preserving project IDs.
+Require `managed` or `managed without backup`. Retain `migration.json` and `org.sha256`. The installer checks both. If you keep `before.tfstate`, its digest must agree too. For lost backend metadata, [restore the original operator root](https://github.com/neekolas/terroir/blob/main/infra/bootstrap/README.md#deploy-a-release-or-gateway-change). Stop on a migration prompt.
 
 ## 2. Pause new work as the owner
 

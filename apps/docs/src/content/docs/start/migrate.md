@@ -66,13 +66,13 @@ env -i PATH="$PATH" HOME="$platform.private" CHECKPOINT_DISABLE=1 \
 
 Expect zero changes and no approval prompt. Stop if any change appears. Never add `-auto-approve` or supply `TF_VAR_management_token`. The runner supplies a short-lived Terroir token per phase. Plan access to Terroir is read-only. The Cloudflare credential in state still has write access.
 
-Preserve the initialized `$platform/.terraform` locally. Keep independent seed escrow and encrypted copies of `seeded`, the original `backend.tf`, `org.sha256` and `migration.json`. After the head, marker, offline recovery and zero-change run all pass, retire local state copies securely. **Keep `before.tfstate` if an older root lacks `org.sha256`.** Releases require at least one original local proof.
+Preserve the initialized `$platform/.terraform` locally. Keep independent seed escrow and encrypted copies of `seeded`, the original `backend.tf`, `org.sha256` and `migration.json`. After the head, marker, offline recovery and zero-change run all pass, retire local state copies securely. Releases require the original `org.sha256` to match `migration.json`.
 
 ## 5. Enable protected main pushes
 
 1. Commit only the reviewed generated root to a dedicated repository. Protect `main`, workflow changes and the deployment environment. Keep the push job disabled.
-2. Fill in `bootstrap_push` in `org.tf` with the repository, numeric repository and owner IDs, workflow filename and environment. Follow the [GitHub OIDC guide](/runs/github/). Review and merge this change.
-3. From the reviewed revision in the operator root, repeat the remote `apply` above. Expect only the `bootstrap-main` queue grant. Review the linked plan and approve that exact change as the organization owner in Terroir.
+2. Uncomment the `main` rule inside `module "bootstrap_github"` in `org.tf` and fill it in with the repository, numeric repository and owner IDs, workflow filename and environment. Follow the [GitHub OIDC guide](/runs/github/). Review and merge this change.
+3. From the reviewed revision in the operator root, repeat the remote `apply` above. Expect only the `platform-bootstrap/main` queue grant. Review the linked plan and approve that exact change as the organization owner in Terroir.
 4. Repeat `apply` once more. Require zero changes before enabling the protected push job. Verify its first plan also shows zero changes. Revoke the isolated owner login when done.
 
 The job publishes a plan and run link, then exits. An owner approves changes in Terroir. Keep PR trust, speculative runs, unattended triggers and auto-apply disabled for this workspace.

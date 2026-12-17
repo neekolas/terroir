@@ -70,13 +70,15 @@ node "$bootstrap" probe "$platform"
 
 Confirm discovery and ping succeed, an invalid bearer gets HTTP 401 and anonymous browser, OAuth consent, browser API and WebSocket requests redirect to Access. Sign in as the owner. In the browser network panel, verify `/ws/org` upgrades with HTTP 101. Check that fallback hosts and previews are disabled. Preserve the [specific machine routes](https://github.com/neekolas/terroir/blob/main/infra/bootstrap/modules/terroir-cloudflare/access.tf). Never bypass Access for all of `/api/*`.
 
-## 5. Create the organization and revoke setup access
+## 5. Configure the organization and revoke setup access
 
-Review `$platform.private/org.tf`. Optionally use the [small organization example](/start/organization/). Leave automated trust off through migration.
+Review `$platform.private/org.tf`. Leave it in place for the installer. To include the [small organization example](/start/organization/), copy it into the generated root now. Leave automated trust off through the initial state transfer.
 
 ```sh
 node "$bootstrap" org "$platform"
 ```
+
+Check the plan before approving. Expect one import for the installed organization and four creates, or 19 creates with the example. Stop on unexpected changes or deletions.
 
 Expect `applied`. The installer creates the `platform-bootstrap` project and workspace, sets the sensitive `CLOUDFLARE_API_TOKEN` variable, records the local state digest and revokes the Terroir setup credential. Revoke the **temporary operator token** at Cloudflare, then unset it.
 
