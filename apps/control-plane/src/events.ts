@@ -327,7 +327,7 @@ export class AuditSinkDO extends DurableObject<Env> {
 
 export function registerEvents(app: App) {
   app.get("/api/internal/audit", async (c) => {
-    await requirePermission(c, "owner");
+    await requirePermission(c, "audit:read");
     const before = c.req.query("before");
     if (before !== undefined && !/^\d{1,15}\.\d{1,15}$/.test(before))
       fail(400, "Invalid audit cursor");

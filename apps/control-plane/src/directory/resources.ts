@@ -37,7 +37,7 @@ export async function organization(c: Ctx) {
       "user-tokens-enabled": true,
       permissions: {
         "can-create-project": allowed.has("admin"),
-        "can-create-team": allowed.has("owner"),
+        "can-create-team": allowed.has("manage-teams"),
         "can-create-workspace": allowed.has("create-workspaces"),
         "can-update": allowed.has("admin"),
         "can-update-api-token": allowed.has("tokens"),
