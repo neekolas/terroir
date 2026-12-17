@@ -218,6 +218,12 @@ export async function present(
   const p = c.var.principal,
     env = c.env;
   async function sharedOutputs(row: Entry, rels: Row) {
+    // tfe_outputs derives its resource ID from both names even when
+    // include=outputs is the only permitted projection.
+    const org = ref("organizations", env.ORG_NAME);
+    rels.organization = { data: org };
+    if (!wants("organization") && !wants("project.organization"))
+      include({ ...org, attributes: { name: env.ORG_NAME } });
     const outputs = await workspaceOutputs(env, row.id, p);
     rels.outputs = { data: refs(outputs) };
     outputs.forEach(include);
