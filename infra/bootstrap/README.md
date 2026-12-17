@@ -31,6 +31,7 @@ Use one operator at a time. `status` reads the configuration, Terraform backend,
 | Organization applied                    | `cutover` checks the local state hash, a matching empty destination and owner revocation before starting migration.                                                       |
 | Migration started                       | Resume under a fence if interrupted. Only `verify` may complete it.                                                                                                       |
 | Managed                                 | Use `release` or `gateway` under a verified drain. Day-zero commands are closed.                                                                                          |
+| Managed without backup                  | The local state copy has been retired. Releases require the original organization digest and migration receipt. Initial verification is closed.                           |
 | Uncertain write or conflicting evidence | Stop and reconcile. See recovery below.                                                                                                                                   |
 
 ### Provision the service
@@ -63,7 +64,7 @@ This adds `org.tf` and configures the live service using the official TFE provid
 - An interrupted organization apply can leave resources outside Terraform state. Reconcile those resources and review the next plan before continuing with `org-owner`. Only a successful apply records the local state digest in `org.sha256`.
 - If setup succeeded but the revocation response was lost or an owner already revoked the credential, proceed to cutover. It confirms revocation as an owner, independently of the local receipt.
 - If the two-hour credential expired or was revoked before the organization apply finished, inspect local state and reconcile any partial changes. The helper stops a new `org` apply with less than five minutes left. With the temporary Cloudflare operator credential still available, run `node "$bootstrap" org-owner "$platform"`. This uses an owner login to revoke day-zero access before the interactive organization apply. No bootstrap credential is renewed. Only use this recovery path before migration starts.
-- If the isolated login is stale or belongs to a member, run `HOME="$platform.private" terraform login tf.example.org` with the installation hostname and sign in as the owner. Confirm the owner identity before authorizing. Revoke any superseded login in Terroir.
+- The installer creates the isolated login directory on new installs and repairs a missing directory on older installs. It expects `$platform.private` and its `.terraform.d` directory to be private to the operator (0700), with a private credentials file (0600). Inspect any unexpected ownership or links before continuing. If the isolated login is stale or belongs to a member, run `HOME="$platform.private" terraform login tf.example.org` with the installation hostname and sign in as the owner. Confirm the owner identity before authorizing. Revoke any superseded login in Terroir.
 
 After a successful organization apply revoke the temporary Cloudflare operator token at its issuer and remove it from the environment.
 
@@ -79,9 +80,24 @@ node "$bootstrap" verify "$platform"
 
 On an empty destination [Terraform 1.17.3 creates a new cloud lineage at serial 1](https://github.com/hashicorp/terraform/blob/v1.17.3/internal/cloud/state.go#L179-L201). The helper accepts this transition only for the first migration. It requires a single finalized version with its recovery marker published. It compares all state content apart from lineage and serial, treating Terraform’s check maps as unordered. It records both lineages, serials, SHA-256 digests and the cloud version ID in `$platform.private/migration.json`. Run `verify` again before other writes. It requires the same receipt and initial state. Use the new cloud identity for all subsequent operations. Never apply the first-migration exception to a restore or subsequent migration.
 
-Preserve the backup and local state files until the live head, recovery marker, offline recovery and a zero-change normal remote plan have all been checked. If interrupted after backend substitution, inspect both heads under a fence before resuming `terraform init` with `HOME="$platform.private"`. The original backend file and backup are in that private directory. Never restart the installation to recover a partial migration.
+If interrupted after backend substitution, inspect both heads under a fence before resuming `terraform init -lockfile=readonly` in the generated root with `HOME="$platform.private"`. The original backend file and backup are in that private directory. Never restart the installation to recover a partial migration.
 
-Commit the generated root only after auditing the file list. Include `installation.auto.tfvars`, `backend.tf`, the inline modules and the provider lock. Exclude all private paths, state, backups, plans, CLI credentials and logs. Revoke the isolated owner login when finished.
+### Verify self-management
+
+Keep other writers fenced. Check the live head, recovery marker and [offline recovery](#lockout). Audit the files that will be uploaded from the generated root. Include `installation.auto.tfvars`, `backend.tf`, the inline modules, `.terraformignore` and the provider lock. Exclude all private paths, state, backups, plans, CLI credentials and logs.
+
+Use the isolated owner login to start a normal remote run. A plain `terraform plan` would request a speculative run, which this workspace denies. Run the following command from the Terroir checkout.
+
+```sh
+env -i PATH="$PATH" HOME="$platform.private" CHECKPOINT_DISABLE=1 \
+  terraform -chdir="$platform" apply
+```
+
+Expect zero changes and no approval prompt. Stop and investigate any proposed change. Never pass `-auto-approve` or supply a management token for this run.
+
+Keep the operator root, independent key escrow and encrypted copies of the private receipts (`seeded`, `backend.tf`, `org.sha256` and `migration.json`). After verifying the live head, recovery marker, offline recovery and zero-change run, you can remove `$platform.private/before.tfstate` and retire local state backups. Preserve the initialized backend metadata in `$platform/.terraform`. If an older installation lacks `org.sha256`, preserve `before.tfstate` or restore the original digest from a trusted backup. Releases compare all surviving local digests against the receipt and verify both the original version and current head online. Missing both local proofs or conflicting evidence stops the release.
+
+Commit the reviewed generated root. Before the first automated run, configure protection for its repository, workflow and environment. Uncomment and fill in `bootstrap_push` in `org.tf`. Review and merge that configuration with the push job still disabled. From the reviewed revision, repeat the command above. Expect only the `bootstrap-main` queue grant. Review the linked run and approve that exact change as an owner in Terroir. Run the command once more and verify zero changes before enabling the push job. Revoke the isolated owner login when finished.
 
 ## Day two
 
@@ -96,6 +112,8 @@ Commit the generated root only after auditing the file list. Include `installati
 **Drain before updating either Worker or the runner image.** Follow [the maintenance procedure](../../apps/control-plane/MAINTENANCE.md). Enable maintenance as a human owner, poll until all workspaces are clear and keep admission closed throughout rollout. Deferred Durable Object updates and gradual container rollout still require a drain.
 
 Use the verified operator root and its private receipts. Refresh the isolated owner login with `HOME="$platform.private" terraform login tf.example.org` for the installation hostname. Supply the separate release token as `CLOUDFLARE_API_TOKEN`. Both commands check the original migration version, current lineage, recovery marker and drained maintenance revision.
+
+If the cloud backend metadata was lost after a verified migration, restore the reviewed root and its private receipts. Confirm the original cloud workspace and current head under a fence. With no local state present, run `HOME="$platform.private" terraform -chdir="$platform" init -lockfile=readonly`. Stop on any migration prompt. Confirm `status` reports a managed installation before proceeding.
 
 - `node "$bootstrap" release "$platform"` builds the UI, applies pending D1 migrations and deploys the control plane and runner image. It uses the current Terraform settings and retains existing Worker secrets without another bootstrap upload.
 - For a gateway update, inspect `terraform output -json gateway_manifest` and revoke all existing grants first. `node "$bootstrap" gateway "$platform"` deploys the manifest and checks the reported digest. Compare `node apps/oidc-gateway/digest.ts "$platform.private/gateway.json"` independently. An owner must verify a live exchange before enabling each grant. Do not reuse issued credentials after revocation.

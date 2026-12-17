@@ -55,11 +55,29 @@ const cloud = () => {
   return { ...base, CLOUDFLARE_API_TOKEN: token };
 };
 
+function checkPrivate(path: string, kind: "directory" | "file") {
+  const stat = lstatSync(path);
+  const expected = kind === "directory" ? stat.isDirectory() : stat.isFile();
+  if (!expected || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0)
+    throw new Halt("Expected a private operator " + kind + " at " + path);
+}
+
+const credentials = ".terraform.d/credentials.tfrc.json";
+function prepareLogin() {
+  // With checkpoint disabled, Terraform 1.17.3 writes a temporary file
+  // here on login without creating the parent directory first.
+  const directory = privatePath(".terraform.d");
+  if (!existsSync(directory)) mkdirSync(directory, { mode: 0o700 });
+  checkPrivate(directory, "directory");
+  if (has(credentials)) checkPrivate(privatePath(credentials), "file");
+}
+
 function init() {
   if (existsSync(root) || existsSync(vault))
     throw new Halt("Choose a new path for the repository and its private sibling.");
   mkdirSync(root, { mode: 0o700 });
   mkdirSync(vault, { mode: 0o700 });
+  prepareLogin();
   save(".gitignore", "*\n");
   cpSync(template, root, {
     recursive: true,
@@ -308,9 +326,13 @@ async function revoke({ APP_ORIGIN }: Bindings, token: string) {
 
 function ownerToken(env: Bindings): string {
   const hostname = new URL(env.APP_ORIGIN).hostname;
-  const path = ".terraform.d/credentials.tfrc.json";
-  if (!has(path)) terraform(["login", hostname]);
-  const auth = JSON.parse(read(path)).credentials?.[hostname]?.token;
+  const stored = () => JSON.parse(read(credentials)).credentials?.[hostname]?.token;
+  let auth = has(credentials) && stored();
+  if (!auth) {
+    terraform(["login", hostname]);
+    checkPrivate(privatePath(credentials), "file");
+    auth = stored();
+  }
   if (typeof auth !== "string" || !auth.startsWith("tfc_u_"))
     throw new Halt("Missing owner login for this host.");
   return auth;
@@ -402,10 +424,11 @@ async function verify() {
     !Number.isSafeInteger(before.serial)
   )
     throw new Halt("Unexpected bootstrap backup.");
+  const auth = ownerToken(env);
   const after = capture(["state", "pull"]);
   const response = await request(
     env.APP_ORIGIN + "/api/v2/workspaces/" + workspace + "/state-versions",
-    ownerToken(env),
+    auth,
   );
   if (!response.ok) throw new Halt("Unable to verify bootstrap history.");
   const { meta, data } = (await response.json()) as {
@@ -425,6 +448,7 @@ async function verify() {
     head.lineage !== after.lineage ||
     !uuid.test(after.lineage) ||
     after.lineage === before.lineage ||
+    (has("org.sha256") && hash(raw) !== read("org.sha256")) ||
     !isDeepStrictEqual({ ...before, serial: 1, lineage: after.lineage }, after)
   )
     throw new Halt(
@@ -455,9 +479,7 @@ type Resource = {
   instances: { attributes: Record<string, string> }[];
 };
 function observe() {
-  const stat = lstatSync(vault);
-  if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0)
-    throw new Halt("Expected a private operator directory.");
+  checkPrivate(vault, "directory");
   const source = installed("backend.tf") ? readFileSync(join(root, "backend.tf"), "utf8") : "";
   const backend = backendType();
   const state =
@@ -520,13 +542,18 @@ function observe() {
   };
 }
 
-async function release(env: Bindings) {
-  const auth = ownerToken(env);
+async function release() {
+  const auth = ownerToken(JSON.parse(read("seeded")));
+  const env = checkedBindings(true);
   const receipt = JSON.parse(read("migration.json"));
-  const before = read("before.tfstate");
+  // Once verified, the org apply digest can stand in for the raw local state.
+  // Check both when both survive. Older vaults may retain only the backup.
+  const localDigest = has("before.tfstate") ? hash(read("before.tfstate")) : read("org.sha256");
   const workspace = capture(["output", "-json", "workspace_ids"])["platform-bootstrap"];
   if (
-    hash(before) !== receipt.local.sha256 ||
+    !/^[a-f0-9]{64}$/.test(localDigest) ||
+    localDigest !== receipt.local.sha256 ||
+    (has("org.sha256") && localDigest !== read("org.sha256")) ||
     workspace !== receipt.workspace ||
     !/^ws-[\w-]+$/.test(workspace) ||
     receipt.cloud.serial !== 1 ||
@@ -597,14 +624,16 @@ async function main() {
     return;
   }
   const { phase, workspace, next, summary } = observe();
+  const managed = phase === "managed" || phase === "managed without backup";
   if (step === "status") return console.log("Local evidence indicates", summary);
   if (!next.includes(step)) {
     if (step === "org" && phase === "recovery")
       throw new Halt("Use org-owner to recover after inspecting the local apply.");
-    if (step === "cutover" && ["managed", "verifying", "inspect migration"].includes(phase))
+    if (step === "cutover" && (managed || ["verifying", "inspect migration"].includes(phase)))
       throw new Halt("Migration already started. Inspect both heads before resuming.");
     throw new Halt("Command unavailable. Local evidence indicates " + summary);
   }
+  prepareLogin();
   switch (step) {
     case "infra":
       if (phase === "provisioned")
@@ -627,7 +656,7 @@ async function main() {
       break;
     }
     case "probe":
-      await probe(checkedBindings(phase === "managed"));
+      await probe(checkedBindings(managed));
       console.log("Verified discovery, ping, invalid bearer denial and Access redirects.");
       break;
     case "org-owner":
@@ -658,7 +687,7 @@ async function main() {
       break;
     case "gateway":
     case "release":
-      await release(checkedBindings(true));
+      await release();
       break;
     default:
       throw new Halt("Unknown bootstrap command.");
