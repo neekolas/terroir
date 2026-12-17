@@ -54,7 +54,7 @@ stateDiagram-v2
     granted --> waiting : lost eligibility
     granted --> dispatched : fence and bind
     dispatched --> granted : transfer plan position to new apply receipt
-    dispatched --> closing : revoke apply authority
+    dispatched --> closing : revoke phase authority
     waiting --> closed
     granted --> closed
     dispatched --> closed

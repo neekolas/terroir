@@ -91,6 +91,22 @@ export class WorkspaceDO extends Admission {
   lockGeneration() {
     return this.holder?.generation ?? null;
   }
+  // tfe_workspace_run treats one particular error as successful destruction.
+  // Decide on a single actor turn, including pending and historical evidence.
+  canSkipEmptyDestroy() {
+    return this.guardAdmission(
+      (draining) =>
+        !draining &&
+        !this.busy() &&
+        !this.current &&
+        this.generation() === 0 &&
+        !this.kv.get(refused) &&
+        ![...this.kv.list({ prefix: "pending:", limit: 1 })].length &&
+        !this.hasRecord("configuration-publications") &&
+        !this.hasRecord("latest-configuration") &&
+        !this.hasRecord("committed-configuration"),
+    );
+  }
   unlock(actor: Principal, force: boolean, expectedGeneration: string | null) {
     return this.tx(() => {
       const lock = this.holder;

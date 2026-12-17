@@ -170,13 +170,26 @@ export async function startRun(
   return record;
 }
 
-export async function defaultConfiguration(env: Env, ws: string, committedOnly = false) {
+export async function defaultConfiguration(
+  env: Env,
+  ws: string,
+  committedOnly: boolean,
+  destroyRequester?: Principal,
+) {
   const store = workspace(env, ws);
   const committed = (await read<string>(store, "committed-configuration")).value;
   const selected = committedOnly
     ? committed
     : ((await read<string>(store, "latest-configuration")).value ?? committed);
-  if (!selected) fail(422, "No configuration is available for this workspace");
+  if (!selected) {
+    if (!committedOnly && destroyRequester && destroyRequester.kind !== "ci") {
+      await authorize(env, destroyRequester, "queue", ws);
+      const info = await remoteWorkspace(env, ws);
+      if (!info.bootstrap && info.allowDestroyPlan && (await store.canSkipEmptyDestroy()))
+        fail(422, "Configuration version is missing");
+    }
+    fail(422, "No configuration is available for this workspace");
+  }
   return configuration(env, selected);
 }
 

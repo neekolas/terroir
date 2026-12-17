@@ -6,6 +6,10 @@ export interface Versioned<T> {
   value: T | null;
 }
 export class Records extends DurableObject<Env> {
+  // A tombstone still proves that a writer visited this key.
+  protected hasRecord(key: string) {
+    return this.ctx.storage.kv.get("record:" + key) !== undefined;
+  }
   async readRecord<T>(key: string): Promise<Versioned<T>> {
     return (
       (await this.ctx.storage.get<Versioned<T>>("record:" + key)) ?? { version: 0, value: null }

@@ -174,16 +174,27 @@ export function registerRuns(app: App) {
     }>();
     const rels = data?.relationships;
     const ws = rels?.workspace?.data?.id;
-    const cv = rels?.["configuration-version"]?.data?.id;
-    if (typeof ws !== "string" || (cv !== undefined && typeof cv !== "string"))
+    // go-tfe sends {data: null} when no configuration is selected.
+    const relation = rels?.["configuration-version"];
+    const cv = relation?.data?.id;
+    if (
+      typeof ws !== "string" ||
+      (relation !== undefined && relation?.data !== null && typeof cv !== "string")
+    )
       fail(422, "Workspace and configuration IDs required");
     await requirePermission(c, "runs:read", ws);
     // The browser promises the last committed configuration. The public TFC
     // endpoint defaults to the latest non-speculative, non-provisional upload.
     const browser = new URL(c.req.url).pathname.startsWith("/api/internal/");
-    const config = cv
-      ? await configuration(c.env, cv)
-      : await defaultConfiguration(c.env, ws, browser);
+    const config =
+      cv !== undefined
+        ? await configuration(c.env, cv)
+        : await defaultConfiguration(
+            c.env,
+            ws,
+            browser,
+            data?.attributes?.["is-destroy"] === true ? c.var.principal : undefined,
+          );
     const key = c.req.header("Idempotency-Key");
     const runId = key
       ? "run-" + (await sha256(JSON.stringify([c.var.principal.id, ws, key])))
