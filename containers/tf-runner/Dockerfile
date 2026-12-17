@@ -10,6 +10,9 @@ WORKDIR /opt/runner
 COPY packages/runner-port/src ./packages/runner-port/src
 COPY containers/tf-runner/install.sh ./
 COPY containers/tf-runner/src ./containers/tf-runner/src
+# A private checkout can supply root-owned 0600 files. Keep code readable
+# and immutable for the unprivileged daemon regardless of the build umask.
+RUN chmod -R a=rX /opt/runner
 USER node
 ENV TERROIR_CONTAINER=1
 EXPOSE 8080
