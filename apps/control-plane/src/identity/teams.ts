@@ -22,7 +22,24 @@ async function guard(c: Ctx, permission: "manage-teams" | "owner") {
   if (c.req.method === "GET" && c.var.principal.kind === "management") return;
   await requirePermission(c, permission);
 }
-const links = (type: string, ids: string[]) => ({ data: ids.map((id) => ({ id, type })) });
+// POST has request order and GET has database order. Both describe the same set.
+const links = (type: string, ids: string[]) => ({
+  data: ids.toSorted().map((id) => ({ id, type })),
+});
+function includes(c: Ctx, ...allowed: string[]) {
+  const requested = new Set(c.req.queries("include")?.flatMap((s) => s.split(",").filter(Boolean)));
+  for (const name of requested) if (!allowed.includes(name)) fail(400, "Invalid include parameter");
+  return requested;
+}
+
+function directoryResponse<T>(
+  c: Ctx,
+  items: T[],
+  single: boolean,
+  include: (page: T[]) => unknown[] | undefined,
+) {
+  return single ? json(items[0], 200, { included: include(items) }) : list(c, items, include);
+}
 function user(m: Member) {
   // A membership can exist before an Access subject has claimed it.
   return {
@@ -125,6 +142,7 @@ async function teams(c: Ctx) {
   const current = groups.find((t) => t.id === teamId);
   if (teamId && !current) fail(404, "Team not found");
   if (method === "GET") {
+    const requested = includes(c, "users", "organization-memberships");
     const names = c.req.queries("filter[names]")?.flatMap((n) => n.split(","));
     const query = c.req.query("q")?.toLowerCase();
     const selected = current
@@ -134,13 +152,17 @@ async function teams(c: Ctx) {
             (!names || names.includes(t.name)) && (!query || t.name.toLowerCase().includes(query)),
         );
     const resources = selected.map((t) => teamResource(c, t, teamUsers(t.id)));
-    const memberIds = new Set(selected.flatMap((t) => teamUsers(t.id)));
-    const members = users.filter((m) => memberIds.has(m.id));
-    const included = [
-      ...members.map(user),
-      ...members.map((m) => membership(c, m, userTeams(m.id))),
-    ];
-    return current ? json(resources[0], 200, { included }) : list(c, resources, included);
+    return directoryResponse(c, resources, !!current, (page) => {
+      if (!requested.size) return;
+      const memberIds = new Set(page.flatMap((t) => teamUsers(t.id)));
+      const members = users.filter((m) => memberIds.has(m.id));
+      return [
+        ...(requested.has("users") ? members.map(user) : []),
+        ...(requested.has("organization-memberships")
+          ? members.map((m) => membership(c, m, userTeams(m.id)))
+          : []),
+      ];
+    });
   }
   if (method === "DELETE") {
     const [deleted] = await session.batch([
@@ -199,28 +221,34 @@ async function members(c: Ctx) {
   const memberId = c.req.param("membership");
   if (!memberId) checkOrg(c);
   const session = c.var.db;
-  const { users, userTeams, groups } = await directory(c);
+  const { users, userTeams, groups, teamUsers } = await directory(c);
   const current = users.find((m) => m.id === memberId);
   if (memberId && !current) fail(404, "Membership not found");
   if (c.req.method === "GET") {
-    if (current)
-      return json(membership(c, current, userTeams(current.id)), 200, {
-        included: [user(current)],
-      });
+    const requested = includes(c, "user", "teams");
     const emails = c.req.queries("filter[email]")?.flatMap((s) => s.toLowerCase().split(","));
     const query = c.req.query("q")?.toLowerCase();
     const status = c.req.query("filter[status]");
-    const selected = users.filter(
-      (m) =>
-        (!emails || emails.includes(m.email)) &&
-        (!query || m.email.includes(query)) &&
-        (!status || membershipState(m) === status),
-    );
-    return list(
-      c,
-      selected.map((m) => membership(c, m, userTeams(m.id))),
-      selected.map(user),
-    );
+    const selected = current
+      ? [current]
+      : users.filter(
+          (m) =>
+            (!emails || emails.includes(m.email)) &&
+            (!query || m.email.includes(query)) &&
+            (!status || membershipState(m) === status),
+        );
+    const resources = selected.map((m) => membership(c, m, userTeams(m.id)));
+    return directoryResponse(c, resources, !!current, (page) => {
+      if (!requested.size) return;
+      const memberIds = new Set(page.map((m) => m.id));
+      const teamIds = new Set(page.flatMap((m) => userTeams(m.id)));
+      return [
+        ...(requested.has("user") ? selected.filter((m) => memberIds.has(m.id)).map(user) : []),
+        ...(requested.has("teams")
+          ? groups.filter((t) => teamIds.has(t.id)).map((t) => teamResource(c, t, teamUsers(t.id)))
+          : []),
+      ];
+    });
   }
   if (c.req.method === "DELETE") {
     if (!current || current.email === c.env.OWNER_EMAIL.toLowerCase())

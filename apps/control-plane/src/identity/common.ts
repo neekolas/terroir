@@ -73,16 +73,17 @@ export async function payload(c: Ctx): Promise<Row> {
 export function checkOrg(c: Ctx) {
   if (c.req.param("org") !== c.env.ORG_NAME) fail(404, "Organization not found");
 }
-export function list<T>(c: Ctx, items: T[], included?: unknown[]) {
+export function list<T>(c: Ctx, items: T[], include?: (data: T[]) => unknown[] | undefined) {
   const page = Number(c.req.query("page[number]") ?? 1);
   const size = Number(c.req.query("page[size]") ?? 20);
   if (!Number.isSafeInteger(page) || page < 1 || !Number.isInteger(size) || size < 1 || size > 1000)
     fail(400, "Invalid page");
+  const data = items.slice((page - 1) * size, page * size);
   return c.json(
     {
-      data: items.slice((page - 1) * size, page * size),
+      data,
       meta: pageMeta(page, size, items.length),
-      included,
+      included: include?.(data),
     },
     200,
     { "Content-Type": mediaType },
