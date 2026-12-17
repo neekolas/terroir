@@ -44,6 +44,53 @@ Check the displayed checkpoint, enter a reason and type the workspace name. Retr
 - On a conflict or lost reply, reload the original run. Check for **Apply reconciled** or **Open retry** and read the latest checkpoint before acting again.
 - After adoption, verify the new **Current** version. Have an organization admin or owner confirm its `state.committed` event in **Audit log**. Resolve any resources missing from state.
 - Review the retry plan or run `terraform plan` from the initialized ordinary workspace. **Discard** any plan that would duplicate, replace or destroy resources unexpectedly. Use **Confirm & apply** only for reviewed changes.
-- For `platform-bootstrap`, use the [owner verification procedure](/start/migrate/). Speculative plans are disabled by default. Approve token management only for intentional team or organization token changes.
+- For `platform-bootstrap`, [review any retry](/runs/approvals/#make-one-decision) as the organization owner. Once it finishes or you discard it, [verify the existing workspace](#verify-an-existing-bootstrap-workspace).
 
 Resume other writers after a fresh plan shows no unexpected changes. Keep a record of the run IDs, checkpoint, inventory checks and decision.
+
+## Verify an existing bootstrap workspace
+
+Use this check after recovery, an upgrade or an approved platform change. It works after state advances past serial 1. Keep other writers paused independently. The installer’s `cutover` and `verify` commands are for the first migration only.
+
+From a trusted Terroir checkout with the [installation tools](/start/install/), substitute the original operator root and hostname. Keep shell tracing off.
+
+```sh
+umask 077
+platform="$HOME/platform-infra"
+host="tf.example.org"
+node tools/bootstrap/index.ts status "$platform"
+```
+
+Require `managed` or `managed without backup` before running the check. If you lost the backend metadata, sign in below, [restore the operator root](https://github.com/neekolas/terroir/blob/main/infra/bootstrap/README.md#deploy-a-release-or-gateway-change) and repeat `status`. Stop on any migration prompt.
+
+### Sign in as the owner
+
+Check that `$host` matches the installation. Confirm you own `$platform.private` and its `.terraform.d` directory (both mode `0700`). If `.terraform.d` is missing, create it with that mode. Keep `credentials.tfrc.json` at `0600`.
+
+In **API tokens → Personal**, note existing **Terraform CLI** entries. Avoid other CLI logins in the same minute so you can identify this one later. Sign in again even if the isolated home still contains a revoked token.
+
+```sh
+env -i PATH="$PATH" HOME="$platform.private" CHECKPOINT_DISABLE=1 \
+  terraform login "$host"
+```
+
+On **Connect Terraform CLI?**, check the organization, email and `owner` role before choosing **Authorize CLI**. Confirm login succeeded. If you are starting an upgrade, return to [pause new work](/operations/upgrade/#2-pause-new-work-as-the-owner) now.
+
+### Check the remote run
+
+1. Wait until maintenance is off. Check that `backend.tf` points to the original host, organization and `platform-bootstrap`. Match the workspace ID and cloud lineage to `$platform.private/migration.json`. Check the **Current** version and digest against your [latest published record](/operations/backup/#save-the-recovery-evidence).
+2. Use the reviewed platform revision that matches the installation. Include the inline modules, `installation.auto.tfvars`, cloud backend, provider lock and `.terraformignore` in the upload. Exclude state, plans, backups, credentials and logs. Plan code can use the [Cloudflare write token](/reference/trust/#why-bootstrap-needs-stricter-controls) before approval.
+3. Start a normal remote run. This workspace rejects speculative `terraform plan` requests. Never pass `-auto-approve`, a saved plan or `TF_VAR_management_token`. **If Terraform asks for approval, answer `no`.**
+
+```sh
+env -i PATH="$PATH" HOME="$platform.private" CHECKPOINT_DISABLE=1 \
+  terraform -chdir="$platform" apply
+```
+
+Require `No changes.` and no approval prompt. Open the matching run ID under **platform-bootstrap → Runs**. Confirm **planned and finished** and an unchanged state version.
+
+On any change, error or lost reply, keep other writers paused and inspect that same run. [Discard](/runs/approvals/#make-one-decision) any pending verification plan. Never confirm a change during this check.
+
+### Revoke the isolated login
+
+When finished, including after a failed check, open **API tokens → Personal**. Match the **Terraform CLI** entry to your isolated login by **Created** time and choose **Revoke** only for that entry. If you cannot distinguish it from another login, stop and check `auth.cli_login` in **Audit log**. The installer’s `revoke` command only ends setup access. `terraform logout` only removes a local copy.

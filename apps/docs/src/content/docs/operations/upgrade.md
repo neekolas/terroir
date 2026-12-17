@@ -23,11 +23,9 @@ Require `managed` or `managed without backup`. Retain `migration.json` and `org.
 
 ## 2. Pause new work as the owner
 
-Refresh the isolated organization owner login. Automation credentials cannot change maintenance mode. The shell function below pipes its authorization header directly to curl. Use the exact installation hostname and keep shell tracing off.
+[Sign in as the owner](/operations/recovery/#sign-in-as-the-owner) once for this upgrade. Return here in the same shell before running the remote check. Automation credentials cannot change maintenance mode. Pause other writers independently through verification.
 
-```sh
-HOME="$platform.private" terraform login "$host"
-```
+The shell function below pipes its authorization header directly to curl. Use the exact installation hostname and keep shell tracing off.
 
 ```sh
 terroir_maintenance() {
@@ -95,4 +93,4 @@ terroir_maintenance --request PUT --header 'Content-Type: application/json' \
 unset CLOUDFLARE_API_TOKEN
 ```
 
-Revoke the isolated owner login in Terroir. Replan any discarded work and confirm a trusted zero-change run completes.
+Keep the isolated owner login for the [zero-change remote check](/operations/recovery/#check-the-remote-run). Revoke that login when finished. Resume other writers and replan discarded work only after the check passes.
