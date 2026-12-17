@@ -74,10 +74,13 @@ locals {
 }
 
 resource "restapi_object" "rule" {
-  for_each          = var.rules
-  path              = local.path
-  object_id         = local.ids[each.key]
-  create_path       = "${local.path}/${local.ids[each.key]}"
+  for_each    = var.rules
+  path        = local.path
+  object_id   = local.ids[each.key]
+  create_path = "${local.path}/${local.ids[each.key]}"
+  # Updating an object ID in place would leave the previous workspace's
+  # rule in effect. Delete the old rule before writing to a new address.
+  force_new         = [local.ids[each.key]]
   ignore_changes_to = ["id", "revision"]
   data = jsonencode({
     name                 = "${var.workspace.name}/${each.key}"
