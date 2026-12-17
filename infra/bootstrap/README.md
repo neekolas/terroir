@@ -86,9 +86,9 @@ The `developers` team starts empty. Add members in Permissions or bind a signed 
 
 ### Identify the owner login
 
-When Terraform opens **Connect Terraform CLI?**, check the organization, email and `owner` role. Note the public label, such as `Terraform CLI · 12AB-34CD-56EF`, before choosing **Authorize CLI**. If an older release shows no label, record the **Target** of this login’s `auth.cli_login` event in **Audit log** after signing in.
+When Terraform opens **Connect Terraform CLI?**, check the organization, email and `owner` role. Note the public label, such as `Terraform CLI · 12AB-34CD-56EF`, before choosing **Authorize CLI**.
 
-When finished, find the exact label under **API tokens → Personal**. For an older login or a duplicate label, match the `at-` ID under the description to the audit target. Stop if you cannot identify the login. Choose **Revoke** on the matching row and check the label and ID in the confirmation. The installer’s `revoke` command only ends setup access. `terraform logout` only removes a local copy.
+When finished, find the exact label under **API tokens → Personal**. If the label appears twice, match the `at-` ID under the description to **Target** on the corresponding `auth.cli_login` event in **Audit log**. Stop if you cannot identify the login. Choose **Revoke** on the matching row and check the label and ID in the confirmation. The installer’s `revoke` command only ends setup access. `terraform logout` only removes a local copy.
 
 ### Recover an interrupted setup
 

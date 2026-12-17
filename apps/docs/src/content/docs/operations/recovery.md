@@ -74,7 +74,7 @@ env -i PATH="$PATH" HOME="$platform.private" CHECKPOINT_DISABLE=1 \
   terraform login "$host"
 ```
 
-On **Connect Terraform CLI?**, check the organization, email and `owner` role. Note the public label, such as `Terraform CLI · 12AB-34CD-56EF`, before choosing **Authorize CLI**. Confirm login succeeded. If an older release shows no label, record the **Target** of this login’s `auth.cli_login` event in **Audit log**.
+On **Connect Terraform CLI?**, check the organization, email and `owner` role. Note the public label, such as `Terraform CLI · 12AB-34CD-56EF`, before choosing **Authorize CLI**. Confirm login succeeded.
 
 If you are starting an upgrade, return to [pause new work](/operations/upgrade/#2-pause-new-work-as-the-owner) now.
 
@@ -95,6 +95,6 @@ On any change, error or lost reply, keep other writers paused and inspect that s
 
 ### Revoke the isolated login
 
-When finished, including after a failed check, open **API tokens → Personal**. Find the exact label you noted at consent. For an older login or a duplicate label, match the `at-` ID under the description to **Target** on the corresponding `auth.cli_login` event in **Audit log**. Stop if you cannot identify the login.
+When finished, including after a failed check, open **API tokens → Personal**. Find the exact label you noted at consent. If the label appears twice, match the `at-` ID under the description to **Target** on the corresponding `auth.cli_login` event in **Audit log**. Stop if you cannot identify the login.
 
 Choose **Revoke** on that row and check the label and ID in the confirmation. The installer’s `revoke` command only ends setup access. `terraform logout` only removes a local copy.
