@@ -7,7 +7,9 @@ import { RunDO } from "../../apps/control-plane/src/runs/actor";
 import { sha256 } from "../../apps/control-plane/src/runs/model";
 import type { Phase } from "../../apps/control-plane/src/state/admission";
 import { WorkspaceDO } from "../../apps/control-plane/src/state/actor";
-import { id, type Env } from "../../apps/control-plane/src/platform";
+import type { WritingTicket } from "../../apps/control-plane/src/state/snapshot";
+import { withUpload } from "../../apps/control-plane/src/state/stream";
+import { id, type Env, type Principal } from "../../apps/control-plane/src/platform";
 
 const schema = readFileSync(
   new URL("../../apps/control-plane/migrations/0011_maintenance.sql", import.meta.url),
@@ -63,6 +65,7 @@ function host(db: DatabaseSync) {
         throw error;
       }
     },
+    getAlarm: async () => null,
     setAlarm: async () => {},
   };
   const ctx = {
@@ -77,11 +80,12 @@ function host(db: DatabaseSync) {
   return { ctx: ctx as unknown as DurableObjectState, work };
 }
 
-function workspace(db: DatabaseSync) {
+function workspaceHost(db: DatabaseSync) {
   db.exec(schema);
   const session = { prepare: (text: string) => ({ first: () => db.prepare(text).get() }) };
-  const env = { DB: { withSession: () => session } };
-  return new WorkspaceDO(host(db).ctx, env as unknown as Env);
+  const { ctx } = host(db);
+  const env = { DB: { withSession: () => session } } as unknown as Env;
+  return { env, open: () => new WorkspaceDO(ctx, env) };
 }
 
 // Poll a FIFO independently of the SQLite positions and persisted statuses.
@@ -103,7 +107,7 @@ test("only the FIFO head can mutate, and canceled or superseded receipts stay cl
   await fc.assert(
     fc.asyncProperty(fc.array(operation, { minLength: 1, maxLength: 10 }), async (commands) => {
       const db = new DatabaseSync(":memory:");
-      const q = workspace(db);
+      const q = workspaceHost(db).open();
       const fifo: Job[] = [];
       const terminal: Job[] = [];
       let generation = 0;
@@ -223,7 +227,7 @@ test("only the FIFO head can mutate, and canceled or superseded receipts stay cl
 // and resume the same approval, even when its Workflow already returned.
 test("a deferred apply keeps its approval across restart and resumes under the same fence", async () => {
   using db = new DatabaseSync(":memory:");
-  const q = workspace(db);
+  const q = workspaceHost(db).open();
   const { run, plan, apply } = job();
   assert.equal(await q.admit(run, "plan", plan), "granted");
   assert.equal(await q.dispatch(run, "plan", plan, null, "proof", 0), "dispatched");
@@ -267,3 +271,79 @@ test("a deferred apply keeps its approval across restart and resumes under the s
   assert.equal(resumed.snapshot()?.status, "applying");
   assert.equal(authorized, apply);
 });
+
+// Owner: state. A stalled upload must neither block a newer checkpoint from
+// this apply nor win by completing first. Outbox decisions survive eviction.
+test.each(["before", "after"])(
+  "a displaced checkpoint finishes %s its successor",
+  async (order) => {
+    using db = new DatabaseSync(":memory:");
+    const { open, env } = workspaceHost(db);
+    const ws = id("ws");
+    const { run, apply } = job();
+    const actor: Principal = {
+      id: run,
+      kind: "executor",
+      name: "Terraform",
+      owner: false,
+      tokenId: apply,
+    };
+    const q = open();
+    assert.equal(await q.admit(run, "apply", apply), "granted");
+    assert.equal(await q.dispatch(run, "apply", apply, null, "proof", 0), "dispatched");
+    assert.equal(q.backendLock(apply, actor, { ID: "tf" }).denied, false);
+    const generation = q.lockGeneration();
+    assert(generation);
+
+    const reserve = async (serial: number, lineage = "lineage") => {
+      const body = new TextEncoder().encode(JSON.stringify({ version: 4, serial, lineage }));
+      const checkpoint = await withUpload(env, ws, body, "checkpoint", (file) => file.evidence());
+      return open().reserve({
+        workspaceId: ws,
+        actor,
+        runId: run,
+        receiptId: apply,
+        lockId: "tf",
+        expectedGeneration: generation,
+        expectedHeadId: null,
+        checkpoint,
+        md5: checkpoint.md5,
+        force: false,
+        serial: null,
+        lineage: null,
+        outputsHash: null,
+      });
+    };
+    const first = await reserve(1);
+    assert(first?.writing);
+    assert.equal(await reserve(0), null);
+    assert.equal(await reserve(2, "other"), null);
+    const next = await reserve(2);
+    assert(next?.writing);
+
+    // Interrupt publication after each local commit. Read both histories
+    // directly through a new actor while the archive is still unavailable.
+    const unavailable = new Error("Archive unavailable");
+    Object.defineProperty(env, "STATE_BUCKET", {
+      get() {
+        throw unavailable;
+      },
+    });
+    const finish = (ticket: WritingTicket) =>
+      open().finishWrite(ticket.id, ticket.writing.sha256, true);
+    for (const ticket of order === "before" ? [first, next] : [next, first])
+      await assert.rejects(finish(ticket), unavailable);
+    assert.equal(await finish(first), null);
+    assert.deepEqual(await open().reserveRecovery(ws, actor, apply, first.writing), {
+      publishedId: first.id,
+    });
+    assert.equal(open().head()?.id, next.id);
+    for (const expected of [first, next]) {
+      const staged = expected === first;
+      const page = await open().history(ws, staged, 1, 10);
+      assert.equal(page.total, 1);
+      assert.equal(page.items[0].id, expected.id);
+      assert.equal(page.items[0].sha256, expected.writing.sha256);
+    }
+  },
+);
