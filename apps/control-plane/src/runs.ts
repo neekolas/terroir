@@ -1,6 +1,6 @@
 import { getObject, openSecret, openStreamedObject } from "./artifacts";
 import { audit } from "./events";
-import { can, requirePermission } from "./identity";
+import { requirePermission } from "./identity";
 import { fail, json, run, workspace, type App, type Ctx, type Row } from "./platform";
 import { runner } from "./runner";
 import { signedUrl, verifySigned } from "./signed";
@@ -13,12 +13,12 @@ import {
   authorize,
   configuration,
   getRun,
-  references,
   sha256,
   waiting,
   type RunRecord,
 } from "./runs/model";
-import { page, pagination } from "./runs/paging";
+import { listRuns } from "./runs/list";
+import { pagination } from "./runs/paging";
 import { phaseResource, present, toRunId } from "./runs/presentation";
 
 export { RunDO, RunWorkflow } from "./runs/actor";
@@ -104,70 +104,6 @@ async function actionReason(c: Ctx) {
   return reason.trim() || undefined;
 }
 
-async function list(c: Ctx, workspaceIds: string[]) {
-  const { offset, limit } = page(c);
-  const statuses = c.req.query("filter[status]")?.split(",");
-  const operations = c.req.query("filter[operation]")?.split(",");
-  const search = c.req.query("search[basic]")?.toLowerCase();
-  const source = c.req.query("filter[source]")?.split(",");
-  const commit = c.req.query("search[commit]");
-  const user = c.req.query("search[user]");
-  const filtered = statuses || operations || search || source || commit || user;
-  let total = 0;
-  const rows: RunRecord[] = [];
-  for (const ws of workspaceIds) {
-    if (!(await can(c.env, c.var.principal, "runs:read", ws))) continue;
-    const simple = workspaceIds.length === 1 && !filtered;
-    let cursor = simple ? offset : 0;
-    for (;;) {
-      const refs = await references(c.env, ws, "runs", cursor, simple ? limit : 50);
-      const records = await Promise.all(refs.ids.map((ref) => getRun(c.env, ref)));
-      if (!filtered && cursor === (simple ? offset : 0)) total += refs.total;
-      for (const r of records) {
-        if (statuses && !statuses.includes(r.status)) continue;
-        if (source && !source.includes("tfe-api")) continue;
-        if (user && user !== r.creator.name) continue;
-        if (
-          commit &&
-          commit !==
-            (r.creator as { admission?: { claims?: { sha?: string } } }).admission?.claims?.sha
-        )
-          continue;
-        if (search && !r.message.toLowerCase().includes(search) && !r.id.includes(search)) continue;
-        const operation = r.savePlan
-          ? "save_plan"
-          : r.options.isDestroy
-            ? "destroy"
-            : r.options.refreshOnly
-              ? "refresh_only"
-              : r.planOnly
-                ? "plan_only"
-                : "plan_and_apply";
-        if (operations && !operations.includes(operation)) continue;
-        if (filtered) total++;
-        rows.push(r);
-      }
-      cursor += refs.ids.length;
-      if (
-        simple ||
-        !refs.ids.length ||
-        cursor >= refs.total ||
-        (!filtered && cursor >= offset + limit)
-      )
-        break;
-    }
-  }
-  const ordered = rows.sort(
-    (a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id),
-  );
-  return present(
-    c,
-    workspaceIds.length === 1 && !filtered ? ordered : ordered.slice(offset, offset + limit),
-    200,
-    pagination(offset, limit, total),
-  );
-}
-
 export function registerRuns(app: App) {
   registerConfiguration(app);
   app.post("/api/v2/runs", async (c) => {
@@ -209,17 +145,11 @@ export function registerRuns(app: App) {
   });
   app.get("/api/v2/workspaces/:ws/runs", async (c) => {
     await requirePermission(c, "runs:read", c.req.param("ws"));
-    return list(c, [c.req.param("ws")]);
+    return listRuns(c, c.req.param("ws"));
   });
   app.get("/api/v2/organizations/:org/runs", async (c) => {
     if (c.req.param("org") !== c.env.ORG_NAME) fail(404, "Organization not found");
-    const result = await c.var.db
-      .prepare("SELECT id FROM workspaces ORDER BY id")
-      .all<{ id: string }>();
-    return list(
-      c,
-      result.results.map((r) => r.id),
-    );
+    return listRuns(c);
   });
   app.get("/api/v2/runs/:id", async (c) => present(c, await getRun(c.env, c.req.param("id"))));
   for (const path of ["run-events", "task-stages", "policy-checks"]) {
