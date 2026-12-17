@@ -1,0 +1,223 @@
+const operator = "Set CLOUDFLARE_API_TOKEN in the environment for the installation account.";
+const owner = 'Sign in as the owner with HOME="./platform.private" terraform login <hostname>.';
+const inspect = "Inspect the last operation and run terroir status <directory> before retrying.";
+const drain =
+  "Drain the installation under maintenance. Leave maintenance on if verification fails.";
+
+interface Help {
+  title: string;
+  args?: string;
+  prepare: string;
+  effect: string;
+  recover: string;
+  example?: string;
+}
+
+const catalog = {
+  init: {
+    title: "Create the Terraform root and private operator directory",
+    prepare: "Choose a new path on encrypted storage outside Git and synced folders.",
+    effect:
+      "Writes <directory> and <directory>.private. Escrow the private pq-seed offline, record its public fingerprint and edit installation.auto.tfvars.",
+    recover: "If either path already exists, inspect it first. Never overwrite an existing seed.",
+  },
+  status: {
+    title: "Check installation progress and find the next step",
+    prepare: "Use the original operator directory and its adjacent .private directory.",
+    effect:
+      "Reports known versions, the current phase and any blockers. An unknown version is null in JSON.",
+    recover:
+      "Keep the installation and its receipts together. Reconcile conflicting evidence before continuing.",
+  },
+  infra: {
+    title: "Plan and apply Cloudflare infrastructure",
+    prepare: "Review installation.auto.tfvars. Use Terraform 1.17.3. " + operator,
+    effect: "Runs interactive Terraform against local state. Review the plan before accepting.",
+    recover:
+      "After an interruption, reconcile the account with local state before running infra again.",
+  },
+  seed: {
+    title: "Store the escrowed encryption seed in Cloudflare",
+    args: "<directory> <public-sha256>",
+    prepare:
+      "Use the 64 lowercase hex digits from init. Check the escrow copy with terroir fingerprint. " +
+      operator,
+    effect:
+      "Requires a clean plan. Creates one secret. Never enter the seed itself as an argument.",
+    recover:
+      "If the upload outcome is unknown, check the account audit history and secret metadata. Do not replace the key.",
+    example: 'seed ./platform "$PUBLIC_SHA256"',
+  },
+  deploy: {
+    title: "Deploy the private Workers and runner for the first time",
+    prepare: "Complete seed first. " + operator,
+    effect:
+      "Applies database migrations and installs the gateway, service, runner and temporary setup credential.",
+    recover:
+      "If interrupted, inspect migration history, Worker versions and private deployment receipts before attaching a domain.",
+  },
+  domain: {
+    title: "Attach the custom domain and test routing",
+    prepare: "Confirm both private Workers are deployed and the hostname is unused. " + operator,
+    effect:
+      "Runs an interactive Terraform apply to attach the domain, then probes the installation.",
+    recover:
+      "For propagation delays, rerun probe. Inspect Terraform state before repeating the domain apply.",
+  },
+  probe: {
+    title: "Test public discovery, authentication and Access redirects",
+    prepare: "Run from outside the zone after attaching the domain.",
+    effect: "Makes read-only HTTP requests. Test an interactive owner sign-in separately.",
+    recover: "Check DNS, Access paths and Worker routes before proceeding to org.",
+  },
+  org: {
+    title: "Import the organization and create the bootstrap workspace",
+    prepare: "Review the staged org.tf and confirm owner sign-in works. " + operator,
+    effect:
+      "Runs an interactive Terraform apply, records the state digest and revokes the setup credential.",
+    recover:
+      "If the credential expired or the apply was interrupted, inspect state and use org-owner.",
+  },
+  "org-owner": {
+    title: "Recover an interrupted organization setup as the owner",
+    prepare: "Reconcile any partial apply before migration. " + owner + " " + operator,
+    effect: "Revokes setup access before applying the reviewed organization configuration.",
+    recover: inspect,
+  },
+  revoke: {
+    title: "End temporary setup access",
+    prepare: owner,
+    effect:
+      "Revokes the initial setup bearer. This leaves owner and Cloudflare credentials intact.",
+    recover: "Use org-owner to continue an incomplete organization setup after revocation.",
+  },
+  cutover: {
+    title: "Migrate bootstrap state into Terroir once",
+    prepare: "Stop other writers. Confirm the target workspace is empty. " + owner,
+    effect:
+      "Backs up local state, writes the cloud backend, prompts for migration and verifies the initial copy.",
+    recover:
+      "If interrupted, keep writers stopped and compare both heads. Never force-copy over an existing head.",
+  },
+  verify: {
+    title: "Verify the initial state migration before any later writes",
+    prepare: "Keep the original private backup and prevent writes. " + owner,
+    effect:
+      "Compares the first finalized cloud version to the protected local backup and records both identities.",
+    recover:
+      "On mismatch, preserve both copies. Investigate the migration before admitting any writes.",
+  },
+  upgrade: {
+    title: "Upgrade the core and run one owner-approved bootstrap apply",
+    args: "<directory> [--dry-run | --resume [--approve <run-id> | --retry <upgrade-id>]]",
+    prepare: "Select the target CLI version. " + owner + " " + operator,
+    effect:
+      "Pauses the UI and normal runs, drains writers, upgrades the service and plans the updated root. Review the exact plan before approving. The CLI verifies the deployment before reopening.",
+    recover:
+      "Keep maintenance enabled after interruption. Use --resume to inspect progress before taking any further action.",
+    example:
+      "upgrade ./platform --dry-run\n  terroir upgrade ./platform\n  terroir upgrade ./platform --resume --approve <run-id>",
+  },
+  gateway: {
+    title: "Deploy the applied cloud grant manifest under maintenance",
+    prepare: "Review gateway_manifest and revoke active grants. " + owner + " " + operator,
+    effect:
+      "Updates the private gateway and verifies the deployed digest. Verify each cloud exchange before enabling access.",
+    recover: drain,
+  },
+  release: {
+    title: "Redeploy the core under operator-managed maintenance",
+    prepare: "For version changes use upgrade. " + owner + " " + operator,
+    effect:
+      "Applies database migrations and deploys the control plane and runner using current Terraform outputs.",
+    recover: drain,
+  },
+  "gateway-digest": {
+    title: "Compute the SHA-256 of the normalized cloud grant manifest",
+    args: "<file>",
+    prepare:
+      "Use the gateway.json saved by the operator or the output of terraform output -json gateway_manifest.",
+    effect: "Validates the manifest locally and prints its digest without displaying any grants.",
+    recover:
+      "If the deployed digest differs, stop. Compare the applied manifest with the private Worker deployment.",
+    example: "gateway-digest ./platform.private/gateway.json",
+  },
+  fingerprint: {
+    title: "Verify an escrow copy against the public fingerprint from init",
+    args: "--pq-seed-file <file>",
+    prepare: "Use the original seed file on a trusted host with mode 0400 or 0600.",
+    effect:
+      "Prints the public key SHA-256 offline. Compare it to the fingerprint recorded independently at setup.",
+    recover: "If the values differ, stop and locate the correct seed before proceeding.",
+    example: "fingerprint --pq-seed-file ./platform.private/pq-seed",
+  },
+  "pull-state": {
+    title: "Recover a verified state copy from R2 without the service",
+    args: "--account-id ID --bucket NAME --workspace-id ID --version-id ID\n  --sha256 HEX --pq-seed-file FILE --out FILE --writers-fenced [--max-body-bytes BYTES]",
+    prepare:
+      "Stop all writers independently. Prove the latest version ID and SHA-256 from receipts. Verify the seed fingerprint. Set read-only R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY and optional R2_SESSION_TOKEN in the environment.",
+    effect:
+      "Reads encrypted history and writes a new private file. --writers-fenced confirms you stopped writers. The command cannot stop them. The default limit is 95 MiB.",
+    recover:
+      "Keep writers stopped if evidence conflicts. Check commit receipts and pending checkpoints before repair.",
+    example:
+      'pull-state --account-id "$ACCOUNT_ID" --bucket "$BUCKET" --workspace-id "$WORKSPACE_ID" --version-id "$VERSION_ID" --sha256 "$SHA256" --pq-seed-file ./escrow/pq-seed --out ./repair/terraform.tfstate --writers-fenced',
+  },
+} satisfies Record<string, Help>;
+
+export type Command = keyof typeof catalog;
+
+export function known(name: string): name is Command {
+  return Object.hasOwn(catalog, name);
+}
+
+export function help(step?: Command) {
+  const options = [
+    "  --json       Write a redacted status object to stdout. Interactive steps still require review.",
+    "  -h, --help   Show help without running anything.",
+    "",
+    "Exit codes   0 success   1 failed   2 invalid arguments   3 blocked",
+  ];
+  if (!step) {
+    return [
+      "Terroir   Install, upgrade and recover a self-hosted Terraform service",
+      "",
+      "Usage   terroir <command> [arguments] [--json]",
+      "        terroir <command> --help",
+      "        terroir --version",
+      "",
+      "Start   terroir init ./platform",
+      "        terroir status ./platform --json",
+      "",
+      ...Object.entries(catalog).map(([name, entry]) => "  " + name.padEnd(17) + entry.title),
+      "",
+      ...options,
+      "",
+      "Use a pinned CLI version. Supply credentials through the environment or a private file.",
+    ].join("\n");
+  }
+  const entry: Help = catalog[step];
+  return [
+    entry.title,
+    "",
+    "Usage   terroir " + step + " " + (entry.args ?? "<directory>") + " [--json]",
+    "",
+    entry.prepare,
+    entry.effect,
+    entry.recover,
+    "",
+    "Examples",
+    "  terroir " + (entry.example ?? step + " ./platform"),
+    "",
+    ...(step === "upgrade"
+      ? [
+          "  --dry-run    Inspect prerequisites and proposed file changes without deploying.",
+          "  --resume     Continue the current upgrade using its original target version.",
+          "  --approve    Approve only the reviewed run ID. Use with --resume.",
+          "  --retry      Request a new plan for this upgrade ID after reconciling the prior attempt.",
+          "               Use with --resume. Never retry a running apply.",
+        ]
+      : []),
+    ...options,
+  ].join("\n");
+}

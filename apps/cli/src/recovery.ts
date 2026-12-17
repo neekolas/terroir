@@ -29,7 +29,8 @@ const defaultMaxBody = 95 * 1024 * 1024;
 // A rollback can replace a one-digit serial with a safe integer of up to 16 digits.
 const serialGrowth = 16;
 
-class RecoveryError extends Error {}
+export class RecoveryError extends Error {}
+export class RecoveryUsageError extends RecoveryError {}
 
 interface Proof {
   workspace: string;
@@ -407,8 +408,17 @@ export async function recover(
   }
 }
 
-async function main() {
-  const { values, positionals } = parseArgs({
+export async function fingerprint(path: string) {
+  return sha256Hex(publicKeyForSeed(await readSeed(path)));
+}
+
+export const recoveryComplete =
+  "Wrote verified state to a new private file. Keep writers fenced during repair.";
+
+function parseRecovery(args: string[]) {
+  return parseArgs({
+    args,
+    tokens: true,
     allowPositionals: true,
     options: {
       "account-id": { type: "string" },
@@ -423,10 +433,19 @@ async function main() {
       help: { type: "boolean" },
     },
   });
-  if (values.help) {
-    console.log(usage);
-    return;
+}
+
+export async function pullState(args: string[]) {
+  let parsed;
+  try {
+    parsed = parseRecovery(args);
+  } catch {
+    throw new RecoveryUsageError(usage);
   }
+  const { values, positionals, tokens } = parsed;
+  const flags = tokens.filter((t) => t.kind === "option").map((t) => t.name);
+  if (new Set(flags).size !== flags.length) throw new RecoveryUsageError(usage);
+  if (values.help) return usage;
   const {
     "account-id": account,
     bucket,
@@ -455,7 +474,7 @@ async function main() {
     !out ||
     !seedPath
   )
-    throw new RecoveryError(usage);
+    throw new RecoveryUsageError(usage);
   const {
     R2_ACCESS_KEY_ID: accessKeyId,
     R2_SECRET_ACCESS_KEY: secretAccessKey,
@@ -485,19 +504,21 @@ async function main() {
       out,
       limit ? Number(limit) : defaultMaxBody,
     );
-    console.log("Wrote verified state to a new private file. Keep writers fenced during repair.");
+    return recoveryComplete;
   } finally {
     client.destroy();
   }
 }
 
 if (import.meta.main) {
-  main().catch((error: unknown) => {
-    console.error(
-      error instanceof RecoveryError
-        ? error.message
-        : "Recovery failed. Check arguments, escrow seed, R2 read access, object integrity and unused output path.",
-    );
-    process.exitCode = 1;
-  });
+  pullState(process.argv.slice(2))
+    .then(console.log)
+    .catch((error: unknown) => {
+      console.error(
+        error instanceof RecoveryError
+          ? error.message
+          : "Recovery failed. Check arguments, escrow seed, R2 read access, object integrity and unused output path.",
+      );
+      process.exitCode = 1;
+    });
 }
