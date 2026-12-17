@@ -6,7 +6,7 @@ A single-organization Terraform service for your Cloudflare account. Use a stock
 
 Run `pnpm run docs` after installing dependencies to open the [Astro manual](apps/docs/README.md) locally. It includes a small organization, a GitHub Actions trust simulator and a run you can step through from approval to recovery.
 
-## Operate an installation
+## Install on Cloudflare
 
 Use an exact [published CLI release](docs/release.md) or [install from source](apps/docs/src/content/docs/start/source.md). Choose your hostname, owner, recovery vault and starter, then edit `platform/workspaces.tf` before deployment.
 
@@ -73,7 +73,6 @@ Use a temporary home so the demo login stays separate from your normal Terraform
 ```
 
 Review the single addition and approve it. The output should read `Hello from Terroir`. Inspect the run and state history in the browser. Stop the server with Ctrl-C. Start in a new directory next time because the backend address and identity change.
-
 
 ## Develop
 

@@ -67,11 +67,23 @@ Next, commit ./platform to a private repository.
 
 If interrupted, run the same install command again. It shows where you stopped. Once installed, edit the same Terraform files and run `npx @terroir-infra/cli@0.0.1 apply ./platform` to review the next change. Connect a protected GitHub branch when you want automation.
 
+### Upgrades and automation
+
+Use the target package version against the existing project. For example, once `0.0.2` is published, run the following command.
+
+```sh
+npx @terroir-infra/cli@0.0.2 upgrade ./platform
+```
+
+The CLI updates the bundled modules and pins, preserves the organization files and pauses for approval of the saved remote plan. See [upgrades](../../apps/docs/src/content/docs/operations/upgrade.md) for the separate approval option.
+
+For a hosted or local agent, use the [agent brief](../../apps/docs/src/content/docs/start/agents.md). The trusted CLI supplies the instructions. The agent prepares the project, previews the account and files, and stops for authorization before deployment. The owner takes over for sign-in and approval.
+
 ---
 
 ## What makes this possible
 
-The key change is where Terraform starts. Today the [bootstrap root](../../infra/bootstrap/main.tf) provisions the service that will eventually store its own state. The [account token resource](../../infra/bootstrap/modules/account-token/main.tf) puts a Cloudflare write credential in that first state. Marking the [workspace variable](../../infra/bootstrap/org.tf) write-only protects only the second copy. [Terraform still persists sensitive resource attributes](https://developer.hashicorp.com/terraform/language/manage-sensitive-data). Wrapping today's steps in one command would leave that problem intact.
+The key change is where Terraform starts. The legacy [bootstrap root](../../infra/bootstrap/main.tf) provisions the service that will eventually store its own state. The [account token resource](../../infra/bootstrap/modules/account-token/main.tf) puts a Cloudflare write credential in that first state. Marking the [workspace variable](../../infra/bootstrap/org.tf) write-only protects only the second copy. [Terraform still persists sensitive resource attributes](https://developer.hashicorp.com/terraform/language/manage-sensitive-data). Wrapping those steps in one command would leave that problem intact.
 
 **Give the CLI ownership of the Cloudflare installation. Give Terraform ownership of the organization.** This removes the local backend, state handoff, temporary Terroir setup token and standing Cloudflare credential from new bootstrap workspaces.
 
@@ -136,7 +148,7 @@ The no-local-storage goal covers files, command arguments, logs, caches and cras
 
 ## Published releases first
 
-The existing [release signing key](../release.md) belongs to the publisher. Its private half signs the release manifest. The [CLI](../../tools/bootstrap/runtime.ts) verifies it with a public key and expects the same key on upgrade. The public key is safe to share. Pinning it independently helps detect a replacement publisher. It has no role in decrypting customer data or granting Cloudflare access.
+The legacy release signing key belonged to the publisher. Its private half signed the release manifest. The [legacy verification path](../../tools/bootstrap/runtime.ts) checks the public key on upgrade. The public key is safe to share. Pinning it independently helps detect a replacement publisher. It has no role in decrypting customer data or granting Cloudflare access.
 
 Adopt the simpler trust model for new releases. Trust the chosen publisher and exact version. Publish a versioned manifest with SHA-256 digests for the CLI archive, deployment bundle, modules and runner image. For the new format, remove the custom Ed25519 signing step, PEM distribution, `TERROIR_RELEASE_KEY_FILE` and signing-key continuity check. Keep the existing artifact hashing, immutable versions and explicit upgrade review. Reject a changed digest for a locked version. Never resolve `latest` during install or resume.
 

@@ -7,12 +7,19 @@
 | Gate | Evidence | Outstanding |
 | --- | --- | --- |
 | Local CLI and browser | `1770ab3` passed type checking, lint, 40 retained tests, builds and all eight local integration exercises | A machine-local harness uses synthetic Access identities and runs Terraform directly on the host. Only load trusted configuration. |
-| Installation and recovery | Stock Terraform on local HTTPS, including migration and owner confirmation. On Cloudflare at `1423f2a`, remote plans, applies, drift, destroy and offline recovery of two encrypted snapshots | Complete the deployed operator sign-in, managed root migration and first approved platform change on the release build. |
+| Installation and recovery | Stock Terraform on local HTTPS, including migration and owner confirmation. On Cloudflare at `1423f2a`, remote plans, applies, drift, destroy and offline recovery of two encrypted snapshots | Verify new installation, vault recovery, owner sign-in, fresh-clone changes and upgrades on the published release in an isolated account. |
 | Managed identity | The private deployment signed a real proof. Stock AWS and Google clients renewed sessions offline | Exchange and refresh on approved, dedicated AWS and GCP targets with live trust policies. No existing cloud accounts were used for this. |
 | User experience under load | [Performance baseline](benchmarks.md) | The full workload ran locally. The hosted measurements cover two smaller samples. |
 | Compatibility | Preserve the [original upstream assertions](testing.md#external-evidence-first). See the counts and conflicting cases below | Four expectations differ from the observed results. The two timeouts remain failures in the upstream tally. |
 
 ## What ran
+
+### Remote bootstrap on a local service
+
+- **CLI and documentation at `b00b140`.** Type checks, lint, 53 tests, release pins and manual build passed. A local npm archive with prebuilt Workers and a synthetic runner digest passed the isolated CLI smoke test. A simulated Cloudflare inventory showed that changing the Infisical host or Terraform files invalidated approval. Missing vault authorization stopped deployment before writes.
+- **First run.** An isolated HTTPS service with local Workers, a synthetic owner and Terraform 1.17.3 exercised organization import into empty remote state. The owner approved the saved plan. Publication, a second no-change plan, repeat install and another approved workspace addition passed. The provider reported a refresh difference for `trigger_patterns` and `trigger_prefixes` on newly created workspaces with no proposed changes.
+- **Upgrade.** Local Terraform and the maintenance API exercised a simulated `0.0.1` to `0.0.2` release change. The default local stack lacks a private gateway and stopped at verification. With simulated core and gateway deployments, both immediate confirmation and interrupted review followed by separate approval finished online. A different run ID was rejected.
+- **Outstanding.** No published package, real registry transfer, live vault write, Access sign-in or hosted installation was exercised in this check. Earlier results below cover the prior installer.
 
 ### Local
 

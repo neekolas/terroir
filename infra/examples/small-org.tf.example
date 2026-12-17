@@ -11,7 +11,7 @@ resource "tfe_project" "apps" {
 }
 
 locals {
-  # Configure only after cutover and a clean owner run.
+  # Configure after the owner approves setup and verification succeeds.
   bootstrap_github = {
     # main = {
     #   repository          = "acme/platform"
