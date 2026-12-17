@@ -4,7 +4,7 @@ import { getWorkspace } from "../directory";
 import { canContinue } from "../identity";
 import { workspace, type Env } from "../platform";
 import { variableRevision } from "../variables";
-import { read, type RunRecord, type Pins } from "./model";
+import { acceptsCaller, ciAdmissionCurrent, read, type RunRecord, type Pins } from "./model";
 
 export async function checkPins(env: Env, r: RunRecord, phase: Phase): Promise<Pins | null> {
   const ws = await getWorkspace(env, r.workspaceId);
@@ -22,9 +22,11 @@ export async function checkPins(env: Env, r: RunRecord, phase: Phase): Promise<P
     return null;
   if (r.bootstrap && (r.automation || r.autoApply || r.planOnly)) return null;
   if (phase === "apply") {
+    if (!(await ciAdmissionCurrent(env, r))) return null;
     if (!r.automation || !r.autoApply) {
       if (
         !r.confirmedBy ||
+        !acceptsCaller(r, r.confirmedBy) ||
         !(await canContinue(env, r.confirmedBy, r.bootstrap ? "owner" : "apply", ws.id))
       )
         return null;
