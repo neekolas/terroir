@@ -103,12 +103,25 @@ export async function listing(c: Ctx, table: Table, producer?: string) {
       : "d.id IN (SELECT value FROM json_each(?))",
   ];
   const values = [JSON.stringify(ws ? allowedProjects(visible) : [...visible.projectIds])];
-  function where(sql: string, value: string) {
+  function where(sql: string, ...args: string[]) {
     conditions.push(sql);
-    values.push(value);
+    values.push(...args);
   }
-  if (producer)
-    where("d.id IN (SELECT consumer_id FROM remote_state_consumers WHERE producer_id=?)", producer);
+  if (producer) {
+    // List effective peers without materializing inherited grants. Bind both
+    // sides to the projects checked by visibility, even if either moves.
+    const project = visible.workspaceProjects.get(producer);
+    if (!project) fail(404, "Workspace not found.");
+    where(
+      `EXISTS (SELECT 1 FROM workspaces src
+       WHERE src.id=? AND src.project_id=? AND src.bootstrap=0 AND src.id<>d.id AND (
+        src.global_remote_state=1 OR (src.project_remote_state=1 AND src.project_id=d.project_id)
+        OR EXISTS (SELECT 1 FROM remote_state_consumers r
+                   WHERE r.producer_id=src.id AND r.consumer_id=d.id)))`,
+      producer,
+      project,
+    );
+  }
   const search = params.get(ws ? "search[name]" : "q") ?? params.get("name");
   if (search) where("instr(lower(d.name),lower(?))>0", search);
   const wildcard = params.get("search[wildcard-name]");

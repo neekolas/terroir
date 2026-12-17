@@ -83,12 +83,13 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    public title?: string,
   ) {
     super(message);
   }
 }
-export function fail(status: number, message: string): never {
-  throw new ApiError(status, message);
+export function fail(status: number, message: string, title?: string): never {
+  throw new ApiError(status, message, title);
 }
 export { json } from "@terroir/tfe-protocol";
 export function workspace(env: Env, wsId: string) {

@@ -244,7 +244,11 @@ export function workspaceSettings(
   if (result.sourceUrl && !/^https?:\/\//i.test(result.sourceUrl))
     fail(422, "Use an HTTP or HTTPS source URL.");
   if (result.globalRemoteState && result.projectRemoteState)
-    fail(422, "Choose one output sharing scope.");
+    fail(
+      422,
+      "Project remote state cannot be enabled when global remote state sharing is enabled",
+      "invalid attribute",
+    );
   if (
     bootstrap &&
     (result.mode === "local" ||

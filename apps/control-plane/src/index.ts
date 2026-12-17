@@ -30,7 +30,7 @@ const app = new Hono<AppEnv>({
       .replace(/^\/api\/internal\/admin\//, "/api/v1/admin/"),
 });
 app.onError((e, c) => {
-  if (e instanceof ApiError) return errorResponse(e.status, e.message);
+  if (e instanceof ApiError) return errorResponse(e.status, e.message, e.title);
   if (e instanceof SyntaxError) return errorResponse(400, "Invalid request body");
   // Never log the request URL, credentials, SQL parameters or body.
   console.error("Unhandled request error", c.req.method, routePath(c), e.name);

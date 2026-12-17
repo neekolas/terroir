@@ -6,9 +6,9 @@ export function json(data: unknown, status = 200, extra: Record<string, unknown>
   return Response.json({ data, ...extra }, { status, headers: { "content-type": mediaType } });
 }
 
-export function errorResponse(status: number, detail: string) {
+export function errorResponse(status: number, detail: string, title = detail) {
   return Response.json(
-    { errors: [{ status: String(status), detail, title: detail }] },
+    { errors: [{ status: String(status), detail, title }] },
     { status, headers: { "content-type": mediaType, "cache-control": "no-store" } },
   );
 }
