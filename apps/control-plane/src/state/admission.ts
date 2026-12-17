@@ -370,9 +370,19 @@ export class Admission extends Records {
     });
   }
   release(runId: string, phase: Phase, receiptId: string, uncertain: boolean, stopped = false) {
-    this.tx(() => {
+    return this.tx(() => {
       const item = this.slot(receiptId);
-      if (!item || item.runId !== runId || item.phase !== phase || item.state === "closed") return;
+      if (!item || item.runId !== runId || item.phase !== phase) return null;
+      if (item.state === "closed") {
+        // A lost release reply can be followed by stronger termination proof.
+        // Return this incident's original checkpoint and never undo that proof.
+        const prior = this.recovery();
+        if (phase !== "apply" || prior?.receiptId !== receiptId || prior.runId !== runId)
+          return null;
+        if (stopped && !prior.stopped) this.markStopped(receiptId);
+        return this.recovery();
+      }
+      let recovery: Recovery | null = null;
       if (this.holder?.receiptId === receiptId) this.holder = null;
       for (const [key] of this.kv.list({ prefix: `recovery:${receiptId}:` })) this.kv.delete(key);
       if (
@@ -381,18 +391,20 @@ export class Admission extends Records {
         (item.state === "dispatched" || item.state === "closing")
       ) {
         this.kv.put("state:generation", this.generation() + 1);
-        this.kv.put("state:uncertain", {
+        recovery = {
           receiptId,
           runId,
           headId: this.current?.id ?? null,
           stopped,
-        });
+        };
+        this.kv.put("state:uncertain", recovery);
       }
       this.sql.exec(
         "UPDATE admission SET state='closed',tokenHash=NULL,expires=? WHERE receiptId=?",
         Date.now() + TOMBSTONE,
         receiptId,
       );
+      return recovery;
     });
   }
   markStopped(receiptId: string) {

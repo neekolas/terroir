@@ -18,6 +18,7 @@ import { checkPins } from "./dispatch";
 import { LogStore } from "./log";
 import { LogSockets } from "./log-socket";
 import {
+  acceptsCaller,
   indexReference,
   read,
   sha256,
@@ -132,6 +133,7 @@ export class RunDO extends DurableObject<Env> {
   async confirm(actor: Principal, reason?: string) {
     const r = this.current();
     if (
+      !acceptsCaller(r, actor) ||
       !tryTransition(r, {
         type: "approve",
         now: Date.now(),
@@ -154,7 +156,11 @@ export class RunDO extends DurableObject<Env> {
     reason?: string,
   ) {
     const r = this.current();
-    if (r[r.phase].result || !tryTransition(r, { type: "stop", reason: kind, now: Date.now() }))
+    if (
+      !acceptsCaller(r, actor) ||
+      r[r.phase].result ||
+      !tryTransition(r, { type: "stop", reason: kind, now: Date.now() })
+    )
       return false;
     (r.decisions ??= []).push({
       actor,
@@ -556,8 +562,12 @@ export class RunDO extends DurableObject<Env> {
     await store.close(r.id, "plan", r.plan.id);
     await store.close(r.id, "apply", r.apply.id);
     if (r.bootstrap) await revokeManagement(this.env, receipt.id);
+    // A replay after a lost release reply need not stop the same runner again.
+    const sent = !!receipt.dispatched && receipt.sent !== false;
+    const pending = phase === "apply" && sent ? await store.recovery() : null;
+    const verified = pending?.receiptId === receipt.id && pending.stopped;
     let stopped = true;
-    if (receipt.dispatched && receipt.sent !== false && !receipt.result) {
+    if (sent && !receipt.result && !verified) {
       // Keep the staging permit alive during a bounded interrupt on timeout.
       const hardDeadline = executionDeadline(r) + 60_000;
       const force =
@@ -583,22 +593,17 @@ export class RunDO extends DurableObject<Env> {
       await this.wake(5_000);
       return;
     }
-    const uncertain =
-      phase === "apply" &&
-      !!receipt.dispatched &&
-      receipt.sent !== false &&
-      (!receipt.result || receipt.result.started);
+    const uncertain = phase === "apply" && sent && (!receipt.result || receipt.result.started);
     await store.release(r.id, "plan", r.plan.id, false);
-    await store.release(r.id, "apply", r.apply.id, uncertain, stopped);
-    const head = uncertain ? await store.head() : null;
+    const recovery = await store.release(r.id, "apply", r.apply.id, uncertain, stopped);
     const fresh = this.current();
     transition(fresh, {
       type: "settled",
-      recovery: uncertain
+      recovery: recovery
         ? {
-            receiptId: receipt.id,
-            headId: head?.id ?? null,
-            stopped,
+            receiptId: recovery.receiptId,
+            headId: recovery.headId,
+            stopped: recovery.stopped,
             expiresAt: fresh.apply.expiresAt,
           }
         : undefined,
@@ -612,7 +617,12 @@ export class RunDO extends DurableObject<Env> {
   }
   async approveRetry(next: RunRecord, reason: string, headId: string | null) {
     const r = this.current();
-    if (!r.recovery?.stopped || r.recovery.retryId || this.ctx.storage.kv.get("retry"))
+    if (
+      !acceptsCaller(r, next.creator) ||
+      !r.recovery?.stopped ||
+      r.recovery.retryId ||
+      this.ctx.storage.kv.get("retry")
+    )
       return false;
     // Persist the authorized, fresh manual plan before clearing the workspace
     // fence. Only this actor can claim the decision for the interrupted run.

@@ -78,6 +78,13 @@ export interface RunRecord extends RunState {
 export function phaseDone(r: RunRecord, phase: Phase) {
   return terminal(r) || !!r[phase].finishedAt;
 }
+
+// A renewed CI token has a new token ID, but the same verified job subject.
+// Other principals qualify independently through the workspace permissions.
+export function acceptsCaller(r: RunRecord, p: Principal) {
+  return p.kind !== "ci" || (r.creator.kind === "ci" && p.id === r.creator.id);
+}
+
 export function tryTransition(r: RunRecord, event: RunEvent) {
   const next = nextRun(r, event);
   if (!next) return false;
