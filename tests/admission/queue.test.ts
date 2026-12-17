@@ -7,6 +7,7 @@ import { planArtifacts } from "../../apps/control-plane/src/runner";
 import { RunDO } from "../../apps/control-plane/src/runs/actor";
 import { prepareRun } from "../../apps/control-plane/src/runs/admission";
 import { sha256 } from "../../apps/control-plane/src/runs/model";
+import { indexReference, references } from "../../apps/control-plane/src/runs/references";
 import type { Phase } from "../../apps/control-plane/src/state/admission";
 import { WorkspaceDO } from "../../apps/control-plane/src/state/actor";
 import type { WritingTicket } from "../../apps/control-plane/src/state/snapshot";
@@ -232,52 +233,7 @@ test("only the FIFO head can mutate, and canceled or superseded receipts stay cl
   );
 });
 
-// Owner: execution. The workspace may grant a turn while the run still
-// expects an acknowledgement. A maintenance window must not reset that clock.
-test("an unacknowledged first grant expires across maintenance and eviction", async () => {
-  using db = new DatabaseSync(":memory:");
-  const { open } = workspaceHost(db);
-  const { ctx } = host(db);
-  const { run, plan, apply } = job();
-  ctx.storage.kv.put("index-attempt", "done");
-  ctx.storage.kv.put("run", {
-    id: run,
-    workspaceId: "ws-test",
-    phase: "plan",
-    status: "pending",
-    admissionGeneration: 0,
-    plan: { id: plan, dispatch: { stage: "queued" }, timeoutMinutes: 60 },
-    apply: { id: apply, dispatch: { stage: "queued" }, timeoutMinutes: 120 },
-    timestamps: {},
-  });
-  const launched: string[] = [];
-  const env = {
-    WORKSPACES: { getByName: () => open() },
-    RUN_WORKFLOW: { create: async ({ id }: { id: string }) => launched.push(id) },
-  } as unknown as Env;
-  vi.useFakeTimers({ toFake: ["Date"] });
-  try {
-    await open().admit(run, "plan", plan); // Reply lost before the run saves it.
-    db.exec("UPDATE deployment_gate SET enabled=1");
-    vi.advanceTimersByTime(119 * 60_000);
-    await new RunDO(ctx, env).alarm();
-    db.exec("UPDATE deployment_gate SET enabled=0");
-    vi.advanceTimersByTime(60_000);
-    const resumed = new RunDO(ctx, env);
-    await resumed.alarm();
-    assert.deepEqual(launched, []);
-    if (resumed.snapshot()?.stop) await resumed.alarm();
-    assert.equal(resumed.snapshot()?.status, "errored");
-    assert.equal(open().busy(), false);
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-// Owner: execution. A deployment between approval and dispatch must drain
-// and resume the same approval, even when its Workflow already returned.
-test("a deferred apply keeps its approval across restart and resumes under the same fence", async () => {
-  using db = new DatabaseSync(":memory:");
+async function runHost(db: DatabaseSync, bindings: Record<string, unknown> = {}) {
   const { open, env: directory } = workspaceHost(db);
   const q = open();
   db.exec(`INSERT INTO workspaces(id,name,project_id,settings)
@@ -302,7 +258,7 @@ test("a deferred apply keeps its approval across restart and resumes under the s
     ...directory,
     OWNER_EMAIL: approver.name,
     WORKSPACES: { getByName: () => q },
-    RUNNERS: { getByName: () => receiver },
+    ...bindings,
     RUN_WORKFLOW: { create: ({ params }: { params: JobRef }) => jobs.push(params) },
     AUDIT: { getByName: () => ({ record: async () => {} }) },
     ORG_HUB: { getByName: () => ({ notify: async () => {} }) },
@@ -319,6 +275,86 @@ test("a deferred apply keeps its approval across restart and resumes under the s
     digest: await sha256("config"),
   };
   const run = await prepareRun(env, config.workspaceId, creator, config, {});
+  return { ctx, q, work, approver, jobs, env, run };
+}
+
+// Owner: execution. The workspace may grant a turn while the run still
+// expects an acknowledgement. A maintenance window must not reset that clock.
+test("an unacknowledged first grant expires across maintenance and eviction", async () => {
+  using db = new DatabaseSync(":memory:");
+  const { ctx, q, run, env, jobs } = await runHost(db);
+  const admit = q.admit.bind(q);
+  vi.spyOn(q, "admit").mockImplementationOnce(async (...args) => {
+    await admit(...args);
+    throw new Error("Admission reply lost");
+  });
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    await assert.rejects(new RunDO(ctx, env).start(run), /Admission reply lost/);
+    db.exec("UPDATE deployment_gate SET enabled=1");
+    vi.advanceTimersByTime(119 * 60_000);
+    await new RunDO(ctx, env).alarm();
+    assert.equal(q.busy(), true);
+    db.exec("UPDATE deployment_gate SET enabled=0");
+    vi.advanceTimersByTime(60_000);
+    const resumed = new RunDO(ctx, env);
+    await resumed.alarm();
+    assert.deepEqual(jobs, []);
+    if (resumed.snapshot()?.stop) await resumed.alarm();
+    assert.equal(resumed.snapshot()?.status, "errored");
+    assert.equal(q.busy(), false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// Owner: history. Run 200 commits, its reply is lost, and the next writer
+// archives the page before the first run wakes up to reconcile.
+test("a lost append reply cannot duplicate a run across history pages", async () => {
+  using db = new DatabaseSync(":memory:");
+  const blobs = new Map<string, Blob>();
+  const { ctx, q, run, env } = await runHost(db, {
+    LOCAL_R2_EMULATION: "1",
+    APP_ORIGIN: "https://127.0.0.1",
+    PQ_KEK_PRIV_V1: btoa("\0".repeat(32)),
+    ARTIFACTS_BUCKET: {
+      put(key: string, bytes: BlobPart) {
+        if (blobs.has(key)) return null;
+        const blob = new Blob([bytes]);
+        blobs.set(key, blob);
+        return blob;
+      },
+      get(key: string) {
+        const blob = blobs.get(key);
+        return blob ? Object.assign(new Response(blob), { size: blob.size }) : null;
+      },
+    },
+  });
+  const append = (ref: string) =>
+    indexReference(env, run.workspaceId, "runs", ref, { position: 0 });
+  const earlier = Array.from({ length: 199 }, (_, i) => "run-" + i);
+  for (const ref of earlier) await append(ref);
+  const commit = q.compareAndSet.bind(q);
+  vi.spyOn(q, "compareAndSet").mockImplementationOnce((...args) => {
+    assert(commit(...args));
+    throw new Error("Index reply lost");
+  });
+  await assert.rejects(new RunDO(ctx, env).start(run), /Index reply lost/);
+  await append("run-later");
+  await new RunDO(ctx, env).alarm();
+  assert.deepEqual(await references(env, run.workspaceId, "runs", 0, 201), {
+    total: 201,
+    ids: ["run-later", run.id, ...earlier.reverse()],
+  });
+});
+
+// Owner: execution. A deployment between approval and dispatch must drain
+// and resume the same approval, even when its Workflow already returned.
+test("a deferred apply keeps its approval across restart and resumes under the same fence", async () => {
+  using db = new DatabaseSync(":memory:");
+  const { ctx, q, work, approver, jobs, env, run } = await runHost(db, {
+    RUNNERS: { getByName: () => receiver },
+  });
   const artifacts = planArtifacts(run.workspaceId, run.id, run.plan.id);
   const savedPlan: SavedPlan = {
     planKey: artifacts.plan,
