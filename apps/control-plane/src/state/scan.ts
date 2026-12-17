@@ -22,6 +22,7 @@ const invalid = (): never => fail(422, "Invalid Terraform v4 state");
 // A compact projection bound protects the stock client's single-page output
 // response even when a large state consists almost entirely of outputs.
 export const MAX_OUTPUTS = 2 * 1024 * 1024;
+const MAX_OUTPUT_TOKENS = 150_000;
 
 class Resource {
   fields: Row = Object.create(null);
@@ -99,12 +100,14 @@ export class StateScan {
   private readonly stringify = serialize();
   private projection = "";
   private projectionTokens = 0;
+  private recoveryBytes = 0;
+  private recoveryCount = 0;
   private readonly outputNames = new Set<string>();
   private readonly outputFields = new Set<string>();
   private addressBytes = 0;
   private resourceCount = 0;
   readonly index = new Map<string, string>();
-  constructor(private readonly purpose: "state" | "show" | "diff" = "state") {}
+  constructor(private readonly purpose: "state" | "show" | "diff" | "recovery" = "state") {}
   private token(t: Token) {
     const depth = this.depth;
     if (t.name === "startArray" || t.name === "startObject") this.depth++;
@@ -127,6 +130,17 @@ export class StateScan {
           if (t.name !== "startObject" && t.name !== "nullValue") invalid();
           this.metadata.outputs = true;
         }
+        // Preserve the emergency file even when it cannot serve an output
+        // listing. Adoption reparses it through the normal validator.
+        if (this.purpose === "recovery") {
+          if (depth === 2 && t.name === "keyValue") this.recoveryCount++;
+          this.projectionTokens++;
+          if (this.recoveryBytes <= MAX_OUTPUTS) {
+            const piece = this.stringify(t);
+            if (piece !== none) this.recoveryBytes += encoder.encode(piece).length;
+          }
+          return;
+        }
         if (t.name === "keyValue" && (depth === 2 || depth === 3)) {
           if (depth === 2) this.outputFields.clear();
           const seen = depth === 2 ? this.outputNames : this.outputFields;
@@ -135,7 +149,7 @@ export class StateScan {
         }
         const piece = this.stringify(t);
         if (piece !== none) this.projection += piece;
-        if (this.projection.length > MAX_OUTPUTS || ++this.projectionTokens > 150000)
+        if (this.projection.length > MAX_OUTPUTS || ++this.projectionTokens > MAX_OUTPUT_TOKENS)
           fail(413, "Output projection too large");
         break;
       }
@@ -191,7 +205,7 @@ export class StateScan {
   outputState() {
     return { outputs: this.projection ? asRow(JSON.parse(this.projection) ?? {}) : {} };
   }
-  async metadataFields(recoveryOnly = false) {
+  async metadataFields() {
     const { version, serial, lineage, terraform_version: terraformVersion = "" } = this.metadata;
     if (
       version !== 4 ||
@@ -199,20 +213,25 @@ export class StateScan {
       !Number.isSafeInteger(serial) ||
       serial < 0 ||
       typeof lineage !== "string" ||
-      (!lineage && !recoveryOnly) ||
+      (!lineage && this.purpose !== "recovery") ||
       lineage.length > 256 ||
       typeof terraformVersion !== "string" ||
       terraformVersion.length > 128
     )
       return invalid();
+    const common = { serial, lineage, terraformVersion, resourceCount: this.resourceCount };
+    if (this.purpose === "recovery")
+      return {
+        ...common,
+        outputsCount: this.recoveryCount,
+        projectionTooLarge:
+          this.recoveryBytes > MAX_OUTPUTS || this.projectionTokens > MAX_OUTPUT_TOKENS,
+      };
     if (encoder.encode(this.projection).length > MAX_OUTPUTS)
       fail(413, "Output projection too large");
     const raw = this.outputState();
     return {
-      serial,
-      lineage,
-      terraformVersion,
-      resourceCount: this.resourceCount,
+      ...common,
       outputsCount: outputs(raw).length,
       outputsHash: await outputDigest(raw),
     };

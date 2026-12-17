@@ -164,7 +164,7 @@ async function signedUpload(c: Ctx, id: string, aux: boolean) {
     await jsonUpload(c.env, ws, id, c.req.raw);
   } else if (ticket) await commit(c.env, ticket, c.req.raw);
   else
-    await withUpload(c.env, ws, c.req.raw, false, async (file) =>
+    await withUpload(c.env, ws, c.req.raw, "state", async (file) =>
       replay(c.env, ws, id, actor, (await file.evidence()).sha256),
     );
   return new Response(null, { status: 200 });
@@ -232,8 +232,11 @@ async function list(c: Ctx, ws: string, staged: boolean) {
       const item = resource(c.env, v, markerPending === v.id);
       if (staged)
         Object.assign(item.attributes, {
+          "output-projection-too-large": !!v.projectionTooLarge,
           adoptable:
-            !!v.lineage && (!recovery || (recovery.stopped && recovery.receiptId === v.receiptId)),
+            !v.projectionTooLarge &&
+            !!v.lineage &&
+            (!recovery || (recovery.stopped && recovery.receiptId === v.receiptId)),
         });
       return item;
     }),
@@ -254,6 +257,7 @@ async function restore(c: Ctx, id: string, staged: boolean) {
   const head = await stub.head();
   const expectedHeadId = head?.id ?? null;
   if (body.expectedHeadId !== expectedHeadId) fail(409, "State head changed");
+  if (source.projectionTooLarge) fail(409, "Reduce the outputs before importing this state.");
   if (!source.lineage) fail(409, "State has no lineage. Reconcile it before import.");
   if (head && source.lineage !== head.lineage) fail(409, "State lineage differs");
   const nextSerial = Math.max(head?.maxSerial ?? 0, source.serial) + 1;
@@ -294,8 +298,17 @@ export function registerState(app: App) {
       const generation = action === "lock" ? null : await stub.lockGeneration();
       if (!(await getWorkspace(c.env, ws))) fail(404, "Workspace not found");
       const force = action === "force-unlock";
-      if (force) await access(c.env, ws, actor, "admin");
-      else await requirePermission(c, "lock", ws);
+      if (force) {
+        await access(c.env, ws, actor, "admin");
+        if (new URL(c.req.url).pathname.startsWith("/api/internal/v2/")) {
+          const why = reason(parse(await readBounded(c.req.raw, 8192)));
+          if (!why) fail(422, "A reason is required");
+          await audit(c.env, actor, "state.force-unlock-requested", ws, {
+            workspaceId: ws,
+            reason: why,
+          });
+        }
+      } else await requirePermission(c, "lock", ws);
       if (action === "lock") {
         const bytes = await readBounded(c.req.raw, 8192);
         if (!(await stub.lock(actor, bytes.length ? reason(parse(bytes)) : "")))

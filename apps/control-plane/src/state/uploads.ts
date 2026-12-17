@@ -55,7 +55,7 @@ export async function jsonUpload(
   const key = auxiliaryKey(ws, id);
   try {
     const source = input instanceof Request ? input : decode(input.inline);
-    await withUpload(env, ws, source, true, (file) => file.save(key));
+    await withUpload(env, ws, source, "show", (file) => file.save(key));
   } catch (error) {
     // go-tfe sends this optional view in parallel with the authoritative
     // raw bytes. A failure here would make Terraform suppress unlock even
@@ -70,7 +70,7 @@ export async function jsonUpload(
 }
 
 export async function commit(env: Env, ticket: Ticket, source: Source) {
-  return withUpload(env, ticket.workspaceId, source, false, async (file) =>
+  return withUpload(env, ticket.workspaceId, source, "state", async (file) =>
     commitPrepared(env, ticket, file, await file.evidence()),
   ).catch(async (error) => {
     // Keep retryable network failures pending for go-tfe to repeat the PUT.
