@@ -128,6 +128,9 @@ export async function finishMutation(
 // A socket advertises only that a fresh, permission-filtered snapshot is
 // available. No entity names, membership data or payloads cross this channel.
 export class OrgHubDO extends DurableObject<Env> {
+  private tail = Promise.resolve();
+  private queued?: Promise<void>;
+
   // A WebSocket upgrade must cross the actor boundary using fetch. RPC
   // results are structured clones and cannot carry the 101 response.
   override async fetch(request: Request) {
@@ -142,7 +145,20 @@ export class OrgHubDO extends DurableObject<Env> {
     );
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
-  async notify() {
+  notify() {
+    // Revalidation yields to other RPCs. Let each broadcast finish before
+    // assigning the next sequence. Changes arriving mid-flight can share
+    // one subsequent refresh because sockets receive no entity data.
+    if (!this.queued) {
+      this.queued = this.tail.then(() => {
+        this.queued = undefined;
+        return this.broadcast();
+      });
+      this.tail = this.queued.catch(() => {});
+    }
+    return this.queued;
+  }
+  private async broadcast() {
     const seq = (this.ctx.storage.kv.get<number>("seq") ?? 0) + 1;
     this.ctx.storage.kv.put("seq", seq);
     const payload = JSON.stringify({
