@@ -90,12 +90,15 @@ export function relay(
           }
         }
       }
-      let remaining = pending.length - keep;
-      while (remaining > 0) {
-        let length = Math.min(16_384, remaining);
-        if (length < remaining && /[\uD800-\uDBFF]/.test(pending[length - 1])) length--;
+      // Fill the 64 KiB wire budget on large ASCII logs, while keeping
+      // every chunk independently decodable by the control plane.
+      const split = pending.length - keep;
+      const bytes = Buffer.from(pending.slice(0, split));
+      for (let offset = 0; offset < bytes.length;) {
+        let end = Math.min(offset + 64 * 1024, bytes.length);
+        while (end < bytes.length && (bytes[end] & 0xc0) === 0x80) end--;
         try {
-          await deliver("logs", pending.slice(0, length));
+          await deliver("logs", bytes.subarray(offset, end));
         } catch {
           // Drain both pipes even if further delivery is impossible. Losing
           // diagnostics must never signal or terminate a running mutation.
@@ -103,11 +106,10 @@ export function relay(
           tails.clear();
           return;
         }
-        pending = pending.slice(length);
-        remaining -= length;
+        offset = end;
         sequence++;
       }
-      tails.set(stream, pending);
+      tails.set(stream, pending.slice(split));
     },
   };
 }

@@ -139,7 +139,19 @@ function sensitiveInputs(command: PhaseCommand, secrets: Set<string>) {
 function count(result: PhaseResult, json: string) {
   const plan = JSON.parse(json) as {
     resource_changes?: { change: { actions: string[]; importing?: unknown } }[];
+    resource_drift?: { address: string; type: string; change: { actions: string[] } }[];
   };
+  // Refresh-only plans report out-of-band changes separately. Only copy the
+  // public resource identity and actions. Never carry provider state into a receipt.
+  result.driftedResourceCount = plan.resource_drift?.length ?? 0;
+  result.driftedResources = [];
+  let budget = 128 * 1024 - 2;
+  for (const { address, type, change } of plan.resource_drift ?? []) {
+    const item = { address, type, actions: change.actions };
+    budget -= Buffer.byteLength(JSON.stringify(item)) + 1;
+    if (budget < 0 || result.driftedResources.length >= 100) break;
+    result.driftedResources.push(item);
+  }
   for (const { change } of plan.resource_changes ?? []) {
     const { actions } = change;
     if (actions.includes("create")) result.resourceAdditions++;

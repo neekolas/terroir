@@ -1,5 +1,13 @@
 import { DurableObject } from "cloudflare:workers";
-import type { Phase, PhaseCommand, PhaseResult, PhaseSpec } from "@terroir/runner-port";
+import {
+  advanceAttempt,
+  type Attempt,
+  type AttemptEvent,
+  phaseTimeoutMs,
+  type Phase,
+  type PhaseResult,
+  type PhaseSpec,
+} from "@terroir/runner-port";
 import { getObject, putObject } from "./artifacts";
 import { stageState } from "./state";
 import { enabledProviders, gatewayRevision } from "./gateway";
@@ -10,18 +18,6 @@ export function runner(env: Env, runId: string, phase: Phase) {
   return env.RUNNERS.getByName(`runner:${phase}:${runId}`);
 }
 
-interface Attempt {
-  receiptId: string;
-  startup?: number;
-  configKey?: string;
-  savedPlan?: PhaseSpec["savedPlan"];
-  relayHash?: string;
-  gatewayRevision?: string;
-  recovery?: { runId: string; workspaceId: string; proof: string; expires: number };
-  canceled?: boolean;
-  result?: PhaseResult;
-}
-
 async function digest(value: Uint8Array<ArrayBuffer> | string) {
   const bytes = typeof value === "string" ? new TextEncoder().encode(value) : value;
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
@@ -30,9 +26,34 @@ async function digest(value: Uint8Array<ArrayBuffer> | string) {
 
 const wait = (delay: number) => new Promise<void>((resolve) => setTimeout(resolve, delay));
 
+const inactivity = 10 * 60_000;
+
 export class RunnerDO extends DurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    // RunDO inspects the receipt even when Terraform emits no output. On
+    // reactivation the VM can outlive the DO instance and its idle setting.
+    const container = ctx.container;
+    if (container?.running)
+      void ctx.blockConcurrencyWhile(() => container.setInactivityTimeout(inactivity));
+  }
+
   private attempt() {
-    return this.ctx.storage.kv.get<Attempt>("attempt");
+    const attempt = this.ctx.storage.kv.get<Attempt>("attempt");
+    // Drain live runs before upgrading from untagged receipts. An unknown
+    // state is not evidence that it is safe to execute or release a fence.
+    if (
+      attempt &&
+      !["starting", "dispatched", "finished", "stopping", "stopped"].includes(attempt.status)
+    )
+      throw new Error("Unknown runner receipt");
+    return attempt;
+  }
+
+  private advance(receiptId: string, event: AttemptEvent) {
+    const next = advanceAttempt(this.attempt(), receiptId, event);
+    if (next) this.ctx.storage.kv.put("attempt", next);
+    return next;
   }
 
   private async request(path: string, body?: string) {
@@ -64,7 +85,7 @@ export class RunnerDO extends DurableObject<Env> {
       throw new Error("Runner image unavailable or already in use");
     const image = container.images.runner;
     container.start({ image, instance: instance ?? "standard-1", enableInternet: true });
-    await container.setInactivityTimeout(180_000);
+    await container.setInactivityTimeout(inactivity);
     const until = Date.now() + 120_000;
     for (
       let delay = 100;
@@ -78,69 +99,65 @@ export class RunnerDO extends DurableObject<Env> {
     throw new Error("Runner did not become ready");
   }
 
-  private async prepare(spec: PhaseSpec, relaySecret: string): Promise<PhaseCommand> {
+  private async prepare(spec: PhaseSpec, relaySecret: string) {
     const { runId, workspaceId, phase, receiptId } = spec;
-    const expires = Date.now() + (phase === "plan" ? 65 : 125) * 60_000;
-    const relayHash = await digest(relaySecret);
-    // Only the daemon has both secrets. The phase token alone (also visible to
-    // Terraform) must never authorize a recovery upload after cancellation.
-    const recovery =
-      phase === "apply"
-        ? {
-            runId,
-            workspaceId,
-            proof: await digest(spec.token + "." + relaySecret),
-            expires,
-          }
-        : undefined;
-    if (this.attempt()?.canceled) throw new Error("Phase canceled");
-    this.ctx.storage.kv.put("attempt", {
-      receiptId,
-      configKey: spec.configKey,
-      savedPlan: spec.savedPlan,
-      gatewayRevision: spec.gatewayRevision,
-      relayHash,
-      recovery,
-    });
+    const expires = Date.now() + phaseTimeoutMs(spec) + 5 * 60_000;
     await this.ctx.storage.setAlarm(expires);
-    if (this.attempt()?.canceled) throw new Error("Phase canceled");
+    if (this.attempt()?.status !== "starting") throw new Error("Phase canceled");
     const starting = Date.now();
     const imageDigest = await this.start(spec.instance);
-    const attempt = this.attempt();
-    if (!attempt || attempt.canceled) throw new Error("Phase canceled");
-    this.ctx.storage.kv.put("attempt", { ...attempt, startup: Date.now() - starting });
+    const startup = Date.now() - starting;
+    if (this.attempt()?.status !== "starting") throw new Error("Phase canceled");
+    // Only the daemon has both secrets. The phase token alone (also visible
+    // to Terraform) cannot authorize a recovery upload after cancellation.
+    const recovery =
+      phase === "apply"
+        ? { runId, workspaceId, proof: await digest(spec.token + "." + relaySecret), expires }
+        : undefined;
+    const relayHash = await digest(relaySecret);
     const providers = await enabledProviders(this.env, workspaceId, phase);
     // Compare the snapshot after resolving the provider. Epochs are unique, so
     // a transient grant enabled and then revoked cannot match the pinned set.
     if (
       (providers.epoch && !spec.gatewayRevision.split(":").includes(providers.epoch)) ||
       !(await livePhase(this.env, workspaceId, runId, phase, receiptId)) ||
-      (await gatewayRevision(this.env, workspaceId)) !== spec.gatewayRevision ||
-      this.attempt()?.canceled
+      (await gatewayRevision(this.env, workspaceId)) !== spec.gatewayRevision
     )
       throw new Error("Inactive phase");
-    return { ...spec, origin: this.env.APP_ORIGIN, imageDigest, providers, relaySecret };
+    return {
+      command: { ...spec, origin: this.env.APP_ORIGIN, imageDigest, providers, relaySecret },
+      inputs: {
+        startup,
+        configKey: spec.configKey,
+        savedPlan: spec.savedPlan,
+        gatewayRevision: spec.gatewayRevision,
+        relayHash,
+        recovery,
+      },
+    };
   }
 
-  async execute(spec: PhaseSpec): Promise<PhaseResult> {
+  async execute(spec: PhaseSpec): Promise<PhaseResult | null> {
     const { receiptId } = spec;
     const prior = this.attempt();
     if (prior) {
-      if (prior.receiptId !== receiptId || prior.canceled) throw new Error("Phase already claimed");
-      const result = await this.inspect(receiptId);
-      if (result) return result;
-      throw new Error("Phase outcome pending");
+      if (
+        prior.receiptId !== receiptId ||
+        prior.status === "stopping" ||
+        prior.status === "stopped"
+      )
+        throw new Error("Phase already claimed");
+      return this.inspect(receiptId);
     }
 
     // Claim before the first await. An eviction, timeout or lost response never
     // grants permission to send a second execute, including after a VM restart.
     const relaySecret = crypto.randomUUID();
-    this.ctx.storage.kv.put("attempt", { receiptId });
-    let command: PhaseCommand;
+    if (!this.advance(receiptId, { type: "claim" })) throw new Error("Phase already claimed");
+    let prepared;
     try {
-      command = await this.prepare(spec, relaySecret);
+      prepared = await this.prepare(spec, relaySecret);
     } catch {
-      if (this.attempt()?.canceled) throw new Error("Phase canceled");
       const result: PhaseResult = {
         started: false,
         exitCode: 1,
@@ -152,34 +169,31 @@ export class RunnerDO extends DurableObject<Env> {
         resourceReplacements: 0,
         error: "Runner startup failed or authorization changed. Queue a fresh plan.",
       };
-      this.ctx.storage.kv.put("attempt", { receiptId, result });
+      if (!this.advance(receiptId, { type: "finish", result })) throw new Error("Phase canceled");
       await this.destroy();
       return result;
     }
     // Keep dispatch outside prepare. An ambiguous POST can only be inspected.
-    if (this.attempt()?.canceled) throw new Error("Phase canceled");
-    const sent = await this.request("/execute", JSON.stringify(command));
+    if (!this.advance(receiptId, { type: "dispatch", inputs: prepared.inputs }))
+      throw new Error("Phase canceled");
+    const sent = await this.request("/execute", JSON.stringify(prepared.command));
     if (!sent.ok) throw new Error("Runner refused dispatch");
-    for (let delay = 250; ; delay = Math.min(delay * 2, 10_000)) {
-      await wait(delay);
-      const result = await this.inspect(receiptId);
-      if (result) return result;
-      if (this.attempt()?.canceled) throw new Error("Phase canceled");
-    }
+    // The RunDO alarm owns reconciliation. One RPC must not stay open or
+    // accumulate subrequests over the entire lifetime of an apply.
+    return null;
   }
 
   async inspect(receiptId: string): Promise<PhaseResult | null> {
     const current = this.attempt();
     if (!current || current.receiptId !== receiptId) return null;
-    if (current.result) return current.result;
-    if (current.canceled) return null;
+    if (current.status === "finished") return current.result;
+    if (current.status !== "dispatched") return null;
     const response = await this.request("/result/" + encodeURIComponent(receiptId));
     if (response.status === 202) return null;
     if (!response.ok) throw new Error("Runner outcome unknown");
     const result = await response.json<PhaseResult>();
     result.timing = { ...result.timing, startup: current.startup };
-    if (this.attempt()?.canceled) return null;
-    this.ctx.storage.kv.put("attempt", { receiptId, result });
+    if (!this.advance(receiptId, { type: "finish", result })) return null;
     await this.destroy();
     return result;
   }
@@ -191,40 +205,30 @@ export class RunnerDO extends DurableObject<Env> {
   }
 
   async cancel(receiptId: string, force: boolean): Promise<boolean> {
-    const current = this.attempt();
-    if (current && current.receiptId !== receiptId) return false;
-    const stopped = { receiptId, canceled: true, result: current?.result };
-    const recovery = force ? undefined : current?.recovery;
-    if (recovery) recovery.expires = Math.min(recovery.expires, Date.now() + 5 * 60_000);
-    this.ctx.storage.kv.put("attempt", { ...stopped, recovery });
+    const next = this.advance(receiptId, { type: "stop", force, now: Date.now() });
+    if (!next) return false;
     if (
-      current &&
-      !current.result &&
-      (this.env.LOCAL_RUNNER_ORIGIN || (this.ctx.container?.running && !force))
+      next.status === "stopping" &&
+      (this.env.LOCAL_RUNNER_ORIGIN || (this.ctx.container?.running && !next.force))
     ) {
       const response = await this.request(
         "/cancel/" + encodeURIComponent(receiptId),
-        JSON.stringify({ force }),
+        JSON.stringify({ force: next.force }),
       ).catch(() => null);
       // A timeout is not termination evidence. Keep only the recovery permit
       // while the daemon drains, until the next cancel call or hard deadline.
       if (!response?.ok) return false;
     }
-    this.ctx.storage.kv.put("attempt", stopped);
     await this.destroy();
+    if (next.status === "stopping") this.advance(receiptId, { type: "stopped" });
     return true;
   }
 
   recoveryTarget(runId: string, proof: string) {
     const current = this.attempt();
-    const permit = current?.recovery;
-    if (
-      !current ||
-      !permit ||
-      permit.runId !== runId ||
-      permit.expires <= Date.now() ||
-      permit.proof !== proof
-    )
+    if (current?.status !== "dispatched" && current?.status !== "stopping") return null;
+    const permit = current.recovery;
+    if (!permit || permit.runId !== runId || permit.expires <= Date.now() || permit.proof !== proof)
       return null;
     return { workspaceId: permit.workspaceId, receiptId: current.receiptId };
   }
@@ -239,7 +243,12 @@ export class RunnerDO extends DurableObject<Env> {
   // backend token, so relay access additionally requires the daemon nonce.
   async inputs(receiptId: string, relayHash: string) {
     const attempt = this.attempt();
-    if (!attempt || attempt.receiptId !== receiptId || attempt.relayHash !== relayHash) return null;
+    if (
+      attempt?.status !== "dispatched" ||
+      attempt.receiptId !== receiptId ||
+      attempt.relayHash !== relayHash
+    )
+      return null;
     return {
       gatewayRevision: attempt.gatewayRevision,
       config: attempt.configKey,
