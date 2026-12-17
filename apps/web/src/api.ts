@@ -157,31 +157,33 @@ export class Failure extends Error {
     );
   }
 }
+type Validator = { tag?: string; data?: unknown };
+type RequestOptions = { signal?: AbortSignal; key?: string; prior?: Validator };
 export async function api<T = Envelope>(
   path: string,
   method = "GET",
   payload?: unknown,
-  signal?: AbortSignal,
-  key?: string,
+  { signal, key, prior }: RequestOptions = {},
 ): Promise<T> {
+  const headers = new Headers();
+  if (prior?.tag) headers.set("If-None-Match", prior.tag);
+  if (key) headers.set("Idempotency-Key", key);
+  if (payload !== undefined)
+    headers.set(
+      "Content-Type",
+      path.startsWith("/v2/") ? "application/vnd.api+json" : "application/json",
+    );
   const res = await fetch("/api/internal" + path, {
     signal,
     method,
     redirect: "error",
     cache: "no-store",
-    headers:
-      payload === undefined
-        ? {}
-        : {
-            ...(key ? { "Idempotency-Key": key } : {}),
-            "Content-Type": path.startsWith("/v2/")
-              ? "application/vnd.api+json"
-              : "application/json",
-          },
+    headers,
     body: JSON.stringify(payload),
   });
   if (res.status === 401 || (path === "/session" && res.status === 403))
     changes.dispatchEvent(new Event("expired"));
+  if (res.status === 304 && prior?.tag) return prior.data as T;
   const raw = await res.text();
   const result = raw && res.headers.get("content-type")?.includes("json") ? JSON.parse(raw) : null;
   if (!res.ok) {
@@ -199,9 +201,13 @@ export async function api<T = Envelope>(
     if (path === "/session") changes.dispatchEvent(new Event("expired"));
     throw new Failure(401);
   }
+  if (prior) {
+    prior.tag = res.headers.get("etag") ?? undefined;
+    prior.data = prior.tag ? result : undefined;
+  }
   return result;
 }
-async function list(path: string, limit: number, signal: AbortSignal) {
+async function list(path: string, limit: number, signal: AbortSignal, pages: Validator[]) {
   const rows: Resource[] = [];
   let page = 1;
   while (page) {
@@ -209,7 +215,7 @@ async function list(path: string, limit: number, signal: AbortSignal) {
       path + (path.includes("?") ? "&" : "?") + "page[size]=100&page[number]=" + page,
       "GET",
       undefined,
-      signal,
+      { signal, prior: (pages[page - 1] ??= {}) },
     );
     if (response.included && path.endsWith("?include=current-run")) {
       const statuses = new Map(response.included.map((run) => [run.id, run.attributes.status]));
@@ -218,7 +224,10 @@ async function list(path: string, limit: number, signal: AbortSignal) {
     }
     rows.push(...response.data);
     const next = response.meta?.pagination?.["next-page"];
-    if (!next || next <= page) break;
+    if (!next || next <= page) {
+      pages.length = page;
+      break;
+    }
     if (page >= limit) return { rows, more: true };
     page = next;
   }
@@ -231,6 +240,9 @@ export function useRead<T = Envelope>(path: string, pages: number | false = fals
   useEffect(() => {
     if (!path) return;
     const controller = new AbortController();
+    // Only the current subscription owns these validators. Never share them
+    // between paths, sessions or generations, or keep them after a failed read.
+    const validators: Validator[] = [];
     let phase: ReadState = "idle";
     function load() {
       const next = readTransition(phase, "refresh");
@@ -240,12 +252,15 @@ export function useRead<T = Envelope>(path: string, pages: number | false = fals
     async function request() {
       let result: Result<T>;
       try {
-        const collection = pages ? await list(path, pages, controller.signal) : undefined;
+        const collection = pages
+          ? await list(path, pages, controller.signal, validators)
+          : undefined;
         const data = collection
           ? (collection.rows as T)
-          : await api<T>(path, "GET", undefined, controller.signal);
+          : await api<T>(path, "GET", undefined, { signal: controller.signal });
         result = { path, data, more: collection?.more };
       } catch (e) {
+        validators.length = 0;
         result = { path, error: message(e), status: e instanceof Failure ? e.status : undefined };
       }
       // A different identity or role must invalidate a one-time result even

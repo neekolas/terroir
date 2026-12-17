@@ -79,8 +79,7 @@ export function queueAction(
           },
           { workspace: ref("workspaces", item.id) },
         ),
-        undefined,
-        (key ??= crypto.randomUUID()),
+        { key: (key ??= crypto.randomUUID()) },
       );
       await navigate({ to: "/workspaces/" + item.id + "/runs/" + data.id });
     },

@@ -187,8 +187,7 @@ function Remediation({ row }: { row: Drift }) {
             },
             { workspace: { data: { type: "workspaces", id: row.id } } },
           ),
-          undefined,
-          key,
+          { key },
         );
         await navigate({ to: "/workspaces/" + row.id + "/runs/" + data.id });
       }}

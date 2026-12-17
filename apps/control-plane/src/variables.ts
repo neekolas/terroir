@@ -1,3 +1,4 @@
+import { sha256Hex } from "@terroir/crypto";
 import { audit } from "./events";
 import { requirePermission } from "./identity";
 import { fail, json, type App, type Ctx } from "./platform";
@@ -46,20 +47,38 @@ async function parent(c: Ctx, write: boolean) {
   return wsId;
 }
 
+// The console polls two lists per workspace. Recheck access on every poll,
+// but only send and audit data when the authorized page actually changes.
+async function variablePage(c: Ctx, scope: string, rows: unknown[], meta: object) {
+  const browser = new URL(c.req.url).pathname.startsWith("/api/internal/");
+  const tag = browser
+    ? '"' +
+      sha256Hex(new TextEncoder().encode(JSON.stringify([c.var.principal.id, scope, rows, meta]))) +
+      '"'
+    : undefined;
+  if (tag && c.req.header("If-None-Match") === tag)
+    return new Response(null, { status: 304, headers: { ETag: tag } });
+  await audit(c.env, c.var.principal, "var.read", scope);
+  const response = json(rows, 200, { meta });
+  if (tag) response.headers.set("ETag", tag);
+  return response;
+}
+
 async function read(c: Ctx) {
   const scope = await parent(c, false);
   const { variables } = await readVariables(c.env, scope);
   const variableId = c.req.param("variableId");
-  await audit(c.env, c.var.principal, "var.read", scope);
   if (variableId) {
+    await audit(c.env, c.var.principal, "var.read", scope);
     const v = variables.find((v) => v.id === variableId) ?? fail(404, "Variable not found");
     return json(variableResource(scope, v));
   }
   const { items, meta } = page(c, variables);
-  return json(
+  return variablePage(
+    c,
+    scope,
     items.map((v) => variableResource(scope, v)),
-    200,
-    { meta },
+    meta,
   );
 }
 
@@ -67,9 +86,9 @@ async function effective(c: Ctx) {
   const ws = await parent(c, false);
   const { variables, projectId } = await effectiveVariables(c.env, ws);
   const { items, meta } = page(c, variables);
-  await audit(c.env, c.var.principal, "var.read", ws);
-  await requirePermission(c, "variables:read", ws, projectId);
-  return json(
+  const response = await variablePage(
+    c,
+    ws,
     items.map(({ source, variable }) =>
       variableResource(source.id, variable, {
         source: source.scope,
@@ -78,9 +97,10 @@ async function effective(c: Ctx) {
         priority: Boolean(source.priority),
       }),
     ),
-    200,
-    { meta },
+    meta,
   );
+  await requirePermission(c, "variables:read", ws, projectId);
+  return response;
 }
 
 async function write(c: Ctx) {
