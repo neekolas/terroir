@@ -2,11 +2,11 @@ import { canForceCancel, forceCancelAvailableAt } from "@terroir/domain";
 import type { Phase } from "@terroir/runner-port";
 import { workspaceResource } from "../directory";
 import { organization } from "../directory/resources";
-import { permissions } from "../identity";
+import { canContinue, permissions } from "../identity";
 import { workspace, fail, json, type Ctx, type Env, type Principal, type Row } from "../platform";
 import { signedUrl } from "../signed";
 import { configurationResource } from "./configuration";
-import { authorize, getRun, terminal, waiting, type RunRecord } from "./model";
+import { acceptsCaller, authorize, getRun, terminal, waiting, type RunRecord } from "./model";
 
 const ref = (type: string, id: string) => ({ type, id });
 export const phaseId = (r: RunRecord, phase: Phase) =>
@@ -24,13 +24,19 @@ export async function resource(
 ) {
   const rights = allowed ?? (await permissions(env, p, r.workspaceId));
   if (!rights.has("runs:read")) fail(403, "Cannot read run");
+  const ownsAction = acceptsCaller(r, p);
   const canApprove =
-    rights.has(r.bootstrap ? "owner" : "apply") && (!r.bootstrap || p.kind === "user");
-  const canCancel =
-    rights.has(r.planOnly ? "plan" : "queue") && (p.kind !== "ci" || p.id === r.creator.id);
+    ownsAction &&
+    rights.has(r.bootstrap ? "owner" : "apply") &&
+    (!r.bootstrap || p.kind === "user");
+  const canCancel = ownsAction && rights.has(r.planOnly ? "plan" : "queue");
   const pending = waiting(r) && !r.stop && Date.now() < (r.decisionDeadline ?? 0);
+  // A manual handoff outlives the job token, but never a revoked trust rule.
+  // Keep discard available to a human even if approval can no longer succeed.
   const current =
-    pending && r.pins?.generation === (await workspace(env, r.workspaceId).generation());
+    pending &&
+    r.pins?.generation === (await workspace(env, r.workspaceId).generation()) &&
+    (r.creator.kind !== "ci" || (await canContinue(env, r.creator, "queue", r.workspaceId)));
   const recovery =
     r.recovery && !r.recovery.retryId ? await workspace(env, r.workspaceId).recovery() : null;
   const cancelable = !terminal(r) && !r.stop && !r[r.phase].result;

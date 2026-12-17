@@ -4,6 +4,7 @@ import { sealSecret } from "../artifacts";
 import { can } from "../identity";
 import { fail, id, run, workspace, type Env, type Principal, type Row } from "../platform";
 import {
+  acceptsCaller,
   read,
   authorize,
   bool,
@@ -241,7 +242,6 @@ export async function sweepRuns(env: Env, ws: string) {
 
 export async function mayCancel(env: Env, r: RunRecord, actor: Principal) {
   return (
-    (actor.kind !== "ci" || actor.id === r.creator.id) &&
-    (await can(env, actor, r.planOnly ? "plan" : "queue", r.workspaceId))
+    acceptsCaller(r, actor) && (await can(env, actor, r.planOnly ? "plan" : "queue", r.workspaceId))
   );
 }

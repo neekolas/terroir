@@ -8,6 +8,7 @@ import { defaultConfiguration, mayCancel, prepareRun, startRun } from "./runs/ad
 import { registerConfiguration } from "./runs/configuration";
 import { checkPins } from "./runs/dispatch";
 import {
+  acceptsCaller,
   authorize,
   configuration,
   getRun,
@@ -233,6 +234,7 @@ export function registerRuns(app: App) {
     const p = c.var.principal;
     const action = c.req.param("action");
     await requirePermission(c, "runs:read", r.workspaceId);
+    if (!acceptsCaller(r, p)) fail(403, "This workflow did not create the run");
     if (action === "retry") return retry(c, r);
     const reason = await actionReason(c);
     let ok;
