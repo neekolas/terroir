@@ -96,6 +96,7 @@ test("failed checks preserve the drift plan and its time through auto-pause", ()
         run_id: "run0",
         last_attempt_run_id: "run" + i,
         paused: Number(i === 5),
+        revision: i === 5 ? 2 : 1, // A pre-pause dialog cannot resume the schedule.
         failures: i,
       });
     }

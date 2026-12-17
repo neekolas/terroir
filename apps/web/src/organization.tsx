@@ -102,6 +102,7 @@ export function General() {
 }
 export type Drift = {
   id: string;
+  revision: number;
   name: string;
   enabled: boolean;
   cron: string;
@@ -317,6 +318,7 @@ export function DriftPage() {
                               title={"Drift schedule · " + row.name}
                               submit={(f) =>
                                 api(path, "PATCH", {
+                                  revision: row.revision,
                                   enabled: f.has("enabled"),
                                   paused: f.has("paused"),
                                   cron: text(f, "cron"),

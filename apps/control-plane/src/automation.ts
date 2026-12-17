@@ -73,12 +73,17 @@ async function get(c: Ctx) {
 }
 async function save(c: Ctx) {
   const s = await get(c);
+  const browser = c.req.method === "PATCH";
   const reset = c.req.method === "DELETE";
   const input: Row = reset
     ? { enabled: false, paused: false, cron: "0 3 * * *", scheduledCron: null, autoApply: false }
     : await c.req.json();
   if (!input || typeof input !== "object" || Array.isArray(input))
     fail(422, "Expected schedule settings");
+  // A dialog captures the revision the reviewer saw. A declarative
+  // Terraform PUT can omit it and still uses the SQL guard below.
+  if ((browser || input.revision !== undefined) && input.revision !== s.revision)
+    fail(409, "This schedule changed. Reopen it and review the current settings.");
   const v = { ...present(s), ...input };
   if (
     v.id !== s.id ||
@@ -122,7 +127,8 @@ async function save(c: Ctx) {
   ]);
   if (!updated.meta.changes) fail(409, "Schedule changed or a check is in progress");
   if (reset) return c.body(null, 204);
-  return c.json(present(await get(c)));
+  const saved = await get(c);
+  return c.json({ ...present(saved), ...(browser && { revision: saved.revision }) });
 }
 
 interface Edge {
@@ -196,7 +202,10 @@ export function registerAutomation(app: App) {
     return c.json({
       workspaces: results
         .filter((s) => visible.workspaceIds.has(s.id))
-        .map((s) => present(s, visible.workspacePermissions.get(s.id)?.has("runs:read") ?? false)),
+        .map((s) => ({
+          ...present(s, visible.workspacePermissions.get(s.id)?.has("runs:read") ?? false),
+          revision: s.revision,
+        })),
     });
   });
   app.post("/api/internal/drift/:workspaceId/check", async (c) => {

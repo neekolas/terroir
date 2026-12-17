@@ -61,6 +61,7 @@ export const completeSlot = `UPDATE schedules SET
   status=CASE WHEN ?1 THEN ?2 WHEN status='drifted' THEN status ELSE 'errored' END,
   failures=CASE WHEN ?1 THEN 0 ELSE failures+1 END,
   paused=CASE WHEN NOT ?1 AND failures>=4 THEN 1 ELSE paused END,
+  revision=revision + CASE WHEN NOT ?1 AND failures>=4 AND NOT paused THEN 1 ELSE 0 END,
   last_checked_at=?3,last_attempt_run_id=?4,
   drifted_at=CASE WHEN NOT ?1 THEN drifted_at WHEN ?2='drifted' THEN ?3 END,
   run_id=CASE WHEN NOT ?1 AND status='drifted' THEN run_id ELSE ?4 END,
