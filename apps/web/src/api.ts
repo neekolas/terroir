@@ -22,6 +22,9 @@ export type Session = {
   organization: string;
   bootstrap: "local" | "cutover";
 };
+export function sessionKey({ organization, principal }: Session) {
+  return JSON.stringify([organization, principal.id, principal.owner, principal.orgRole]);
+}
 export type Resource = {
   id: string;
   type: string;
@@ -230,8 +233,9 @@ export function useRead<T = Envelope>(path: string, pages: number | false = fals
     const controller = new AbortController();
     let phase: ReadState = "idle";
     function load() {
-      phase = readTransition(phase, "refresh");
-      if (phase === "reading") void request();
+      const next = readTransition(phase, "refresh");
+      phase = next.state;
+      if (next.start) void request();
     }
     async function request() {
       let result: Result<T>;
@@ -244,17 +248,19 @@ export function useRead<T = Envelope>(path: string, pages: number | false = fals
       } catch (e) {
         result = { path, error: message(e), status: e instanceof Failure ? e.status : undefined };
       }
-      phase = readTransition(phase, "resolve");
-      if (phase === "disposed") return;
-      // A denial always clears prior data. Never publish a superseded success.
-      if (phase === "idle" || result.error) set(result);
-      if (phase === "reading") void request();
+      // A different identity or role must invalidate a one-time result even
+      // if another session check is queued behind this one.
+      const required = path === "/session" || "error" in result;
+      const next = readTransition(phase, required ? "required" : "success");
+      phase = next.state;
+      if (next.publish) set(result);
+      if (next.start) void request();
     }
     load();
     changes.addEventListener("change", load);
     const timer = interval ? setInterval(() => phase === "idle" && load(), interval) : undefined;
     return () => {
-      phase = readTransition(phase, "dispose");
+      phase = readTransition(phase, "dispose").state;
       controller.abort();
       changes.removeEventListener("change", load);
       clearInterval(timer);

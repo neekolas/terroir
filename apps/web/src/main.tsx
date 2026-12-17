@@ -42,6 +42,7 @@ import {
   org,
   rel,
   refresh,
+  sessionKey,
   useDirectory,
   useList,
   useOrg,
@@ -64,7 +65,7 @@ import { Workspaces, Workspace, lockAction } from "./workspaces";
 import { RunList, queueAction } from "./runs";
 import { Sets } from "./variables";
 import { Audit, driftAction, DriftPage, Gateway, General, GitHub } from "./organization";
-import { Permissions, Tokens } from "./access";
+import { Permissions, TokenScope, Tokens } from "./access";
 
 type Entry = [string, string, LucideIcon];
 const navigation: Entry[] = [
@@ -402,8 +403,10 @@ function Shell({ session, sync }: { session: Session; sync: Sync }) {
   useEffect(() => {
     open(false);
     show(false);
+  }, [pathname]);
+  useEffect(() => {
     document.title = (detail ?? title) + " · " + session.organization + " · terroir";
-  }, [pathname, detail, title, session.organization]);
+  }, [detail, title, session.organization]);
   useEffect(() => {
     document.documentElement.classList.toggle("light", light);
     localStorage.setItem("theme", light ? "light" : "dark");
@@ -588,13 +591,7 @@ function SessionView({ sync }: { sync: Sync }) {
   const session = useRead<Session>("/session");
   return (
     <Data result={session}>
-      {(user) => (
-        <Shell
-          session={user}
-          sync={sync}
-          key={[user.principal.id, user.principal.owner, user.principal.orgRole].join(":")}
-        />
-      )}
+      {(user) => <Shell session={user} sync={sync} key={sessionKey(user)} />}
     </Data>
   );
 }
@@ -612,7 +609,11 @@ function App() {
         Connecting…
       </p>
     );
-  return <SessionView key={sync.state.generation} sync={sync} />;
+  return (
+    <TokenScope connected={sync.state.phase !== "reconnecting"}>
+      <SessionView key={sync.state.generation} sync={sync} />
+    </TokenScope>
+  );
 }
 const root = createRootRoute();
 const router = createRouter({

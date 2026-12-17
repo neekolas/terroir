@@ -44,7 +44,9 @@ The [sync reducer](../../apps/web/src/sync.ts) tracks a connection phase, a gene
 | Transport lost | Enter `reconnecting`, retain the generation, and continue HTTP refreshes. Retry after one second, doubling up to 30 seconds. A new watermark resets the delay. |
 | Organization socket closes with 4003, browser API returns 401, or session returns 403 | Enter `denied`. Tear down views, polling and reconnect attempts. Late events cannot restore the session. Reload to sign in. |
 
-Each mounted read has its own `idle → reading → idle` cycle. A refresh during a request marks it `invalidated`. Discard a superseded success and issue one follow-up. Errors replace old data even when another read is pending. On disposal, abort the request and ignore late completions.
+Each mounted read has its own `idle → reading → idle` cycle. A refresh during a request marks it `invalidated`. Skip one superseded success and enter `following` with a new request. Further refreshes move it to `queued`. Publish the follow-up even when queued, then start one more read for the queued refreshes. Each subscription makes progress within two completed reads and has at most one in flight. Errors replace old data immediately. Session results also publish immediately so a role loss cannot be skipped. Disposal aborts the request and ignores late completions.
+
+The [token page](../../apps/web/src/access.tsx) keeps a single pending creation or one-time result in tab memory across generations. Reconnecting or a failed session check hides the value. A verified session can reveal it again only on the same page with the same organization, principal ID, owner flag and role. Dismissal, navigation, denial or a change in any of those fields discards the result and any pending request’s right to display it. The client never replays the creation request. Other dialogs close on a generation change. Refreshing a page title or resolving the directory leaves the command palette open.
 
 The hub revalidates each identity before sending a change and on a heartbeat. A person can lose workspace access and remain an active organization member. Refetched lists then remove hidden rows. A denied detail read replaces its data with an error. A denied mutation refreshes the views.
 
@@ -111,7 +113,7 @@ Follow the [verification plan](../sprint/testing.md) and [ways of working](../sp
 
 | Evidence | What to check |
 | --- | --- |
-| [Sync properties](../../apps/web/src/sync.test.ts) and [stream properties](../../tests/log-stream.test.ts) | Generate gaps, duplicates, late completions, denied sessions, torn UTF-8 and empty polls. These tests exercise reducers and decoding. |
+| [Sync properties](../../apps/web/src/sync.test.ts) and [stream properties](../../tests/log-stream.test.ts) | Generate gaps, duplicates, refresh bursts, late completions, denied sessions, torn UTF-8 and empty polls. These tests exercise reducers and decoding. |
 | Local browser and [isolated stack](../../tools/local.ts) | Load deep links, exercise keyboard and small-screen controls, interrupt both transports and change a grant from another tab. Verify that a stale dialog cannot release a replacement lock. Check that a failed apply opens its own diagnostics. |
 | Selected hosted checks | Verify actual Access policy, browser consent and permission changes with a live socket on the disposable deployment. Record hosted observations separately from local checks. |
 | [Final baseline](../sprint/testing.md#required-final-performance-baseline) | Use 100 workspaces, ten viewers, five concurrent plans and a 50,000-line log. Measure cold and warm behavior separately. Reconnect half the viewers and compare complete bytes. Record search latency, long tasks, heap and frame gaps alongside correctness. |

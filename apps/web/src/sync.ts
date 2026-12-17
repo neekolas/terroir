@@ -42,11 +42,21 @@ export function transition(state: SyncState, event: SyncEvent): SyncState {
   }
 }
 
-// Keep at most one read per subscription in flight. A refresh during a read
-// supersedes its response and schedules exactly one follow-up.
-export type ReadState = "idle" | "reading" | "invalidated" | "disposed";
-export function readTransition(state: ReadState, event: "refresh" | "resolve" | "dispose") {
-  if (state === "disposed" || event === "dispose") return "disposed";
-  if (event === "refresh") return state === "idle" ? "reading" : "invalidated";
-  return state === "invalidated" ? "reading" : "idle";
+// Allow one superseded success. A queued follow-up must publish even under
+// continuous refreshes. Session checks and failures must publish immediately.
+export type ReadState = "idle" | "reading" | "invalidated" | "following" | "queued" | "disposed";
+export function readTransition(
+  state: ReadState,
+  event: "refresh" | "success" | "required" | "dispose",
+): { state: ReadState; start?: true; publish?: true } {
+  if (state === "disposed" || event === "dispose") return { state: "disposed" };
+  if (event === "refresh") {
+    if (state === "idle") return { state: "reading", start: true };
+    return { state: state === "following" || state === "queued" ? "queued" : "invalidated" };
+  }
+  if (state === "idle") return { state };
+  if (state === "invalidated" && event === "success") return { state: "following", start: true };
+  if (state === "invalidated" || state === "queued")
+    return { state: "reading", publish: true, start: true };
+  return { state: "idle", publish: true };
 }
