@@ -1,9 +1,11 @@
 // Node >=22.18. Hold a loopback lease for the lifetime of a local process tree.
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 const [command, ...args] = process.argv.slice(2);
 if (!command) throw new Error("Usage: node tools/lane.ts <command> [args...]");
@@ -67,22 +69,43 @@ Object.assign(env, {
 console.error(`[${id}] API ${port + 1} web ${port + 2} TLS ${port + 3} scratch ${dir}`);
 try {
   const child = spawn(command, args, { env, stdio: "inherit", detached: true });
-  const forward = (signal: NodeJS.Signals) => {
-    if (!child.pid) return;
+  const send = (signal: NodeJS.Signals | 0) => {
+    if (!child.pid) return false;
     try {
-      process.kill(-child.pid, signal);
+      return process.kill(-child.pid, signal);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      return false;
     }
   };
-  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
-    process.on(signal, () => forward(signal));
+  async function groupExited(timeout: number) {
+    for (let ms = 0; ms < timeout; ms += 50) {
+      await delay(50);
+      if (!send(0)) return true;
+    }
+    return false;
   }
-  child.once("exit", () => forward("SIGTERM"));
-  process.exitCode = await new Promise<number>((done, reject) => {
-    child.once("error", reject);
-    child.once("close", (code) => done(code ?? 1));
-  });
+  // A failed driver can leave terraform login waiting on its callback even
+  // after SIGTERM. Keep the lease while shutting down this process group.
+  async function drain() {
+    if (await groupExited(2000)) return;
+    if (send("SIGKILL") && !(await groupExited(1000))) {
+      console.error(`[${id}] Could not confirm exit of process group ${child.pid}`);
+      process.exitCode ||= 1;
+    }
+  }
+  let stopping: Promise<void> | undefined;
+  const stop = (signal: NodeJS.Signals) => {
+    if (send(signal)) stopping ??= drain();
+  };
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, stop);
+  try {
+    const [code] = await once(child, "close");
+    process.exitCode = code ?? 1;
+  } finally {
+    stop("SIGTERM");
+    await stopping;
+  }
 } finally {
   guard.close();
   rmSync(dir, { recursive: true, force: true });
