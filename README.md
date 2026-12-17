@@ -1,0 +1,76 @@
+# Terroir
+
+A single-organization Terraform service for your Cloudflare account. Use a stock Terraform `cloud {}` block to store state, queue remote plans and review changes in the browser. Manage projects, workspaces and access with the Terraform Enterprise provider.
+
+**Release candidate.** The starting client is Terraform 1.17.3 with `hashicorp/tfe` 0.84.0. Compatibility is scoped to [the supported workflows](docs/architecture/09-implementation-contracts.md). Check the [validation record](docs/sprint/validation.md) before trusting the service with live state.
+
+## Try it locally
+
+Use Node 24.22.1, pnpm 10.33.4, Terraform 1.17.3 and a trusted local [mkcert](https://github.com/FiloSottile/mkcert) installation. The verification scripts also use curl and unzip.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm dev
+```
+
+Open the temporary owner link printed in the terminal. Create a remote workspace called `hello` in the default project. Keep the terminal open. The local service uses a new database, keys, identity and ports for each session. **Only use trusted code and synthetic data.** Terraform and providers run directly on your computer. Stopping the service discards the local state.
+
+In an empty directory outside this checkout, save this as `main.tf`. Replace `PORT` with the port from the owner link.
+
+```hcl
+terraform {
+  cloud {
+    hostname     = "127.0.0.1:PORT"
+    organization = "terroir"
+    workspaces { name = "hello" }
+  }
+}
+
+resource "terraform_data" "hello" {
+  input = "Hello from Terroir"
+}
+
+output "message" {
+  value = terraform_data.hello.output
+}
+```
+
+Use a temporary home so the demo login stays separate from your normal Terraform credentials. Use the same browser as the owner link to confirm login.
+
+```sh
+(
+  demo_home=$(mktemp -d) || exit 1
+  trap 'rm -rf -- "$demo_home"' EXIT
+  export HOME="$demo_home"
+  unset TF_CLI_CONFIG_FILE TF_WORKSPACE TF_DATA_DIR
+  terraform login 127.0.0.1:PORT &&
+    terraform init &&
+    terraform apply &&
+    terraform output -raw message
+)
+```
+
+Review the single addition and approve it. The output should read `Hello from Terroir`. Inspect the run and state history in the browser. Stop the server with Ctrl-C. Start in a new directory next time because the backend address and identity change.
+
+## Operate an installation
+
+- [Install, escrow keys and migrate bootstrap state](infra/bootstrap/README.md). Bootstrap plans run after merge. An organization owner approves applies. Treat merged code as trusted with every credential stored in bootstrap state.
+- [Configure GitHub Actions](actions/README.md). Set separate rules for plan and apply per workspace. A plan can read state and execute provider code. Restrict the workflow and source code that may request a proof.
+- [Drain before upgrading](apps/control-plane/MAINTENANCE.md). Wait for active writers and resolve any uncertain stops.
+- [Recover state offline](apps/cli/README.md). Keep an independent head digest and the seed escrow separate from storage access. Test recovery before relying on it.
+- [Trace a transition](docs/architecture/10-state-machines.md). A stopped apply can leave infrastructure changed even when no checkpoint arrived.
+
+## Develop
+
+Read [ways of working](docs/sprint/ways-of-working.md) and the [verification plan](docs/sprint/testing.md). Use one checkout per concurrent stack.
+
+```sh
+pnpm check
+pnpm lint
+pnpm test
+pnpm build
+pnpm integration node tests/state/check.ts
+pnpm integration node tests/cli/check.ts remote
+```
+
+The last two commands start isolated local stacks. The CLI harness also accepts `login` and `local`. Keep hosted checks manual and scoped to disposable resources.

@@ -4,7 +4,7 @@ Self-hosted, single-organization Terraform Cloud alternative built natively on C
 
 ## Delivery
 
-Start with [ways of working](docs/sprint/ways-of-working.md), [testing](docs/sprint/testing.md) and [binding contracts](docs/architecture/09-implementation-contracts.md). The orchestrator alone accepts, merges, pushes and selects expensive tests. No routine CI. Only one isolated GitHub OIDC smoke plus one retry is approved.
+Start with [ways of working](docs/sprint/ways-of-working.md), [testing](docs/sprint/testing.md) and [binding contracts](docs/architecture/09-implementation-contracts.md). See [state machines](docs/architecture/10-state-machines.md) for transition guards and recovery. The orchestrator alone accepts, merges, pushes and selects expensive tests. No routine CI. Only one isolated GitHub OIDC smoke plus one retry is approved.
 
 ## Core Goals
 - **Native TFC Compatibility:** Stock HashiCorp Terraform (`>=1.17.3`) `cloud {}` workflows (`login`, `init`, `plan`, `apply`, `destroy`, `state *`, `output`, `force-unlock`) and official `hashicorp/tfe` provider support, verified against upstream `go-tfe`, `terraform-provider-tfe`, and real Terraform CLI E2E suites.

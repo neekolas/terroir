@@ -1,5 +1,7 @@
 # v1 implementation contracts
 
+See the [state machines](10-state-machines.md) for transitions, durable evidence and replay behavior.
+
 This chapter records decisions from the design review. It governs conflicts in chapters 01–08, diagrams and wireframes. Use [the client contract](../research/terraform-client-contract.md) for wire behavior and [the sprint plan](../sprint/ways-of-working.md) for delivery. The [review](../sprint/review.md) describes the **original** snapshot. Its IDs below connect each decision to a failure scenario. A design decision is not evidence of a passing implementation.
 
 ## Product decisions

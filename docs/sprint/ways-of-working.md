@@ -38,7 +38,7 @@ From main use `git worktree add -b codex/<slice> "$HOME/.codex/worktrees/<slice>
 Run local process trees from their checkout with [tools/lane.ts](../../tools/lane.ts). Node 24 can run it directly. Example once the application package exists:
 
 ```sh
-node tools/lane.ts sh -ec 'cd apps/control-plane && pnpm exec cf dev -- --host 127.0.0.1 --port "$TERROIR_API_PORT" --strictPort'
+pnpm dev
 ```
 
 * One wrapper per stack. It reserves a loopback guard and checks six consecutive ports. Configure Vite with `inspectorPort: Number(process.env.TERROIR_INSPECTOR_PORT)` or false. Consume `TERROIR_{API,WEB,TLS,INSPECTOR,GATEWAY,MOCK}_PORT` explicitly. Derive origins, HMR, proxy, test URLs and host mappings at runtime. Use strict binds. If another process takes an application port after the check, fail and acquire a fresh lane. Never kill the holder. Prefer binding port zero for in-process listeners. The CLI chooses an OAuth callback from the discovery range. Serialize live login.

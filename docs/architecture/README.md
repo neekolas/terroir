@@ -1,6 +1,6 @@
 # Engineering Architecture & Design Specification (v1.0)
 
-> [Implementation contracts](09-implementation-contracts.md) govern v1 scope, defaults and safety checks. [Stock client behavior](../research/terraform-client-contract.md) governs the wire protocol.
+> [State machines](10-state-machines.md) maps transitions to their owners, guards and recovery paths. [Implementation contracts](09-implementation-contracts.md) govern v1 scope, defaults and safety checks. [Stock client behavior](../research/terraform-client-contract.md) governs the wire protocol.
 
 *Last Updated: December 16, 2026*
 

@@ -1,0 +1,13 @@
+# The build context is the repository root. Only ship the runner and its port.
+**
+!packages/
+!packages/runner-port/
+!packages/runner-port/src/
+!packages/runner-port/src/**/*.ts
+!containers/
+!containers/tf-runner/
+!containers/tf-runner/Dockerfile
+!containers/tf-runner/install.sh
+!containers/tf-runner/src/
+!containers/tf-runner/src/**/*.ts
+**/*.test.ts

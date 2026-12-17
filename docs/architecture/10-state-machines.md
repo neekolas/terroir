@@ -1,0 +1,131 @@
+# State machines
+
+A run has a user-visible status. It also has a queue position, a runner receipt, possibly a state upload, and a history of authorization decisions. These have different owners and lifetimes. **A terminal run does not prove that the workspace is safe to write.** Inspect the recovery fence and publication status too.
+
+This is the implementation map. [Chapter 09](09-implementation-contracts.md) defines the requirements. Prefer a guarded row update or a pure transition function at the owner of each decision. Do not add a parallel status field to describe a state already determined by a unique row, an immutable marker or a time bound.
+
+## Run and workspace
+
+[RunDO](../../apps/control-plane/src/runs/actor.ts) persists the result of [nextRun](../../packages/domain/src/run.ts). Invalid events yield no next state. Timestamps and alarms are persisted with the transition. A Workflow starts a phase by receipt. Alarms inspect the same attempt after a lost response. Approval is idle in the actor and requires no open HTTP connection or running container.
+
+```mermaid
+stateDiagram-v2
+    [*] --> pending
+    pending --> planning : plan admitted
+    planning --> planned_and_finished : speculative or no apply
+    planning --> planned : manual approval needed
+    planning --> planned_and_saved : save a plan
+    planning --> confirmed : authorized auto-apply
+    planned --> confirmed : approve before expiry
+    planned_and_saved --> confirmed : approve and rejoin queue
+    confirmed --> applying : admission + pins valid
+    applying --> applied : successful result
+    planned --> Stopping : discard or expire
+    planned_and_saved --> Stopping : discard or expire
+    pending --> Stopping
+    planning --> Stopping
+    confirmed --> Stopping
+    applying --> Stopping
+    Stopping --> discarded
+    Stopping --> canceled
+    Stopping --> force_canceled
+    Stopping --> errored
+```
+
+`Stopping` is the durable stop decision, not a public status. Closing admission invalidates executor authority. A graceful cancel may escalate to a forced stop. A late success cannot win. Terminal records never become executable again. Stop verification and a single retry link can still be appended. A fresh retry has its own plan and ID. The [CLI wire projection](../research/terraform-client-contract.md) preserves failure exit codes.
+
+| Decision | Guard | What survives a restart |
+| --- | --- | --- |
+| Accept a run | Resolve workspace, permission, uploaded configuration, mode, options and recovery generation | Immutable input references, encrypted overrides, creator, policy, plan and apply receipt IDs |
+| Start a phase | Reauthorize the principal. Check the workspace grant, current head, generation, variable revision and cloud grant epochs | The dispatched receipt, phase and token hash. A duplicate start inspects that receipt |
+| Finish a plan | A speculative plan cannot apply. A saved plan parks without a writer lease. A normal apply-capable plan transfers its FIFO position | Saved plan, configuration and provider lock digests, Terraform version, platform, image and pinned state |
+| Confirm | Recheck permission, pins, stop decision, deadline and optional comment policy. Bootstrap requires the human owner | One approver decision. The apply also checks pins under its dispatch fence |
+| Finish | Record the phase result, settle its workspace claim, publish decisions and notify automation | Terminal status, timestamps and retryable publication work. Replaying a completion cannot authorize another apply |
+
+### Admission and recovery
+
+[WorkspaceDO admission](../../apps/control-plane/src/state/admission.ts) enforces the following edges in SQLite. Repeated reads or lease renewals can leave a row unchanged.
+
+```mermaid
+stateDiagram-v2
+    [*] --> waiting : enqueue
+    [*] --> closed : cancellation arrives first
+    waiting --> granted : eligible
+    granted --> waiting : lost eligibility
+    granted --> dispatched : fence and bind
+    dispatched --> granted : transfer plan position to new apply receipt
+    dispatched --> closing : revoke apply authority
+    waiting --> closed
+    granted --> closed
+    dispatched --> closed
+    closing --> closed : settle stop
+```
+
+* A transfer preserves the position, writes a tombstone for the old plan and binds a **different** apply receipt to that exact plan. Speculative readers cannot transfer. Expired or canceled receipts cannot reopen. A first delivery must be less than 65 days old. Tombstones last at least 66 days so garbage collection cannot make a duplicate look new.
+* The first non-speculative waiter owns the next turn. A lock, unresolved interruption, unpublished head or deployment barrier can prevent progress. A dispatched apply cannot become available solely because its timer fired. A parked saved plan rejoins FIFO and can fail as stale.
+* A provider can change infrastructure before writing any state. An uncertain apply blocks writes and invalidates old plans even if head and serial are unchanged. Record the receipt, head and stop evidence. Verify termination and account for already issued credentials. An unreachable runner is not evidence of a stop.
+* After a verified stop an authorized operator can adopt a usable checkpoint under a new fence, explicitly reconcile without changing state, or acknowledge the warning and request one fresh plan. Check the expected head and interrupted receipt atomically. Workspace admins or owners may resolve ordinary incidents. Only owners may resolve bootstrap. The adoption path publishes a new version. Manual reconciliation does not prove a checkpoint existed.
+
+### Runner and credential lifetimes
+
+[RunnerDO](../../apps/control-plane/src/runner.ts) uses the [attempt reducer](../../packages/runner-port/src/attempt.ts). Claim synchronously before startup. `starting → dispatched` is durable **before** the execute POST. Only a proven pre-dispatch failure can finish directly from starting. A dispatched attempt can finish from the observed daemon result. A lost POST reply leads to inspection, never a second POST. A missing attempt can be stopped before it starts. Stopping is irreversible and only termination evidence completes it.
+
+The [daemon](../../containers/tf-runner/src/main.ts) deduplicates by receipt inside the container. Running can finish normally or enter stopping and then stopped. A cancel before execute leaves a tombstone. The daemon's process map cannot replace the durable dispatch record. Only the original relay proof may use the bounded recovery channel while closing. It can stage evidence and cannot promote it. A log sink outage marks output incomplete without interrupting a live apply.
+
+| Timer | Default | Effect |
+| --- | --- | --- |
+| Queue row | 24 hours, renewed on observation | Waiting and unused grants can expire. Recheck the persisted row on wake |
+| Manual decision | 7 days, configurable from 1 to 30 | Expiry discards the plan. Self-approval is allowed for an authorized user |
+| Plan / apply | 60 / 120 minutes. Apply is configurable from 1 to 1,440 | Deadline requests a stop. A five-minute outer margin bounds phase credentials and recovery transport. Closing revokes normal authority earlier |
+| Closed outputs of a run | 30 days, configurable | Mark expired before deleting logs and saved-plan artifacts in batches. Keep recovery evidence, active references, state and audit history |
+
+## State writes and archive publication
+
+[State actor](../../apps/control-plane/src/state/actor.ts) owns the current head and lock generation. The [streaming path](../../apps/control-plane/src/state/stream.ts) moves bytes. A client lock is bound to its authenticated holder and generation. Unlock or force-unlock fences outstanding uploads even if the same user immediately locks again. An executor needs the exact dispatched apply receipt. An HTTP backend lock is subordinate to it.
+
+```mermaid
+stateDiagram-v2
+    [*] --> pending : reserve ID and expected head
+    pending --> writing : validate stream and bind digest
+    pending --> expired : unused reservation
+    writing --> publishing : commit head and outbox in SQLite
+    writing --> staged : refused or emergency backup
+    writing --> aborted : no object after fencing late writes
+    publishing --> published : immutable metadata and commit marker
+    staged --> published : refusal evidence only
+    aborted --> published : authenticated abort evidence only
+```
+
+Only the commit edge changes the head. Recheck holder, permissions, generation, lineage, serial and expected head. Deduplicate an identical upload within its original generation. Replaying a forced write cannot move the head back. A rollback or adoption writes a new serial and preserves the source. A valid raw checkpoint is independent of auxiliary show JSON. A backup with missing lineage or an oversized output projection can be downloadable but ineligible for adoption.
+
+Each reserved object has a wrapped key bound to its bucket, key and exact bytes. The immutable envelope can exist before the body. Alarms reconcile incomplete writes and retry the outbox. Keep publication fenced until the required marker exists. The [offline reader](../../apps/cli/README.md) checks a continuous authenticated chain against an independently known head. Missing or contradictory evidence stops recovery. Neither the newest object name nor a valid decryption is a commit.
+
+## Configuration, directory and automation
+
+| Owner | Lifecycle and invariant |
+| --- | --- |
+| [Configuration](../../apps/control-plane/src/runs/configuration.ts) | Reserve → upload → publish digest → optionally queue by deterministic ID. A reservation expires in 15 minutes. Reads cannot renew it. Automatic dispatch expires 15 minutes after acceptance. Repair publication after that deadline without starting a run. A repeated PUT must agree on bytes. Only a non-speculative, non-provisional upload can advance latest. A successful applied configuration is the independent default for browser reruns and drift |
+| [Directory](../../apps/control-plane/src/directory/store.ts) | A revision guards rename, move and deletion. Delete reserves a token, fences the actor and removes the directory row. A conflict releases the reservation. A lost acknowledgement resumes with the same token. Project moves clear project-bound gateway grants |
+| [Variables](../../apps/control-plane/src/variables/resolve.ts) | Create, replace, change metadata or delete by revision. A metadata edit preserves a write-only value. Attachment updates depend on the winning set revision. A changed effective revision invalidates a plan. Decrypt only for the live phase |
+| [Schedule](../../apps/control-plane/src/automation/lifecycle.ts) | Idle → claim earliest UTC slot → dispatch → observe run → complete by matching slot. Scheduled wins a tie. Only its cursor advances. A crash resumes pending work before examining the next slot. Five failures pause the schedule. Preserve known drift evidence on failure |
+| [Run trigger](../../apps/control-plane/src/automation.ts) | Successful state change → unique edge and upstream delivery → two-minute lease → acknowledged or delayed. Expired leases can be reclaimed. After five failures expose an explicit retry. Keep the original run key. A manual retry or changed destination requires approval |
+| [Deployment](../../apps/control-plane/MAINTENANCE.md) | Open → draining → ready → open. The same persisted revision must cover every clean page. New admissions check the primary gate inside the actor barrier. Existing writers can checkpoint, stop and release. Errors, partial scans and unverified stops block deployment |
+
+## Identity, delegation and audit
+
+* [Membership and tokens](../../apps/control-plane/src/identity/lifecycle.ts) use conditional SQL. Invited users bind to a verified Access subject. Active members can gain or lose admin privileges. Removal disables the identity and removes direct memberships, tokens and pending codes. An explicit re-invitation assigns a new member ID. Owner status derives from configured email. Group and direct team membership have independent lifetimes.
+* [CLI login](../../apps/control-plane/src/identity/oauth.ts) verifies Access and consent, then issues a hashed, single-use PKCE code for 60 seconds. Redemption consumes the code. A bad verifier or a lost token response requires a new login. API tokens are returned once. Singleton rotation invalidates the old bearer. If the response is lost, inspect token metadata and rotate deliberately. Never recover plaintext from storage.
+* [CI](../../apps/control-plane/src/identity/trust.ts) verifies the GitHub proof and [matches policy](../../packages/oidc/src/index.ts) before issuing a credential. The same transaction consumes the JTI and writes the token hash. A new exchange requires fresh proof. A parked run can outlive a job. Authorization still depends on the live subject, rule revision and workspace. Job completion never approves a run.
+* [Gateway](../../apps/control-plane/src/gateway/grants.ts) goes from disabled to a reserved epoch with null digest, then enabled only after a successful exchange against the deployed manifest. A changed digest is stale. Revocation or a workspace move deletes the epoch. A stale probe cannot reactivate it. Check the pinned epoch and live receipt at issue and refresh. Revocation cannot recall an already exchanged cloud credential.
+* [Installation](../../infra/bootstrap/README.md) moves from local provisioning and escrow to deployment, domain attachment, organization setup, day-zero revocation and verified migration. The state backup and server receipts govern recovery. Never recreate bootstrap authority to retry a failed acknowledgement. Post-cutover management credentials exist only for the authorized bootstrap phase.
+* [Audit](../../apps/control-plane/src/events.ts) stores mutation intent before calling the handler. Completion moves the intent to pending in one transaction. After five minutes a stranded intent records an unknown outcome. Run decisions use a durable run outbox. Seal a fixed batch before archiving it and its stable-ID receipts. Delete pending rows only once the archive exists. Replays check pending rows and archived receipts.
+
+## Live views
+
+The [directory sync reducer](../../apps/web/README.md) processes connection, watermark, snapshot, invalidation, gap, disconnection and denial. A new generation discards stale HTTP completions. The hub sends sequence numbers. Clients reread authorized views. No list of other tenants' names travels on the socket.
+
+[Log subscriptions](../../apps/control-plane/src/runs/log-socket.ts) have a separate authorization check and byte cursor. Ready → awaiting acknowledgement → ready allows one outstanding binary frame. ETX ends delivery. Reconnect and signed HTTP fallback retain the cursor and UTF-8 decoder. Check access again after reading storage and before sending. A bad acknowledgement closes with 1008. Revocation closes with 4003. Expiration of logs never grants a retry.
+
+## Verify a change
+
+Run `pnpm test` for shrinking histories over the run, queue, runner, scheduling, identity, trust, browser and stream transitions. Run `pnpm integration node tests/state/check.ts` for real TLS and workerd state histories. Pass the printed seed and shrink path to replay a failure. The admission test runs production SQLite transitions with a small in-memory host adapter. It cannot establish runtime scheduling, network delivery or eviction behavior. Use the [milestone checks](../sprint/testing.md) for those. A property is worth retaining when a plausible broken transition yields a small reproducible counterexample.

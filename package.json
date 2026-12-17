@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "node tools/lane.ts node tools/local.ts",
     "build": "pnpm --filter @terroir/web build && pnpm --filter @terroir/actions-shared build && pnpm --filter @terroir/oidc-gateway build --mode test && pnpm --filter @terroir/control-plane build --mode test",
-    "check": "tsc --noEmit",
+    "check": "tsc --noEmit && pnpm --filter @terroir/web check && pnpm --filter @terroir/actions-shared check",
     "lint": "oxlint .",
     "format": "oxfmt --write .",
     "test": "vitest run",
