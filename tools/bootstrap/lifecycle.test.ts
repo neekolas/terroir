@@ -30,8 +30,10 @@ test("any surviving migration evidence permanently closes day-zero writes", asyn
     backup: true,
     migrated: true,
   } as const;
-  expect(commands(lifecycle({ ...local, ...cloud }))).toContain("release");
-  const retired = { ...local, ...cloud, applied: true, backup: false };
+  const managed = { ...local, ...cloud, applied: true };
+  expect(commands(lifecycle(managed))).toContain("release");
+  expect(commands(lifecycle({ ...managed, applied: false }))).toEqual([]);
+  const retired = { ...managed, backup: false };
   expect(commands(lifecycle(retired))).toEqual(["release", "gateway", "probe"]);
   const remnants = fc.subarray(Object.keys(cloud) as (keyof typeof cloud)[], { minLength: 1 });
   const stale = fc.record({
@@ -50,6 +52,7 @@ test("any surviving migration evidence permanently closes day-zero writes", asyn
       const allowed = commands(lifecycle(evidence));
       for (const command of allowed) {
         expect(["release", "gateway", "verify", "probe"]).toContain(command);
+        expect(evidence.applied).toBe(true);
         if (command === "verify") expect(evidence.backup).toBe(true);
         if (command === "release" || command === "gateway") {
           expect(evidence).toMatchObject({
@@ -59,7 +62,6 @@ test("any surviving migration evidence permanently closes day-zero writes", asyn
             seeded: true,
             migrated: true,
           });
-          expect(evidence.backup || evidence.applied).toBe(true);
         }
       }
     }),

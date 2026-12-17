@@ -17,29 +17,89 @@ provider "restapi" {
   write_returns_object = true
 }
 
-module "org" {
-  source          = "./modules/terroir-org"
-  organization    = var.installation.organization
-  bootstrap_token = module.platform.bootstrap_token
-
-  # Example tenant configuration. Map keys identify projects and workspaces.
-  # projects = { network = { description = "Network infrastructure" } }
-  # workspaces = { prod = { project = "network", cron = "0 1 * * *" } }
-  # teams = { netops = { groups = ["network-team"], projects = { network = "admin" } } }
-  # variable_sets = { region = { projects = ["network"], env = { AWS_REGION = "us-west-2" } } }
-  # bootstrap_push = {
-  #   repository = "acme/platform"
-  #   repository_id = "12345"
-  #   repository_owner_id = "67890"
-  #   workflow = "platform.yml"
-  #   environment = "production"
-  # }
+# The service creates its single organization on startup. Take ownership
+# by name on the first apply without issuing a second create request.
+import {
+  to = tfe_organization.this
+  id = var.installation.organization
 }
 
-output "workspace_ids" {
-  value = module.org.workspace_ids
+resource "tfe_organization" "this" {
+  name  = var.installation.organization
+  email = var.installation.owner_email
+
+  lifecycle {
+    prevent_destroy = true
+    # Access, workspace permissions and run policy govern these settings.
+    # The provider would otherwise try to write its own TFC defaults.
+    ignore_changes = [
+      collaborator_auth_policy,
+      allow_force_delete_workspaces,
+      speculative_plan_management_enabled,
+    ]
+  }
+}
+
+resource "tfe_project" "bootstrap" {
+  organization = tfe_organization.this.name
+  name         = "platform-bootstrap"
+  description  = "Platform infrastructure and governance"
+}
+
+resource "tfe_workspace" "bootstrap" {
+  organization           = tfe_organization.this.name
+  project_id             = tfe_project.bootstrap.id
+  name                   = "platform-bootstrap"
+  terraform_version      = "1.17.3"
+  speculative_enabled    = false
+  auto_apply             = false
+  auto_apply_run_trigger = false
+  allow_destroy_plan     = false
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+resource "tfe_workspace_settings" "bootstrap" {
+  workspace_id        = tfe_workspace.bootstrap.id
+  execution_mode      = "remote"
+  global_remote_state = false
+}
+
+resource "tfe_variable" "cloudflare" {
+  workspace_id = tfe_workspace.bootstrap.id
+  key          = "CLOUDFLARE_API_TOKEN"
+  category     = "env"
+  sensitive    = true
+  value_wo     = module.platform.bootstrap_token
+}
+
+# Configure only after cutover and a clean owner run.
+module "bootstrap_github" {
+  source    = "./modules/terroir-github-oidc"
+  workspace = tfe_workspace.bootstrap
+  rules = {
+    # main = {
+    #   repository          = "acme/platform"
+    #   repository_id       = "12345"
+    #   repository_owner_id = "67890"
+    #   workflow            = "platform.yml"
+    #   events              = ["push"]
+    #   ref                 = "refs/heads/main"
+    #   environment         = "production"
+    #   permission          = "queue"
+    # }
+  }
+}
+
+output "bootstrap_workspace_id" {
+  value = tfe_workspace.bootstrap.id
 }
 
 output "gateway_manifest" {
-  value = module.org.gateway_manifest
+  value = {
+    version = 1
+    # Include only workspaces with cloud grants, e.g. module.api_prod.gateway_grants.
+    grants = []
+  }
 }

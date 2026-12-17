@@ -1,0 +1,12 @@
+github_oidc = {
+  main = {
+    repository          = "acme/infra"
+    repository_id       = "123456"
+    repository_owner_id = "7890"
+    workflow            = "terraform.yml"
+    ref                 = "refs/heads/main"
+    events              = ["push"]
+    environment         = "production"
+    permission          = "queue"
+  }
+}

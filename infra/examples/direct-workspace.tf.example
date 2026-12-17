@@ -1,0 +1,33 @@
+# Add alongside the apps project. Use the organization, hostname and
+# providers already configured by org.tf. Protect the workflow first.
+resource "tfe_workspace" "reports" {
+  organization      = tfe_organization.this.name
+  project_id        = tfe_project.apps.id
+  name              = "reports"
+  working_directory = "reports"
+  terraform_version = "1.17.3"
+}
+
+resource "tfe_workspace_settings" "reports" {
+  workspace_id        = tfe_workspace.reports.id
+  execution_mode      = "remote"
+  auto_apply          = false
+  global_remote_state = false
+}
+
+module "reports_github" {
+  source    = "./modules/terroir-github-oidc"
+  workspace = tfe_workspace.reports
+  rules = {
+    main = {
+      repository          = "acme/infra"
+      repository_id       = "123456"
+      repository_owner_id = "7890"
+      workflow            = "reports.yml"
+      ref                 = "refs/heads/main"
+      events              = ["push"]
+      environment         = "production"
+      permission          = "queue"
+    }
+  }
+}

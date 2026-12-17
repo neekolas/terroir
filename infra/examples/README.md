@@ -1,0 +1,60 @@
+# Build a small organization
+
+Start with the [installed root](../bootstrap/README.md#provision-the-service). The service creates one organization at startup. The first organization apply [imports it](../bootstrap/org.tf) as `tfe_organization.this`. Projects, teams and variable sets each reference `tfe_organization.this.name`. Workspaces inherit the organization from their project.
+
+After checking the domain, just before running `org`, add [small-org.tf.example](small-org.tf.example) to the generated root. Run this from the Terroir checkout with `platform` set to the new root.
+
+```sh
+cp -n infra/examples/small-org.tf.example "$platform/apps.tf"
+```
+
+Keep the generated `org.tf` in place. The installer activates it when it runs `org`. Expect one import and 19 creates, including the four reserved bootstrap resources. To start with just the platform, skip the copy and expect one import and four creates. You can add other `.tf` files later.
+
+## Follow the references
+
+| Declaration                  | Example use                                                                                 |
+| ---------------------------- | ------------------------------------------------------------------------------------------- |
+| `tfe_organization.this.name` | Set `organization` on `tfe_project.apps` and `tfe_team.developers`.                         |
+| `tfe_project.apps`           | Pass the whole project to [each workspace](../bootstrap/modules/terroir-workspace/main.tf). |
+| `tfe_project.apps.id`        | Attach `tfe_variable_set.region` with `tfe_project_variable_set`.                           |
+| `module.api_prod.id`         | Grant the team read access with `tfe_team_access` or identify a run trigger destination.    |
+| `tfe_team.developers.id`     | Use the same team for multiple grants. Membership is independent of the grants.             |
+
+Each workspace defaults to Terraform 1.17.3, remote execution, manual approval and private state. Set `directory` relative to the uploaded repository, or omit it for a root-level configuration. The production workspace checks for drift daily at 06:00 UTC.
+
+For example, to plan production after the network workspace commits a change, add a separate edge. The API rejects cycles.
+
+```hcl
+resource "tfe_run_trigger" "network_to_production" {
+  sourceable_id = module.core_network.id
+  workspace_id  = module.api_prod.id
+}
+```
+
+## Trust a GitHub repository
+
+After [verifying self-management](../bootstrap/README.md#verify-self-management), protect the repository, workflow and environment using the [Actions checklist](../../actions/README.md). Read the immutable IDs with `gh api repos/acme/infra --jq '{repository_id:.id,owner_id:.owner.id}'`. Use decimal strings for both IDs.
+
+Place [github-rule.tf.example](github-rule.tf.example) **inside `module "api_prod"`**. Set your repository, IDs, workflow filename, ref, environment and allowed events. The example permits a production push to main to queue a plan. The job exits after posting the link. A person approves the apply in Terroir.
+
+Use a separate rule with `permission = "plan"`, `events = ["pull_request"]` and `ref = "refs/pull/*/merge"` for trusted PRs only. Select a specific protected environment if required. Anyone who can supply plan code can read the workspace inputs. The repository ID alone cannot establish the contributor's identity. Keep PRs disabled for bootstrap.
+
+Rule keys such as `main` are local to a workspace. A direct workflow uses the specified repository, filename and ref. For a reusable workflow, replace `workflow` with a full `workflow_ref` pinned to the reviewed commit. Use `enabled = false` to suspend a rule. The default token lifetime is 900 seconds. Set `token_ttl_seconds` to an integer from 60 through 900 to shorten it.
+
+In **Settings → GitHub Actions callers → Test claims**, verify the desired event and try a different ref and permission. Check inherited project rules too. An omitted or disabled workspace rule cannot override a matching project grant.
+
+### With a stock workspace resource
+
+The [direct workspace example](direct-workspace.tf.example) uses `resource "tfe_workspace"` and attaches the [same trust module](../bootstrap/modules/terroir-github-oidc/main.tf). Pass the workspace resource as `workspace`. Use the same map as `github_oidc` under `rules`. Give each rule one Terraform owner.
+
+## Grant access to a cloud provider
+
+GitHub trust controls who can submit a run. Outbound credentials use a separate [workspace input](../bootstrap/modules/terroir-workspace/gateway.tf). For example, inside `module "api_prod"`, grant only a read-only AWS plan role.
+
+```hcl
+cloud_grants = {
+  plan = { aws = { roleArn = "arn:aws:iam::123456789012:role/api-prod-plan" } }
+}
+```
+
+In the existing `gateway_manifest` output in `org.tf`, set `grants = module.api_prod.gateway_grants`. For several workspaces, use `concat(module.api_dev.gateway_grants, module.api_prod.gateway_grants)`. Include only approved phases. Follow the [gateway deployment and verification steps](../bootstrap/README.md#deploy-a-release-or-gateway-change) before enabling any grant.

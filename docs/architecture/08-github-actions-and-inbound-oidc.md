@@ -2,7 +2,7 @@
 
 GitHub chooses a commit and starts a job. Terroir verifies the caller, admits a run and owns it through completion. The job can end while the run waits for a human. The [run and admission state machines](10-state-machines.md) govern the work after enqueue.
 
-Start with the [caller workflow and protection checklist](../../actions/README.md), the [organization module](../../infra/bootstrap/modules/terroir-org/github.tf) and [binding decisions](09-implementation-contracts.md). The two bundled actions use the same exchange. `terroir-auth` returns a short-lived token to another trusted step. `terroir-run` manages its own credential, packages the commit, submits a run and publishes a result. Neither requires a GitHub App or webhook.
+Start with the [caller workflow and protection checklist](../../actions/README.md), the [workspace trust module](../../infra/bootstrap/modules/terroir-github-oidc/main.tf) and [binding decisions](09-implementation-contracts.md). The two bundled actions use the same exchange. `terroir-auth` returns a short-lived token to another trusted step. `terroir-run` manages its own credential, packages the commit, submits a run and publishes a result. Neither requires a GitHub App or webhook.
 
 ## 1. Decide which code can read the workspace
 
@@ -51,7 +51,7 @@ The [evaluator](../../packages/oidc/src/index.ts) serves both the simulator and 
 4. Cap PRs, PR refs and merge queues at speculative planning, including `pull_request_target` and `merge_group`. Bootstrap additionally requires a push, explicit workspace, literal workflow and ref, and a queue-only request and ceiling.
 5. Check the requested capability against the winner. Set the lifetime to the smaller of the request and configured limit. Both are integers from 60 to 900 seconds, default 900.
 
-The bundled actions support `pull_request`, `push` and `workflow_dispatch`. They require a protected `refs/heads/main` push for queue or apply. The server also recognizes `schedule`, `pull_request_target` and `merge_group` in explicitly constructed policies. The [Terraform inputs](../../infra/bootstrap/modules/terroir-org/github.tf) require a main push and an environment for tenant queue and apply rules. Administrators remain responsible for the conditions on manually created rules.
+The bundled actions support `pull_request`, `push` and `workflow_dispatch`. They require a protected `refs/heads/main` push for queue or apply. The server also recognizes `schedule`, `pull_request_target` and `merge_group` in explicitly constructed policies. The [Terraform inputs](../../infra/bootstrap/modules/terroir-github-oidc/main.tf) require a main push and an environment for tenant queue and apply rules. Administrators remain responsible for the conditions on manually created rules.
 
 ### 2.3 Capabilities
 

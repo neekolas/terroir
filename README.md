@@ -56,6 +56,7 @@ Review the single addition and approve it. The output should read `Hello from Te
 ## Operate an installation
 
 - [Install, escrow keys and migrate bootstrap state](infra/bootstrap/README.md). Bootstrap plans run after merge. An organization owner approves applies. Treat merged code as trusted with every credential stored in bootstrap state.
+- [Model an organization in Terraform](infra/examples/README.md). Link projects, teams and workspaces by reference. Put GitHub trust on the workspace it governs.
 - [Configure GitHub Actions](actions/README.md). Set separate rules for plan and apply per workspace. A plan can read state and execute provider code. Restrict the workflow and source code that may request a proof.
 - [Drain before upgrading](apps/control-plane/MAINTENANCE.md). Wait for active writers and resolve any uncertain stops.
 - [Recover state offline](apps/cli/README.md). Keep an independent head digest and the seed escrow separate from storage access. Test recovery before relying on it.

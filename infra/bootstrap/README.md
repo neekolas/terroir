@@ -40,8 +40,6 @@ The first `infra` apply records the account, zone, prefix, hostname, organizatio
 
 Keep the Worker settings unchanged from `seed` through migration. The installer checks them during the domain and organization plans. If the check fails, restore the seeded values, inspect `status`, then resume the indicated step. If `org.tf` is already active, follow [setup recovery](#recover-an-interrupted-setup). After verifying cutover, change the request limit, retention, apply timeout, approval timeout or comment requirement in the remote root and [deploy a release](#deploy-a-release-or-gateway-change) to activate them. The Access email domain and MFA policy take effect on apply. Verify the owner can meet any new policy with the configured IdP before applying.
 
-For an older generated root, first verify the original inputs against the private receipts, deployed bindings and live Access configuration. Adopt the new template's `main.tf` in a separate change, preserving reviewed customizations and the active backend. Expect only the new identity resource. Verify a clean follow-up plan. An initial guard cannot detect a change made in the same plan that creates it. Stop on missing guard state after adoption and follow [recovery](#lockout).
-
 ### Provision the service
 
 1. Escrow `$platform.private/pq-seed` in an independent offline vault. Record the printed public key SHA-256 separately. This 32-byte standard Base64 X-Wing seed never belongs in Terraform, logs, CLI arguments or Git. Store operator credentials, local state, plans, backups and the Worker secret file as secrets too.
@@ -57,25 +55,34 @@ node "$bootstrap" domain "$platform"
 ```
 
 5. From outside the zone run `node "$bootstrap" probe "$platform"`. It checks discovery, ping, invalid bearer rejection and anonymous redirects to the configured Access team for the UI, OAuth authorization, browser API and WebSocket path. Also test a real WebSocket upgrade. Verify owner sign-in. Discovery and ping must work without SSO. Confirm that machine API routes deny invalid credentials in the application. Check alternate public hosts and previews are disabled. Stop on any unexpected response. Follow [Access path precedence](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/app-paths/).
-6. Review `$platform.private/org.tf` before enabling it. For a small organization, replace only the `module "org"` block with the [three-workspace example](../examples/small-org.tf.example). Keep the providers and outputs. Leave automated trust disabled through migration. Then run the following command.
+6. Review `$platform.private/org.tf`. The service already knows its organization from the installation inputs. Terraform will bind that single organization to `tfe_organization.this` on the first apply. Keep the file in its private staging location until the `org` command. Leave GitHub trust off through cutover.
+7. Optional. Copy the [three-workspace example](../examples/small-org.tf.example) into the root now that the domain is serving. Projects and teams reference the organization by name. Each workspace takes a project reference. The team grants reference the workspace IDs.
+
+```sh
+cp -n infra/examples/small-org.tf.example "$platform/apps.tf"
+```
+
+8. Activate the organization resources.
 
 ```sh
 node "$bootstrap" org "$platform"
 ```
 
-This adds `org.tf` and configures the live service using the official TFE provider and scoped admin APIs. It creates the reserved project, workspace and sensitive Cloudflare environment variable. The TFE variable is write-only. The original Cloudflare account token resource still contains its value in state. The helper revokes the bootstrap bearer after a successful apply. To abandon setup before expiry, use `node "$bootstrap" revoke "$platform"`.
+The installer moves [org.tf](org.tf) into place and initializes the local modules. Expect **one import and four creates** by default, or **one import and 19 creates** with the example. Investigate any update, destroy or unexpected organization before approving. The reserved resources are the bootstrap project, its workspace, settings and sensitive Cloudflare environment variable. The TFE variable is write-only. The original Cloudflare account token resource still contains its value in state.
+
+The helper revokes the temporary bearer after a successful apply. To abandon setup before expiry, use `node "$bootstrap" revoke "$platform"`.
 
 ### A small organization
 
 The example assumes one application infrastructure repository with three Terraform roots. Each workspace starts with remote execution on Terraform 1.17.3 and manual approval. Omit `directory` for a root at the top of its own repository.
 
-| Project | Workspace | Directory | Developers | Drift check |
-| --- | --- | --- | --- | --- |
-| `network` | `core-network` | `network` | No team grant | Off |
-| `apps` | `api-dev` | `api/dev` | Write | Off |
-| `apps` | `api-prod` | `api/prod` | Read | Daily at 06:00 UTC |
+| Project   | Workspace      | Directory  | Developers    | Drift check        |
+| --------- | -------------- | ---------- | ------------- | ------------------ |
+| `network` | `core-network` | `network`  | No team grant | Off                |
+| `apps`    | `api-dev`      | `api/dev`  | Write         | Off                |
+| `apps`    | `api-prod`     | `api/prod` | Read          | Daily at 06:00 UTC |
 
-The `developers` team starts empty. Add members in Permissions or bind a signed group from Access. Both app workspaces inherit `AWS_REGION=us-west-2`. This sets a default region and grants no cloud credentials. GitHub jobs require their own [per-workspace rules](../../actions/README.md). Keep platform code and permissions separate. The module adds the reserved `platform-bootstrap` workspace automatically.
+The `developers` team starts empty. Add members in Permissions or bind a signed group from Access. Both app workspaces inherit `AWS_REGION=us-west-2`. This sets a default region and grants no cloud credentials. GitHub jobs require their own [per-workspace rules](../../actions/README.md). Keep platform code and permissions separate. The [root](org.tf) defines `platform-bootstrap` separately. See [resource references and workspace GitHub trust](../examples/README.md).
 
 ### Recover an interrupted setup
 
@@ -84,7 +91,7 @@ The `developers` team starts empty. Add members in Permissions or bind a signed 
 - An interrupted organization apply can leave resources outside Terraform state. Reconcile those resources and review the next plan before continuing with `org-owner`. Only a successful apply records the local state digest in `org.sha256`.
 - If setup succeeded but the revocation response was lost or an owner already revoked the credential, proceed to cutover. It confirms revocation as an owner, independently of the local receipt.
 - If the two-hour credential expired or was revoked before the organization apply finished, inspect local state and reconcile any partial changes. The helper stops a new `org` apply with less than five minutes left. With the temporary Cloudflare operator credential still available, run `node "$bootstrap" org-owner "$platform"`. This uses an owner login to revoke day-zero access before the interactive organization apply. No bootstrap credential is renewed. Only use this recovery path before migration starts.
-- The installer creates the isolated login directory on new installs and repairs a missing directory on older installs. It expects `$platform.private` and its `.terraform.d` directory to be private to the operator (0700), with a private credentials file (0600). Inspect any unexpected ownership or links before continuing. If the isolated login is stale or belongs to a member, run `HOME="$platform.private" terraform login tf.example.org` with the installation hostname and sign in as the owner. Confirm the owner identity before authorizing. Revoke any superseded login in Terroir.
+- The installer creates an isolated login directory. It expects `$platform.private` and its `.terraform.d` directory to be private to the operator (0700), with a private credentials file (0600). Inspect any unexpected ownership or links before continuing. If the isolated login is stale or belongs to a member, run `HOME="$platform.private" terraform login tf.example.org` with the installation hostname and sign in as the owner. Confirm the owner identity before authorizing. Revoke any superseded login in Terroir.
 
 After a successful organization apply revoke the temporary Cloudflare operator token at its issuer and remove it from the environment.
 
@@ -115,9 +122,9 @@ env -i PATH="$PATH" HOME="$platform.private" CHECKPOINT_DISABLE=1 \
 
 Expect zero changes and no approval prompt. Stop and investigate any proposed change. Never pass `-auto-approve` or supply a management token for this run.
 
-Keep the operator root, independent key escrow and encrypted copies of the private receipts (`seeded`, `backend.tf`, `org.sha256` and `migration.json`). After verifying the live head, recovery marker, offline recovery and zero-change run, you can remove `$platform.private/before.tfstate` and retire local state backups. Preserve the initialized backend metadata in `$platform/.terraform`. If an older installation lacks `org.sha256`, preserve `before.tfstate` or restore the original digest from a trusted backup. Releases compare all surviving local digests against the receipt and verify both the original version and current head online. Missing both local proofs or conflicting evidence stops the release.
+Keep the operator root, independent key escrow and encrypted copies of the private receipts (`seeded`, `backend.tf`, `org.sha256` and `migration.json`). After verifying the live head, recovery marker, offline recovery and zero-change run, you can remove `$platform.private/before.tfstate` and retire local state backups. Preserve the initialized backend metadata in `$platform/.terraform`. Releases require `org.sha256` to match `migration.json`. If the local backup is present its digest must match too. The installer verifies the original version and current head online.
 
-Commit the reviewed generated root. Before the first automated run, configure protection for its repository, workflow and environment. Uncomment and fill in `bootstrap_push` in `org.tf`. Review and merge that configuration with the push job still disabled. From the reviewed revision, repeat the command above. Expect only the `bootstrap-main` queue grant. Review the linked run and approve that exact change as an owner in Terroir. Run the command once more and verify zero changes before enabling the push job. Revoke the isolated owner login when finished.
+Commit the reviewed generated root. Before the first automated run, configure protection for its repository, workflow and environment. Uncomment the `main` entry in `module "bootstrap_github"` in `org.tf`. Set the repository, both numeric IDs, workflow filename and protected environment. Review and merge that configuration with the push job still disabled. From the reviewed revision, repeat the command above. Expect only the `platform-bootstrap/main` queue grant. Review the linked run and approve that exact change as an owner in Terroir. Run the command once more and verify zero changes before enabling the push job. Revoke the isolated owner login when finished.
 
 ## Day two
 
@@ -126,7 +133,7 @@ Commit the reviewed generated root. Before the first automated run, configure pr
 - For changes to `tfe_team_token` or `tfe_organization_token`, an owner must select **Allow this apply to manage team and organization tokens** when confirming the plan. The checkbox starts clear. Leave it clear for all other work. The API equivalent is a top-level `"manage-tokens": true` in the body of `POST /api/v2/runs/:id/actions/apply`, using an owner credential with token management permission. A stock CLI confirmation omits this extension. The audit record includes the choice. It applies only to this approval. The provider stores newly issued secrets in state. It can fail partway through a change if a required permission is missing.
 - The infrastructure token uses Workers Scripts Read for domain refresh and Account API Tokens Read for [token metadata](https://developers.cloudflare.com/api/resources/accounts/subresources/tokens/methods/get/) and [permission group lookup](https://developers.cloudflare.com/api/resources/accounts/subresources/tokens/subresources/permission_groups/methods/list/). An operator must handle Worker write access and account token changes. For optional release automation initialize the independent `release/` Terraform root locally. Supply `account_id` and `prefix`. Secure its separate state and deliver the sensitive `deploy_token` directly to the release secret manager. Never inject this token into a runner. Attaching a Worker secret binding requires [Secrets Store Edit](https://developers.cloudflare.com/secrets-store/access-control/).
 - Use `terraform output -json bindings` for the exact environment mapping. A Terraform apply alone does not deploy code.
-- The optional AWS and GCP modules create split trust for a single workspace. Use a separate trusted IAM root, the deployed gateway **Worker ID**, the exact organization, project and workspace names, and a unique prefix. Pass the literal project name to every module. The modules encode spaces as dots only in the audience because project names exclude dots. Attach least-privilege cloud permissions separately. Add the resulting `grants` entries to the org module. For two providers combine their fields under each workspace/phase key. Keep a single AWS provider per issuer. Omit a phase to deny it.
+- The optional AWS and GCP modules create split trust for a single workspace. Use a separate trusted IAM root, the deployed gateway **Worker ID**, the exact organization, project and workspace names, and a unique prefix. Pass the literal project name to every module. The modules encode spaces as dots only in the audience because project names exclude dots. Attach least-privilege cloud permissions separately. Copy the approved phases of the resulting `grants` output to the workspace’s [cloud_grants](modules/terroir-workspace/gateway.tf). Combine both provider fields under the same phase when needed. Include the workspace’s `gateway_grants` in the [root manifest](../examples/README.md#grant-access-to-a-cloud-provider). Keep a single AWS provider per issuer. Omit a phase to deny it.
 
 ### Deploy a release or gateway change
 
@@ -153,7 +160,7 @@ There is no supported in-place owner rotation. To hand over to a different owner
 
 ## Replace an infrastructure token
 
-Always use a separate, temporary operator credential with account token administration. Do not grant this permission to the runner. Existing installations with Account API Tokens Write need operator intervention to replace or narrow that token before admitting further runs.
+Always use a separate, temporary operator credential with account token administration. Do not grant this permission to the runner.
 
 1. Fence writers, drain active runs and preserve the verified head. If a token was compromised, revoke it immediately and investigate any other tokens issued with its authority. Account for the deleted resource before planning. Use the lockout procedure below if necessary.
 2. Prepare an isolated local backend with a protected copy of the current state and reviewed configuration. Use an independent Cloudflare operator token and an owner credential for `TF_VAR_management_token`. Never give these to the remote executor.

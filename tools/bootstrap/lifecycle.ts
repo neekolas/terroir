@@ -39,9 +39,9 @@ export function lifecycle(e: Evidence) {
   const migration =
     e.archived || e.backup || e.migrated || e.config === "cloud" || e.backend === "cloud";
   if (migration) {
-    if (e.config !== "cloud" || e.backend !== "cloud" || !e.archived || !e.seeded)
+    if (e.config !== "cloud" || e.backend !== "cloud" || !e.archived || !e.seeded || !e.applied)
       return "inspect migration";
-    if (!e.backup) return e.migrated && e.applied ? "managed without backup" : "inspect migration";
+    if (!e.backup) return e.migrated ? "managed without backup" : "inspect migration";
     return e.migrated ? "managed" : "verifying";
   }
   if (e.config !== "local" || e.backend === "unknown") return "inspect installation";

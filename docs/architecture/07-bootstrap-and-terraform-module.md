@@ -9,14 +9,15 @@ Use the [installation guide](../../infra/bootstrap/README.md) for commands and r
 | [Infrastructure root](../../infra/bootstrap/main.tf) | A single organization, its hostname and owner, Access policy, storage and an infrastructure token. The root pins Terraform 1.17.3, Cloudflare 5.30.0, TFE 0.84.0 and REST API 2.0.1. |
 | [Cloudflare module](../../infra/bootstrap/modules/terroir-cloudflare/main.tf) | D1 directory, R2 buckets for state, artifacts and audit, Secrets Store and [Access applications](../../infra/bootstrap/modules/terroir-cloudflare/access.tf). The [custom domain](../../infra/bootstrap/domain.tf) attaches after the Worker is ready. |
 | [Installer](../../tools/bootstrap/index.ts) | Generate the root and private receipts. Seed the encryption key, run schema migrations, deploy Workers and the runner, check the public routes, revoke temporary access and verify migration. |
-| [Organization module](../../infra/bootstrap/org.tf) | Projects, teams, permissions, workspace settings and run triggers through TFE. Access group mappings, GitHub trust rules and drift schedules use the scoped admin API. The module outputs a versioned cloud identity manifest. |
+| [Organization and bootstrap resources](../../infra/bootstrap/org.tf) | Import the installed organization. Keep the reserved project, workspace settings and write-only variable separate. Publish the bootstrap workspace ID and gateway manifest. |
+| [Tenant resources](../../infra/examples/small-org.tf.example) | Declare projects and teams with the TFE provider. Attach grants, variables and triggers by ID. Each workspace can define its own trust and drift checks. |
 | [Release root](../../infra/bootstrap/release/) | Optional separate Worker deploy token. Keep this state and credential outside the bootstrap workspace. Drain before changing Workers or the runner. |
 
 The installer sends the escrowed 32-byte X-Wing seed directly to Secrets Store. Keep it out of Git and Terraform state. The Cloudflare **infrastructure token is in bootstrap state**. Anyone who controls merged bootstrap plan code can read it before an owner approves the apply. Restrict merges, providers, workflows and state readers accordingly.
 
 State and audit history remain indefinitely. Closed-run logs and plans expire after 30 days by default. Preserve active and recovery references even after that deadline. The request limit defaults to 95 MiB including encoding overhead. Raise it only after verifying every hop.
 
-## 2. Generated inline Terraform module
+## 2. Generated Terraform root
 
 Run `node tools/bootstrap/index.ts init <directory>` from a trusted checkout. The generated root contains the [installation inputs](../../infra/bootstrap/installation.auto.tfvars.example) and local modules. Keep the private sibling directory separate. The installer adds the domain and organization configuration in stages, then switches to the cloud backend during cutover.
 
@@ -24,32 +25,46 @@ The first infrastructure apply pins the [installation identity](../../infra/boot
 
 These checks guard against operator error. A privileged author can remove the guard or use the infrastructure token directly. Keep configuration and state changes under review. The Worker recognizes one owner email. [Ownership handoff](../../infra/bootstrap/README.md#hand-over-ownership) requires proving the destination before retiring the source.
 
-### 2.1 What the organization configures
+### 2.1 Compose resources by reference
 
-Add tenant arguments inside the generated `module "org"` in `org.tf`. The module already creates the reserved `platform-bootstrap` project and workspace. Keep their names and IDs separate from tenant configuration.
+The running service already has an organization. An [import block](https://developer.hashicorp.com/terraform/language/block/import) binds it to `tfe_organization.this` by name at the first organization apply. Its name and owner match the pinned installation inputs. The provider's defaults for password authentication, force deletion and speculative plan management do not represent controls on this service. The resource ignores those three fields and prevents destruction.
+
+Add resources in individual `.tf` files alongside `org.tf` at the [organization step](../../infra/bootstrap/README.md#provision-the-service). The [complete example](../../infra/examples/small-org.tf.example) illustrates a small organization.
 
 ```hcl
-projects = {
-  network = { description = "Shared network infrastructure" }
+resource "tfe_project" "network" {
+  organization = tfe_organization.this.name
+  name         = "network"
 }
-workspaces = {
-  prod = { project = "network", directory = "environments/prod", cron = "0 1 * * *" }
+
+module "prod" {
+  source     = "./modules/terroir-workspace"
+  project    = tfe_project.network
+  name       = "prod"
+  directory  = "environments/prod"
+  drift_cron = "0 1 * * *"
 }
-teams = {
-  netops = { groups = ["network-team"], projects = { network = "admin" } }
+
+resource "tfe_team" "netops" {
+  organization                  = tfe_organization.this.name
+  name                          = "netops"
+  allow_member_token_management = false
 }
-variable_sets = {
-  region = { projects = ["network"], env = { AWS_REGION = "us-west-2" } }
+
+resource "tfe_team_access" "prod" {
+  team_id      = tfe_team.netops.id
+  workspace_id = module.prod.id
+  access       = "admin"
 }
 ```
 
-The group name must match a signed Access group value. The cron schedule uses UTC. Use the template's variable sets for non-secret defaults. See the module inputs for [projects and workspaces](../../infra/bootstrap/modules/terroir-org/main.tf), [teams](../../infra/bootstrap/modules/terroir-org/access.tf) and [variable sets](../../infra/bootstrap/modules/terroir-org/variables.tf).
+The [workspace module](../../infra/bootstrap/modules/terroir-workspace/main.tf) derives organization and project ID from the project. It configures settings and optionally an assessment schedule in UTC. Use `tfe_team_project_access` for project grants, `tfe_run_trigger` for dependencies and ordinary provider resources for variable sets and memberships. Bind a signed Access group with `restapi_object` at `/api/v1/admin/team-bindings/{team_id}`. Never attach tenant variables to the platform.
 
-### 2.2 How the Module Delivers Under the Hood
+### 2.2 GitHub trust on a workspace
 
-The [GitHub rules](../../infra/bootstrap/modules/terroir-org/github.tf) use `restapi_object` against `/api/v1/admin/github-oidc-trust-rules`. Configure plan and apply eligibility separately for each workspace. A missing rule denies exchange. The [Actions examples](../../actions/README.md) cover repository protections. The administrator decides who can run code with state and secrets.
+Place [github_oidc](../../infra/examples/github-rule.tf.example) inside the workspace module. The [trust module](../../infra/bootstrap/modules/terroir-github-oidc/main.tf) also accepts a direct `tfe_workspace` as `workspace` and a map called `rules`. It targets `/api/v1/admin/github-oidc-trust-rules` and derives each rule ID from the workspace ID and rule key. Two workspaces can use `main` independently. Configure plan and apply eligibility separately. Check inherited project grants as well. No matching rule means no exchange.
 
-For bootstrap, configure `bootstrap_push` with the repository, immutable repository and owner IDs, workflow file and protected environment. Its grant permits a push to main to upload and queue a normal plan. The GitHub job ends after reporting the outcome and run link. Only an organization owner can approve the exact plan in Terroir. The template disables speculative plans, automatic applies and destroy plans.
+The administrator decides who can run code with state and secrets. Follow the [Actions controls](../../actions/README.md). For bootstrap, configure the reserved `bootstrap_github` module after verifying self-management. Its queue-only grant permits a workflow on a protected main push to upload and queue a normal plan. The job ends after publishing the outcome and run link. Only an organization owner can approve the exact plan in Terroir. The bootstrap workspace disables speculative plans, automatic applies and destroy plans.
 
 ### 2.3 Credential lifetimes
 
@@ -65,6 +80,7 @@ The [verification plan](../sprint/testing.md) uses these v1 targets. The milesto
 
 | Resource | Behavior to verify |
 | --- | --- |
+| `tfe_organization` | Import the installed organization by name, refresh and require a clean plan. Creation, renaming and deletion are unavailable. |
 | `tfe_project` | Create, read, rename and delete. Keep the project ID stable on rename. Reject names that differ only by case from another project. |
 | `tfe_workspace` | API and CLI creation, project assignment, tags, pinned Terraform version, working directory, speculation, automatic apply and destroy policy. Reject a native VCS binding. |
 | `tfe_workspace_settings` | Remote or local execution, output sharing, consumer IDs and assessments. Bootstrap cannot publish outputs to other workspaces. |
@@ -106,7 +122,7 @@ The [project data source](https://github.com/hashicorp/terraform-provider-tfe/bl
 
 Create trust in a **separate, trusted IAM root** using the [AWS](../../infra/bootstrap/modules/terroir-oidc-aws/main.tf) or [GCP](../../infra/bootstrap/modules/terroir-oidc-gcp/main.tf) module. Each example covers one workspace and separates plan and apply identities. Use the deployed gateway Worker ID, exact names and a unique prefix. Maintain a single AWS provider per issuer. Attach least-privilege permissions separately.
 
-1. Pass selected `grants` outputs to the [organization module](../../infra/bootstrap/modules/terroir-org/gateway.tf), keyed by `workspace/phase`. Combine AWS and GCP fields under one key when both are needed. Omit a phase to deny access.
+1. Copy the approved phases from each `grants` output into the workspace’s [cloud_grants](../../infra/bootstrap/modules/terroir-workspace/gateway.tf). Combine AWS and GCP under each phase when needed. Omit a phase to deny access. Populate `gateway_manifest.grants` in `org.tf` from the [workspace outputs](../../infra/examples/README.md#grant-access-to-a-cloud-provider).
 2. Inspect `gateway_manifest`. Audiences bind the organization, project, workspace and phase. Spaces in project names become dots in the audience only. Workspace environment variables such as `TFC_AWS_PLAN_ROLE_ARN` cannot select a gateway destination.
 3. Drain, revoke existing grants and [deploy the gateway](../../infra/bootstrap/README.md#deploy-a-release-or-gateway-change) separately. Verify the digest and complete a live exchange for each grant before enabling it. Repeat after a move or rename that changes identity. A Terraform apply alone cannot update the deployed bindings.
 
@@ -132,4 +148,4 @@ The reserved `platform-bootstrap` workspace cannot be a sharing producer. Pass n
 
 Follow the [installer transitions](../../infra/bootstrap/README.md#installer-transitions). Start with local state, escrow the seed, deploy and probe, then configure the organization. Cut over once to an empty destination. Keep the protected backup until the remote head, authenticated recovery marker, offline recovery and a zero-change normal plan are verified.
 
-Before an upgrade, check [prerelease project names](../../apps/control-plane/MAINTENANCE.md#prerelease-project-names) and drain active writers. For lockout, follow the [offline recovery runbook](../../infra/bootstrap/README.md#lockout). Preserve the immutable source and reconcile the destination under a lock. If an interrupted apply might have changed infrastructure, preserve the evidence and require the [warned retry decision](09-implementation-contracts.md#state-and-runner-safety-r01r12-r25r26-r29).
+Before an upgrade, [drain active writers](../../apps/control-plane/MAINTENANCE.md). For lockout, follow the [offline recovery runbook](../../infra/bootstrap/README.md#lockout). Preserve the immutable source and reconcile the destination under a lock. If an interrupted apply might have changed infrastructure, preserve the evidence and require the [warned retry decision](09-implementation-contracts.md#state-and-runner-safety-r01r12-r25r26-r29).

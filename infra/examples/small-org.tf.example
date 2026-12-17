@@ -1,33 +1,71 @@
-module "org" {
-  source          = "./modules/terroir-org"
-  organization    = var.installation.organization
-  bootstrap_token = module.platform.bootstrap_token
+resource "tfe_project" "network" {
+  organization = tfe_organization.this.name
+  name         = "network"
+  description  = "Shared networking"
+}
 
-  projects = {
-    network = { description = "Shared networking" }
-    apps    = { description = "Application environments" }
-  }
+resource "tfe_project" "apps" {
+  organization = tfe_organization.this.name
+  name         = "apps"
+  description  = "Application environments"
+}
 
-  workspaces = {
-    core-network = { project = "network", directory = "network" }
-    api-dev      = { project = "apps", directory = "api/dev" }
-    api-prod = {
-      project   = "apps"
-      directory = "api/prod"
-      cron      = "0 6 * * *"
-    }
-  }
+module "core_network" {
+  source    = "./modules/terroir-workspace"
+  project   = tfe_project.network
+  name      = "core-network"
+  directory = "network"
+}
 
-  teams = {
-    developers = {
-      workspaces = { api-dev = "write", api-prod = "read" }
-    }
-  }
+module "api_dev" {
+  source    = "./modules/terroir-workspace"
+  project   = tfe_project.apps
+  name      = "api-dev"
+  directory = "api/dev"
+}
 
-  variable_sets = {
-    region = {
-      projects = ["apps"]
-      env      = { AWS_REGION = "us-west-2" }
-    }
-  }
+module "api_prod" {
+  source     = "./modules/terroir-workspace"
+  project    = tfe_project.apps
+  name       = "api-prod"
+  directory  = "api/prod"
+  drift_cron = "0 6 * * *"
+
+  # Add github_oidc here after protecting the workflow and environment.
+}
+
+resource "tfe_team" "developers" {
+  organization                  = tfe_organization.this.name
+  name                          = "developers"
+  allow_member_token_management = false
+}
+
+resource "tfe_team_access" "development" {
+  team_id      = tfe_team.developers.id
+  workspace_id = module.api_dev.id
+  access       = "write"
+}
+
+resource "tfe_team_access" "production" {
+  team_id      = tfe_team.developers.id
+  workspace_id = module.api_prod.id
+  access       = "read"
+}
+
+resource "tfe_variable_set" "region" {
+  organization = tfe_organization.this.name
+  name         = "region"
+  global       = false
+}
+
+resource "tfe_project_variable_set" "apps_region" {
+  project_id      = tfe_project.apps.id
+  variable_set_id = tfe_variable_set.region.id
+}
+
+resource "tfe_variable" "region" {
+  variable_set_id = tfe_variable_set.region.id
+  category        = "env"
+  key             = "AWS_REGION"
+  value           = "us-west-2"
 }

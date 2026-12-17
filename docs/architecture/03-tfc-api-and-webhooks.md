@@ -38,7 +38,7 @@ Paths in this section are relative to `/api/v2` unless they start with `/interna
 
 - Read `/account/details`, `/organizations`, `/organizations/:org`, `/organizations/:org/entitlement-set` and `/admin/terraform-versions`. Organization creation and deletion return 403. Organization PATCH accepts only `default-execution-mode`.
 - List or create projects at `/organizations/:org/projects`. Read, update and delete by ID at `/projects/:id`. Preserve the default project. Move workspaces with `POST /projects/:id/relationships/workspaces`. A move changes inherited grants and clears project-bound cloud grants.
-- `data.tfe_project` resolves `filter[names]` case-insensitively and returns the stored spelling. Use that exact spelling in CLI configuration. `data.tfe_projects` lists visible projects. See [project and workspace handlers](../../apps/control-plane/src/directory.ts) and the [upgrade check for older installations](../../apps/control-plane/MAINTENANCE.md#prerelease-project-names).
+- `data.tfe_project` resolves `filter[names]` case-insensitively and returns the stored spelling. Use that exact spelling in CLI configuration. `data.tfe_projects` lists visible projects. See [project and workspace handlers](../../apps/control-plane/src/directory.ts) and the [case-insensitive index](../../apps/control-plane/migrations/0013_project_names.sql).
 
 ### 3.2 Workspaces and tags
 
