@@ -655,7 +655,7 @@ function Settings({ item }: { item: Resource }) {
                 title={"Delete " + a.name + "?"}
                 confirm={a.name}
                 submit={async () => {
-                  await api(ws(item.id) + "/actions/safe-delete", "POST");
+                  await api(ws(item.id) + "/actions/safe-delete", "POST", { revision: a.revision });
                   await navigate({ to: "/workspaces" });
                 }}
               >
@@ -704,6 +704,7 @@ function Sharing({ item }: { item: Resource }) {
                         {
                           "global-remote-state": text(f, "scope") === "organization",
                           "project-remote-state": text(f, "scope") === "project",
+                          revision: item.attributes.revision,
                         },
                         undefined,
                         item.id,
@@ -734,6 +735,8 @@ function Sharing({ item }: { item: Resource }) {
                     }
                     submit={(f) =>
                       api(path, "PATCH", {
+                        revision: item.attributes.revision,
+                        previous: rows.map((row) => row.id),
                         data: f.getAll("consumer").map((id) => ({ id, type: "workspaces" })),
                       })
                     }

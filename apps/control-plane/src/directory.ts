@@ -1,5 +1,5 @@
 import { permissions, requirePermission, visibility } from "./identity";
-import { fail, id, json, type App, type Ctx } from "./platform";
+import { fail, id, json, type App, type Ctx, type Row } from "./platform";
 import { Records } from "./records";
 import {
   bootstrapName,
@@ -46,6 +46,21 @@ const workspaces = "/api/v2/workspaces/:id";
 
 function checkOrg(c: Ctx) {
   if (c.req.param("org") !== c.env.ORG_NAME) fail(404, "Organization not found.");
+}
+
+// The browser freezes its dialog on open. A subsequent GET or socket
+// invalidation must not authorize overwriting a different revision. Stock
+// Terraform clients continue to use their declarative request shape.
+async function reviewed(c: Ctx, row: Entry, attributes?: Row) {
+  if (!new URL(c.req.url).pathname.startsWith("/api/internal/")) return;
+  const input =
+    attributes ??
+    (c.req.raw.body
+      ? await c.req.json<Row>().catch(() => fail(400, "Expected a JSON document."))
+      : undefined);
+  if (input?.revision !== row.revision)
+    fail(409, "Settings changed. Reopen the dialog and review the current values.");
+  return input;
 }
 
 async function list(c: Ctx, table: Table, producer?: string) {
@@ -150,6 +165,7 @@ function registerProjects(app: App) {
     const row = await entry(c, "projects");
     await requirePermission(c, "settings", undefined, row.id);
     const { attrs, rels } = await document(c, "projects", row.id);
+    await reviewed(c, row, attrs);
     const updated = settings(c, attrs, rels, JSON.parse(row.settings));
     return present(
       c,
@@ -165,6 +181,7 @@ function registerProjects(app: App) {
   app.delete(projects, async (c) => {
     const row = await entry(c, "projects");
     await requirePermission(c, "delete-project", undefined, row.id);
+    await reviewed(c, row);
     if (row.id === defaultProject) fail(422, "Cannot delete the default project.");
     await write(
       c.var.db.prepare("DELETE FROM projects WHERE id=? AND revision=?").bind(row.id, row.revision),
@@ -198,9 +215,11 @@ async function updateWorkspace(c: Ctx) {
   const allowed = await permissions(c.env, c.var.principal, row.id, row.project_id);
   if (!allowed.has("read")) fail(404, "Workspace not found.");
   const { attrs, rels } = await document(c, "workspaces", row.id);
+  const snapshot = await reviewed(c, row, attrs);
   const target = projectId(rels, row.project_id);
   const moving = target !== row.project_id;
-  const moveOnly = moving && Object.keys(attrs).length === 0 && Object.keys(rels).length === 1;
+  const moveOnly =
+    moving && Object.keys(attrs).length === (snapshot ? 1 : 0) && Object.keys(rels).length === 1;
   if (!moveOnly && !allowed.has("settings")) fail(403, "Permission denied.");
   const next = name(attrs.name === undefined ? row.name : attrs.name);
   const bootstrap = row.name === bootstrapName;
@@ -225,6 +244,7 @@ async function updateWorkspace(c: Ctx) {
 async function remove(c: Ctx, safe: boolean) {
   const row = await workspaceByPath(c);
   await requirePermission(c, "delete-workspace", row.id, row.project_id);
+  await reviewed(c, row);
   await deleteWorkspace(c, row, safe);
   return c.body(null, 204);
 }
@@ -305,12 +325,38 @@ function registerConsumers(app: App) {
     const s = info(row);
     if (s.bootstrap || s.globalRemoteState || s.projectRemoteState)
       fail(422, "Explicit output grants are unavailable for this workspace or sharing mode.");
-    const ids = resources(await data(c), "workspaces").map((item) => resourceId(item.id));
+    const snapshot = await reviewed(c, row);
+    const ids = resources(snapshot ? snapshot.data : await data(c), "workspaces").map((item) =>
+      resourceId(item.id),
+    );
     const { workspaceIds } = await visibility(c.env, c.var.principal);
     if (ids.some((id) => id === row.id || !workspaceIds.has(id)))
       fail(422, "Invalid consumer workspace.");
-    const requested = JSON.stringify([...new Set(ids)]);
+    const unique = new Set(ids);
+    const requested = JSON.stringify([...unique]);
     const db = c.var.db;
+    const grants = await db
+      .prepare("SELECT consumer_id FROM remote_state_consumers WHERE producer_id=?")
+      .bind(row.id)
+      .all<{ consumer_id: string }>();
+    const current = new Set(grants.results.map((grant) => grant.consumer_id));
+    // The list and workspace can refresh independently. Replacing only the
+    // visible subset would silently revoke grants the editor never saw.
+    if (snapshot && c.req.method === "PATCH") {
+      const prior = snapshot.previous;
+      const seen = new Set(Array.isArray(prior) ? prior : []);
+      if (!Array.isArray(prior) || seen.size !== current.size || !current.isSubsetOf(seen))
+        fail(
+          409,
+          "The list changed or contains workspaces you cannot see. Review all consumers before replacing it.",
+        );
+    }
+    // Replaying an idempotent grant must not disable a queued automatic apply.
+    const unchanged =
+      c.req.method === "DELETE"
+        ? unique.isDisjointFrom(current)
+        : unique.isSubsetOf(current) && (c.req.method === "POST" || unique.size === current.size);
+    if (unchanged) return c.body(null, 204);
     const guard = "SELECT id FROM workspaces WHERE id=? AND revision=? AND delete_token IS NULL";
     const batch = [db.prepare(guard).bind(row.id, row.revision)];
     if (c.req.method !== "POST") {
@@ -329,6 +375,13 @@ function registerConsumers(app: App) {
           .bind(row.id, row.revision, requested),
       );
     }
+    batch.push(
+      db
+        .prepare(
+          `UPDATE workspaces SET revision=revision+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id IN (${guard})`,
+        )
+        .bind(row.id, row.revision),
+    );
     const result = await db.batch(batch);
     if (!result[0].results.length) fail(409, "Workspace changed. Read it again.");
     return c.body(null, 204);
