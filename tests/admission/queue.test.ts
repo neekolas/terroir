@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import * as fc from "fast-check";
 import { test, vi } from "vitest";
+import type { PhaseResult, PhaseSpec, SavedPlan } from "../../packages/runner-port/src/index";
+import { planArtifacts } from "../../apps/control-plane/src/runner";
 import { RunDO } from "../../apps/control-plane/src/runs/actor";
+import { prepareRun } from "../../apps/control-plane/src/runs/admission";
 import { sha256 } from "../../apps/control-plane/src/runs/model";
 import type { Phase } from "../../apps/control-plane/src/state/admission";
 import { WorkspaceDO } from "../../apps/control-plane/src/state/actor";
@@ -21,12 +24,6 @@ vi.mock("cloudflare:workers", () => ({
   WorkerEntrypoint: class {},
   WorkflowEntrypoint: class {},
 }));
-
-// Keep permissions and input revisions stable across the drain.
-vi.mock("../../apps/control-plane/src/runs/dispatch", () => ({
-  checkPins: () => ({ generation: 0, head: null, variables: "", gateway: "" }),
-}));
-vi.mock("../../apps/control-plane/src/variables", () => ({ resolveVariables: () => [] }));
 
 function host(db: DatabaseSync) {
   let values = new Map<string, unknown>();
@@ -77,7 +74,16 @@ function host(db: DatabaseSync) {
 
 function workspaceHost(db: DatabaseSync) {
   db.exec(directorySchema);
-  const session = { prepare: (text: string) => ({ first: () => db.prepare(text).get() }) };
+  const session = {
+    prepare: (text: string) => ({
+      first: () => db.prepare(text).get(),
+      bind: (...params: SQLInputValue[]) => ({
+        first: () => db.prepare(text).get(...params),
+        all: () => ({ results: db.prepare(text).all(...params) }),
+      }),
+    }),
+    batch: (queries: { all(): unknown }[]) => queries.map((query) => query.all()),
+  };
   const { ctx } = host(db);
   const env = { DB: { withSession: () => session } } as unknown as Env;
   return { env, open: () => new WorkspaceDO(ctx, env) };
@@ -272,56 +278,93 @@ test("an unacknowledged first grant expires across maintenance and eviction", as
 // and resume the same approval, even when its Workflow already returned.
 test("a deferred apply keeps its approval across restart and resumes under the same fence", async () => {
   using db = new DatabaseSync(":memory:");
-  const q = workspaceHost(db).open();
-  const { run, plan, apply } = job();
-  assert.equal((await q.admit(run, "plan", plan)).state, "granted");
-  assert.equal((await q.dispatch(run, "plan", plan, null, "proof", 0)).state, "dispatched");
-  assert.equal(q.transfer(run, plan, apply), true);
+  const { open, env: directory } = workspaceHost(db);
+  const q = open();
+  db.exec(`INSERT INTO workspaces(id,name,project_id,settings)
+    SELECT 'ws-test','test',id,'{"terraformVersion":"1.17.3","workingDirectory":"",
+      "globalRemoteState":false,"projectRemoteState":false,"assessmentsEnabled":false}' FROM projects;
+    INSERT INTO users(id,email,subject,org_role) VALUES
+      ('owner','owner@example.test','owner','member'),('creator','creator@example.test','creator','admin');
+    INSERT INTO gateway_grants(workspace_id,phase,epoch,digest) VALUES ('ws-test','apply','epoch','digest');`);
   const { ctx, work } = host(db);
-  ctx.storage.kv.put("index-attempt", "done");
-  ctx.storage.kv.put("run", {
-    id: run,
+  const scope = "access:" + (Math.floor(Date.now() / 1000) + 3600);
+  const creator: Principal = { kind: "user", id: "creator", name: "Creator", owner: false, scope };
+  const approver: Principal = {
+    kind: "user",
+    id: "owner",
+    name: "owner@example.test",
+    owner: true,
+    scope,
+  };
+  type JobRef = Parameters<RunDO["execute"]>[0];
+  const jobs: JobRef[] = [];
+  const env = {
+    ...directory,
+    OWNER_EMAIL: approver.name,
+    WORKSPACES: { getByName: () => q },
+    RUNNERS: { getByName: () => receiver },
+    RUN_WORKFLOW: { create: ({ params }: { params: JobRef }) => jobs.push(params) },
+    AUDIT: { getByName: () => ({ record: async () => {} }) },
+    ORG_HUB: { getByName: () => ({ notify: async () => {} }) },
+  } as unknown as Env;
+  const config = {
+    id: "cv-test",
     workspaceId: "ws-test",
-    phase: "apply",
-    status: "confirmed",
-    admissionGeneration: 0,
-    plan: { id: plan, dispatch: { stage: "sent", startedAt: Date.now() }, timeoutMinutes: 60 },
-    apply: {
-      id: apply,
-      dispatch: { stage: "granted", grantedAt: Date.now() },
-      timeoutMinutes: 120,
-    },
-    timestamps: {},
-    config: { id: "cv-test" },
-  });
-  const accepted: (string | undefined)[] = [];
+    createdAt: new Date().toISOString(),
+    creator: creator.id,
+    autoQueue: false,
+    provisional: false,
+    speculative: false,
+    configKey: "config/ws-test/cv-test.tar.gz",
+    digest: await sha256("config"),
+  };
+  const run = await prepareRun(env, config.workspaceId, creator, config, {});
+  const artifacts = planArtifacts(run.workspaceId, run.id, run.plan.id);
+  const savedPlan: SavedPlan = {
+    planKey: artifacts.plan,
+    planJsonKey: artifacts["plan-json"],
+    lockKey: artifacts.lock,
+    planDigest: await sha256("plan"),
+    lockDigest: await sha256("lock"),
+    platform: "linux_amd64",
+    imageDigest: "sha256:" + (await sha256("image")),
+  };
+  const result: PhaseResult = {
+    started: true,
+    exitCode: 0,
+    hasChanges: true,
+    resourceAdditions: 1,
+    resourceChanges: 0,
+    resourceDestructions: 0,
+    resourceReplacements: 0,
+    resourceImports: 0,
+  };
+  const accepted: { receiptId: string; fence?: string; savedPlan?: SavedPlan }[] = [];
   let finished = false;
   const receiver = {
-    async execute({ token }: { token: string }) {
-      accepted.push(q.executor(run, await sha256(token))?.receiptId);
+    async execute({ runId, phase, token, receiptId, savedPlan: approved }: PhaseSpec) {
+      if (phase === "plan") return { ...result, savedPlan };
+      const fence = q.executor(runId, await sha256(token))?.receiptId;
+      accepted.push({ receiptId, fence, savedPlan: approved });
       throw new Error("Runner accepted the command but the reply was lost");
     },
     async inspect(receiptId: string) {
-      if (!finished || receiptId !== apply) return null;
-      return {
-        started: true,
-        exitCode: 0,
-        hasChanges: true,
-        resourceAdditions: 1,
-        resourceChanges: 0,
-        resourceDestructions: 0,
-        resourceReplacements: 0,
-        resourceImports: 0,
-      };
+      return finished && receiptId === accepted[0]?.receiptId ? result : null;
     },
   };
-  const env = {
-    WORKSPACES: { getByName: () => q },
-    RUNNERS: { getByName: () => receiver },
-  } as unknown as Env;
-  db.exec("UPDATE deployment_gate SET enabled=1");
-  const jobRef = { runId: run, phase: "apply", receiptId: apply } as const;
+
   const actor = new RunDO(ctx, env);
+  await actor.start(run);
+  await actor.alarm();
+  await actor.execute(jobs.shift()!);
+  await actor.alarm();
+  const pins = actor.snapshot()?.pins;
+  assert(pins);
+  assert(await actor.confirm(approver));
+  await actor.alarm();
+
+  const jobRef = jobs.shift()!;
+  db.exec("UPDATE deployment_gate SET enabled=1");
   await actor.execute(jobRef);
   await actor.execute(jobRef);
   await actor.alarm();
@@ -331,6 +374,8 @@ test("a deferred apply keeps its approval across restart and resumes under the s
   assert.deepEqual(accepted, []);
   db.exec("UPDATE deployment_gate SET enabled=0");
   const resumed = new RunDO(ctx, env);
+  assert.deepEqual(resumed.snapshot()?.confirmedBy, approver);
+  assert.deepEqual(resumed.snapshot()?.pins, pins);
   // A redelivered Workflow cannot bypass the alarm's admission check.
   await resumed.execute(jobRef);
   assert.equal(resumed.snapshot()?.apply.dispatch.stage, "deferred");
@@ -348,7 +393,7 @@ test("a deferred apply keeps its approval across restart and resumes under the s
   finished = true;
   await replay.alarm();
   await replay.alarm();
-  assert.deepEqual(accepted, [apply]);
+  assert.deepEqual(accepted, [{ receiptId: run.apply.id, fence: run.apply.id, savedPlan }]);
   assert.equal(replay.snapshot()?.status, "applied");
   assert.equal(replay.snapshot()?.apply.result?.resourceAdditions, 1);
   assert.equal(q.deploymentBlocker(), null);
