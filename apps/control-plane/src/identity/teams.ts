@@ -24,7 +24,12 @@ async function guard(c: Ctx, permission: "manage-teams" | "owner") {
 }
 const links = (type: string, ids: string[]) => ({ data: ids.map((id) => ({ id, type })) });
 function user(m: Member) {
-  return { id: m.id, type: "users", attributes: { username: m.email, email: m.email } };
+  // A membership can exist before an Access subject has claimed it.
+  return {
+    id: m.id,
+    type: "users",
+    attributes: { username: m.subject ? m.email : "", email: m.email },
+  };
 }
 function membership(c: Ctx, m: Member, teamIds: string[]) {
   return {
