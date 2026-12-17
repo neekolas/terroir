@@ -10,6 +10,7 @@ import { deleteObject, openSecret } from "../artifacts";
 import { onRunComplete } from "../automation";
 import { audit } from "../events";
 import { issueManagement, revokeManagement } from "../identity";
+import type { Admission } from "../identity/credentials";
 import { planArtifacts, runner } from "../runner";
 import { resolveVariables } from "../variables";
 import { workspace, run, type Env, type Principal } from "../platform";
@@ -30,6 +31,23 @@ import {
 
 const day = 86_400_000;
 const workflowStartLimit = 2 * 60 * 60_000;
+
+// A person may approve or cancel a run started by GitHub. Preserve the
+// actual decision actor and identify the originating workflow separately.
+function workflowSource(r: RunRecord) {
+  const { admission } = r.creator as Principal & { admission?: Admission };
+  if (r.creator.kind !== "ci" || !admission) return;
+  const at = r.timestamps[r.status.replaceAll("_", "-") + "-at"];
+  return {
+    repository: admission.claims.repository,
+    ref: admission.claims.ref,
+    run_id: admission.claims.run_id,
+    run_attempt: admission.claims.run_attempt,
+    rule: admission.rule,
+    ruleRevision: admission.revision,
+    latencyMs: at && Math.max(0, Date.parse(at) - Date.parse(r.createdAt)),
+  };
+}
 
 function executionDeadline(r: RunRecord) {
   const receipt = r[r.phase];
@@ -527,6 +545,7 @@ export class RunDO extends DurableObject<Env> {
     if (waiting(fresh))
       await audit(this.env, fresh.creator, "run.planned", fresh.id, {
         workspaceId: fresh.workspaceId,
+        ...workflowSource(fresh),
       });
   }
   private async finishStopped(r: RunRecord) {
@@ -642,6 +661,7 @@ export class RunDO extends DurableObject<Env> {
           ? { id: "system-expiry", name: "Terroir", kind: "organization" as const, owner: false }
           : (decision?.actor ?? r.confirmedBy ?? r.creator);
       await audit(this.env, actor, "run." + r.status, r.id, {
+        ...workflowSource(r),
         reason: decision?.reason,
         workspaceId: r.workspaceId,
         eventId: r.id,

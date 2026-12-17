@@ -58,6 +58,8 @@ function parseRule(row: { policy: string }): Policy {
 async function ruleRoute(c: Ctx) {
   const ruleId = c.req.param("ruleId");
   const session = c.var.db;
+  // Check the original URL. The router aliases /internal/admin to /v1/admin.
+  const browser = new URL(c.req.url).pathname.startsWith("/api/internal/");
   if (c.req.method !== "GET" || c.var.principal.kind !== "management")
     await requirePermission(c, "owner");
   if (!ruleId)
@@ -78,6 +80,11 @@ async function ruleRoute(c: Ctx) {
       .first<{ policy: string }>();
     const input = await payload(c);
     await requirePermission(c, "owner");
+    const current = previous && parseRule(previous);
+    // Browser dialogs pin the revision they displayed. Null means create only.
+    // Terraform may omit the revision on its declarative PUT.
+    if ((browser || input.revision !== undefined) && input.revision !== (current?.revision ?? null))
+      fail(409, "Trust rule changed. Reload and try again.");
     const r = policy(ruleId, input);
     if (!r.project_id && !r.workspace_id) fail(422, "Specify a project or workspace");
     if (
@@ -101,7 +108,6 @@ async function ruleRoute(c: Ctx) {
       )
         fail(422, "Bootstrap requires queue access on a specific push ref and workflow");
     }
-    const current = previous && parseRule(previous);
     if (current && JSON.stringify({ ...r, revision: current.revision }) === previous?.policy) {
       const live = await session
         .prepare("SELECT 1 FROM github_oidc_trust_rules WHERE id=? AND revision=?")
@@ -110,8 +116,6 @@ async function ruleRoute(c: Ctx) {
       if (!live) fail(409, "Trust rule changed. Reload and try again.");
       return c.json(current);
     }
-    if (input.revision !== undefined && input.revision !== current?.revision)
-      fail(409, "Trust rule changed. Reload and try again.");
     const fields = [r.project_id, r.workspace_id, JSON.stringify(r), r.revision, ruleId];
     const write = current
       ? session.prepare(updatePolicy).bind(...fields, current.revision)
@@ -120,7 +124,20 @@ async function ruleRoute(c: Ctx) {
     return c.json(r);
   }
   if (c.req.method === "DELETE") {
-    await session.prepare("DELETE FROM github_oidc_trust_rules WHERE id=?").bind(ruleId).run();
+    if (browser) {
+      const revision = c.req.raw.body && (await payload(c)).revision;
+      await requirePermission(c, "owner");
+      if (
+        typeof revision !== "string" ||
+        !(await session
+          .prepare("DELETE FROM github_oidc_trust_rules WHERE id=? AND revision=? RETURNING id")
+          .bind(ruleId, revision)
+          .first())
+      )
+        fail(409, "Trust rule changed. Reload and try again.");
+    } else {
+      await session.prepare("DELETE FROM github_oidc_trust_rules WHERE id=?").bind(ruleId).run();
+    }
     return c.body(null, 204);
   }
   const row = await session
@@ -150,10 +167,15 @@ async function simulate(c: Ctx) {
   );
 }
 async function exchange(c: Ctx) {
+  const started = Date.now();
   const env = c.env;
   const anonymous: Principal = { id: "github", name: "GitHub Actions", kind: "ci", owner: false };
-  async function deny(status: 400 | 401 | 403 | 409, reason: string) {
-    await audit(env, anonymous, "ci.oidc_exchange_denied", "github", { reason });
+  async function deny(status: 400 | 401 | 403 | 409, reason: string, details?: Row) {
+    await audit(env, anonymous, "ci.oidc_exchange_denied", "github", {
+      ...details,
+      reason,
+      latencyMs: Date.now() - started,
+    });
     return c.json({ error: reason }, status);
   }
   if (c.req.header("Authorization") || c.req.header("Cf-Access-Jwt-Assertion"))
@@ -185,7 +207,18 @@ async function exchange(c: Ctx) {
     permission,
     ttl(input.ttl_seconds),
   );
-  if (!evaluated.matched) return deny(403, "trust_rule_denied");
+  // Only associate verified workflow claims with a known workspace. Keep
+  // diagnostics in the audit log and the caller's denial deliberately generic.
+  const source = {
+    repository: claims.repository,
+    ref: claims.ref,
+    run_id: claims.run_id,
+    run_attempt: claims.run_attempt,
+    workspaceId: target.id,
+    permission,
+  };
+  if (!evaluated.matched)
+    return deny(403, "trust_rule_denied", { ...source, failure: evaluated.reason });
   const rule = evaluated.matched_rule;
   const ttlSeconds = evaluated.effective_ttl_seconds;
   const expiry = now() + ttlSeconds;
@@ -231,7 +264,7 @@ async function exchange(c: Ctx) {
     ]);
   } catch (error) {
     if (await db(env).prepare("SELECT 1 FROM ci_oidc_jti_replay WHERE jti=?").bind(jti).first())
-      return deny(409, "jti_replayed");
+      return deny(409, "jti_replayed", source);
     throw error;
   }
   const actor: Principal = {
@@ -245,7 +278,9 @@ async function exchange(c: Ctx) {
   await audit(env, actor, "ci.oidc_exchange_succeeded", target.id, {
     ...admission.claims,
     rule: rule.id,
+    ruleRevision: rule.revision,
     permission,
+    latencyMs: Date.now() - started,
   });
   const bookmark = session.getBookmark();
   return Response.json(

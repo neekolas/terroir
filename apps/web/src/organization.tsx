@@ -1,7 +1,19 @@
 import { useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { Activity, ShieldCheck } from "lucide-react";
-import { api, body, matches, org, rel, text, useOrg, useRead, when, type Resource } from "./api";
+import { Activity, RefreshCw, ShieldCheck } from "lucide-react";
+import {
+  api,
+  body,
+  matches,
+  org,
+  refresh,
+  rel,
+  text,
+  useOrg,
+  useRead,
+  when,
+  type Resource,
+} from "./api";
 import {
   Action,
   Badge,
@@ -341,7 +353,136 @@ type AuditEvent = {
   target: string;
   details?: Record<string, unknown>;
 };
-export function Audit({ github = false }: { github?: boolean }) {
+const denials: Record<string, string> = {
+  invalid_token: "Invalid token",
+  invalid_request: "Invalid request",
+  jti_replayed: "Token already used",
+  invalid_claims: "Invalid claims",
+  unknown_event: "Unsupported event",
+  no_matching_rule: "No matching rule",
+  ambiguous_rules: "Multiple matching rules",
+  pull_request_ceiling: "Pull request permission limit",
+  permission_exceeded: "Permission exceeds rule",
+  bootstrap_requires_push_queue: "Bootstrap requires a push to queue a plan",
+};
+function GitHubActivity({
+  events,
+  rules,
+  query,
+}: {
+  events: AuditEvent[];
+  rules: Rule[];
+  query: string;
+}) {
+  const { workspaces } = useOrg();
+  const rows = events
+    .map(({ id, action, target, at, details = {} }) => {
+      const issued = action === "ci.oidc_exchange_succeeded";
+      const denied = action === "ci.oidc_exchange_denied";
+      const run = action.startsWith("run.") && details.rule ? target : null;
+      if (!issued && !denied && !run) return null;
+      const ws = issued ? target : details.workspaceId;
+      const workspace = workspaces.find((w) => w.id === ws);
+      // A deleted rule ID may have been reused since the exchange.
+      const rule = rules.find((r) => r.id === details.rule && r.revision === details.ruleRevision);
+      const name = rule?.name ?? String(details.rule ?? "—");
+      const status = run ? action.slice(4) : issued ? "Token issued" : "Denied";
+      const reason = denied
+        ? (denials[String(details.failure ?? details.reason)] ?? "Trust check failed")
+        : "";
+      if (
+        !matches(
+          query,
+          status.replaceAll("_", " "),
+          reason,
+          name,
+          workspace?.attributes.name,
+          target,
+          details.rule,
+          details.ref,
+          details.repository,
+          details.run_id,
+          details.permission,
+        )
+      )
+        return null;
+      const ms = details.latencyMs;
+      return (
+        <tr key={id}>
+          <td>{when(at)}</td>
+          <td>
+            <strong>{String(details.repository ?? "—")}</strong>
+            {details.run_id ? (
+              <small>
+                {" "}
+                #{String(details.run_id)}.{String(details.run_attempt)}
+              </small>
+            ) : null}
+            <div>{String(details.ref ?? "")}</div>
+          </td>
+          <td>
+            {workspace ? (
+              <Link to={"/workspaces/" + workspace.id}>{workspace.attributes.name}</Link>
+            ) : (
+              String(ws ?? "—")
+            )}
+            {workspace && run && (
+              <div>
+                <Link
+                  to={"/workspaces/" + workspace.id + "/runs/" + run}
+                  title={run}
+                  aria-label={run}
+                >
+                  <code>{run.slice(0, 12)}</code>
+                </Link>
+              </div>
+            )}
+          </td>
+          <td>
+            <span title={String(details.rule ?? "")}>{name}</span>
+            {details.permission ? (
+              <div>
+                {denied && "Requested "}
+                {String(details.permission)}
+              </div>
+            ) : null}
+          </td>
+          <td>
+            {run ? (
+              <Badge status={status} />
+            ) : (
+              <strong className={issued ? "good" : "bad"}>{status}</strong>
+            )}
+            {reason && <div>{reason}</div>}
+          </td>
+          <td
+            title={
+              run
+                ? "Time since the run was queued, including approval waits"
+                : "Token exchange time"
+            }
+          >
+            {typeof ms === "number"
+              ? ms < 1000
+                ? ms + " ms"
+                : (ms / 1000).toFixed(1) + " s"
+              : "—"}
+          </td>
+        </tr>
+      );
+    })
+    .filter(Boolean);
+  return rows.length ? (
+    <Table
+      headers={["Time", "Repository / ref", "Workspace / run", "Matched rule", "Status", "Latency"]}
+    >
+      {rows}
+    </Table>
+  ) : (
+    <p className="pad">No matching GitHub activity on this page.</p>
+  );
+}
+export function Audit({ github }: { github?: Rule[] }) {
   const [history, set] = useState<string[]>([]);
   const cursor = history.at(-1);
   const [query, change] = useState("");
@@ -355,18 +496,34 @@ export function Audit({ github = false }: { github?: boolean }) {
       )}
       <Panel
         title={github ? "GitHub Actions activity" : "Events"}
-        tools={<SearchBox label="Filter this page" value={query} change={change} />}
+        tools={
+          <div className="row" style={{ flexWrap: "nowrap" }}>
+            <SearchBox label="Filter this page" value={query} change={change} />
+            {github && (
+              <button
+                aria-label="Refresh"
+                title="Refresh activity"
+                onClick={refresh}
+                style={{ flexShrink: 0 }}
+              >
+                <RefreshCw />
+              </button>
+            )}
+          </div>
+        }
       >
         <Data result={result}>
           {({ events, next }) => {
-            const shown = events.filter(
-              (row) =>
-                (!github || row.action.startsWith("ci.")) &&
-                matches(query, row.actor, row.action, row.target, JSON.stringify(row.details)),
-            );
+            const shown = github
+              ? events
+              : events.filter((row) =>
+                  matches(query, row.actor, row.action, row.target, JSON.stringify(row.details)),
+                );
             return (
               <>
-                {shown.length ? (
+                {github ? (
+                  <GitHubActivity events={events} rules={github} query={query} />
+                ) : shown.length ? (
                   <Table headers={["Time", "Actor", "Action", "Target", "Details"]}>
                     {shown.map((row) => (
                       <tr key={row.id}>
@@ -532,6 +689,7 @@ const events = [
 const scopes = ["read", "plan", "queue", "apply"];
 type Rule = {
   id: string;
+  revision: string;
   name: string;
   workspace_id: string | null;
   project_id: string | null;
@@ -567,6 +725,7 @@ function Caller({ workspace, rule }: { workspace?: Resource; rule?: Rule }) {
         const projectId = text(f, "project");
         if (!workspaceId && !projectId) throw new Error("Select a workspace, a project, or both.");
         const payload = {
+          revision: rule?.revision ?? null,
           name: text(f, "name"),
           workspace_id: workspaceId || null,
           project_id: projectId || null,
@@ -785,7 +944,11 @@ export function GitHub({ workspace }: { workspace?: Resource }) {
                   {(!workspace || r.workspace_id === workspace.id) && (
                     <div className="row">
                       <Caller workspace={workspace} rule={r} />
-                      <Remove path={rulesPath + "/" + r.id} name={r.name} />
+                      <Remove
+                        path={rulesPath + "/" + r.id}
+                        name={r.name}
+                        payload={{ revision: r.revision }}
+                      />
                     </div>
                   )}
                 </div>
@@ -817,7 +980,7 @@ export function GitHub({ workspace }: { workspace?: Resource }) {
           }
         </Data>
       </Panel>
-      {!workspace && <Audit github />}
+      {!workspace && <Audit github={rules.data ?? []} />}
     </>
   );
 }

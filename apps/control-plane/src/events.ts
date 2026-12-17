@@ -50,6 +50,8 @@ export async function audit(
     "repository",
     "ref",
     "rule",
+    "ruleRevision",
+    "latencyMs",
     "permission",
     "workflow_ref",
     "actor",
