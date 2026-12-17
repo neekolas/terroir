@@ -1,4 +1,4 @@
-import { initialRun } from "@terroir/domain";
+import { initialRun } from "@terroir-infra/domain";
 import { claimUpgradeRun, type Upgrade } from "../state/gate";
 import { sweepConfigurations } from "./configuration-store";
 import { sealSecret } from "../artifacts";

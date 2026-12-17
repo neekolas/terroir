@@ -1,8 +1,21 @@
 {
-  "name": "@terroir/oidc-gateway",
-  "private": true,
+  "name": "@terroir-infra/oidc-gateway",
+  "version": "0.0.1",
+  "description": "Terroir private cloud grant gateway Worker",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/neekolas/terroir.git",
+    "directory": "apps/oidc-gateway"
+  },
+  "files": [
+    "dist"
+  ],
   "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
-    "build": "cf build"
+    "build": "cf build",
+    "build:release": "node ../../tools/release/worker.ts"
   }
 }

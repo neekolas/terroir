@@ -1,4 +1,4 @@
-import { errorResponse } from "@terroir/tfe-protocol";
+import { errorResponse } from "@terroir-infra/tfe-protocol";
 import { Hono } from "hono";
 import { routePath } from "hono/route";
 import { ApiError, fail, requestLimit, type AppEnv, type Ctx, type Env } from "./platform";

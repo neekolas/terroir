@@ -72,22 +72,22 @@ importers:
       '@cloudflare/containers':
         specifier: 0.3.7
         version: 0.3.7
-      '@terroir/crypto':
+      '@terroir-infra/crypto':
         specifier: workspace:*
         version: link:../../packages/crypto
-      '@terroir/domain':
+      '@terroir-infra/domain':
         specifier: workspace:*
         version: link:../../packages/domain
-      '@terroir/oidc':
+      '@terroir-infra/oidc':
         specifier: workspace:*
         version: link:../../packages/oidc
-      '@terroir/rbac':
+      '@terroir-infra/rbac':
         specifier: workspace:*
         version: link:../../packages/rbac
-      '@terroir/runner-port':
+      '@terroir-infra/runner-port':
         specifier: workspace:*
         version: link:../../packages/runner-port
-      '@terroir/tfe-protocol':
+      '@terroir-infra/tfe-protocol':
         specifier: workspace:*
         version: link:../../packages/tfe-protocol
       croner:
@@ -123,10 +123,10 @@ importers:
       '@lucide/astro':
         specifier: 1.93.0
         version: 1.93.0(astro@7.5.2(@astrojs/markdown-remark@7.4.0)(@types/node@24.19.5)(yaml@2.9.1))
-      '@terroir/domain':
+      '@terroir-infra/domain':
         specifier: workspace:*
         version: link:../../packages/domain
-      '@terroir/oidc':
+      '@terroir-infra/oidc':
         specifier: workspace:*
         version: link:../../packages/oidc
       astro:
@@ -159,7 +159,7 @@ importers:
       '@tanstack/react-virtual':
         specifier: 3.15.2
         version: 3.15.2(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      '@terroir/oidc':
+      '@terroir-infra/oidc':
         specifier: workspace:*
         version: link:../../packages/oidc
       lucide-react:

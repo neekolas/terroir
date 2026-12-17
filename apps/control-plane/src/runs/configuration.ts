@@ -1,4 +1,4 @@
-import { extractConfiguration } from "@terroir/runner-port";
+import { extractConfiguration } from "@terroir-infra/runner-port";
 import { getObject, putObject } from "../artifacts";
 import { audit } from "../events";
 import { requirePermission } from "../identity";

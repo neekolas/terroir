@@ -60,7 +60,7 @@ Use the [installation tools](/start/install/) with the original root and hostnam
 umask 077
 platform="$HOME/platform-infra"
 host="tf.example.org"
-npx @terroir/cli@0.0.1 status "$platform"
+npx @terroir-infra/cli@0.0.1 status "$platform"
 ```
 
 Confirm a managed installation. With owner credentials, check that the live service is online and no upgrade is active before running the check. If you lost the backend metadata, sign in below, [restore the operator root](https://github.com/neekolas/terroir/blob/main/infra/bootstrap/README.md#deploy-a-release-or-gateway-change) and repeat `status`. Stop on any migration prompt.

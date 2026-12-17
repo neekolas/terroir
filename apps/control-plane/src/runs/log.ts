@@ -1,4 +1,4 @@
-import type { Phase } from "@terroir/runner-port";
+import type { Phase } from "@terroir-infra/runner-port";
 import type { Env } from "../platform";
 import { getObject, putObject } from "../artifacts";
 import { phaseDone, type RunRecord } from "./model";

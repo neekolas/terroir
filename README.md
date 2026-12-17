@@ -60,9 +60,9 @@ Review the single addition and approve it. The output should read `Hello from Te
 Use the same release for the [Terroir CLI](apps/cli/README.md), Terraform modules and service. After the [manual release](docs/release.md) is published, start in a private directory on the operator machine. Pick an unused path outside any Git checkout. To pin a trusted release signing key independently, set `TERROIR_RELEASE_KEY_FILE` to its absolute public PEM path before initialization.
 
 ```sh
-npx @terroir/cli@0.0.1 --help
-npx @terroir/cli@0.0.1 init "$HOME/platform-infra"
-npx @terroir/cli@0.0.1 status "$HOME/platform-infra" --json
+npx @terroir-infra/cli@0.0.1 --help
+npx @terroir-infra/cli@0.0.1 init "$HOME/platform-infra"
+npx @terroir-infra/cli@0.0.1 status "$HOME/platform-infra" --json
 ```
 
 The installer creates the Terraform root and a private sibling for the recovery seed, login and receipts. Escrow the seed before provisioning.

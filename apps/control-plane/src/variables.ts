@@ -1,4 +1,4 @@
-import { sha256Hex } from "@terroir/crypto";
+import { sha256Hex } from "@terroir-infra/crypto";
 import { audit } from "./events";
 import { requirePermission } from "./identity";
 import { fail, json, type App, type Ctx } from "./platform";

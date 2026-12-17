@@ -1,5 +1,5 @@
 {
-  "name": "@terroir/cli",
+  "name": "@terroir-infra/cli",
   "version": "0.0.1",
   "description": "Install, upgrade and recover a self-hosted Terroir service.",
   "repository": {
@@ -22,7 +22,8 @@
   },
   "scripts": {
     "build": "node ../../tools/release/package.ts",
-    "recovery": "node src/recovery.ts"
+    "recovery": "node src/recovery.ts",
+    "build:release": "node ../../tools/release/package.ts"
   },
   "devDependencies": {
     "@aws-sdk/client-s3": "3.1192.0",

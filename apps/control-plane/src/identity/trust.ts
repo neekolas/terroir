@@ -5,7 +5,7 @@ import {
   type Policy,
   type Scope,
   type Target,
-} from "@terroir/oidc";
+} from "@terroir-infra/oidc";
 import { audit, beginCredential, finishMutation } from "../events";
 import { fail, id, type App, type Ctx, type Row, type Principal } from "../platform";
 import { requirePermission } from "./authorization";

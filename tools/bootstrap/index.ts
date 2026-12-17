@@ -276,7 +276,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<CliStatus> {
   function buildWeb() {
     if (webBuilt) return;
     installRuntime();
-    execFileSync("pnpm", ["--filter", "@terroir/web", "--fail-if-no-match", "build"], {
+    execFileSync("pnpm", ["--filter", "@terroir-infra/web", "--fail-if-no-match", "build"], {
       cwd: repo,
       env: base,
       stdio,
@@ -674,7 +674,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<CliStatus> {
       fingerprint: seed,
       blockers: next.length ? [] : ["Inspect the installation and reconcile before retrying."],
       nextCommand: command
-        ? "npx @terroir/cli@" +
+        ? "npx @terroir-infra/cli@" +
           identity.version +
           " " +
           command +

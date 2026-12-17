@@ -51,13 +51,13 @@ Terroir checks the expected head under an exclusive lock and requires matching l
 Use the reviewed CLI package for the installed release. Compute the public key fingerprint. Stop unless it matches the installation record.
 
 ```sh
-npx @terroir/cli@0.0.1 fingerprint --pq-seed-file "$PRIVATE_DIR/pq-seed"
+npx @terroir-infra/cli@0.0.1 fingerprint --pq-seed-file "$PRIVATE_DIR/pq-seed"
 ```
 
 Supply bucket-scoped read-only list and object access via `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and, for temporary credentials, `R2_SESSION_TOKEN`. Use the independent **state** digest and a new destination.
 
 ```sh
-npx @terroir/cli@0.0.1 pull-state \
+npx @terroir-infra/cli@0.0.1 pull-state \
   --account-id "$ACCOUNT_ID" --bucket "$STATE_BUCKET_NAME" \
   --workspace-id "$WORKSPACE_ID" --version-id "$PROVEN_VERSION_ID" \
   --sha256 "$PROVEN_SHA256" --pq-seed-file "$PRIVATE_DIR/pq-seed" \

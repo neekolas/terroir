@@ -1,4 +1,4 @@
-import { pageMeta } from "@terroir/tfe-protocol";
+import { pageMeta } from "@terroir-infra/tfe-protocol";
 import { visibility } from "../identity";
 import { latestRunId } from "../runs";
 import { fail, json, run, type Ctx } from "../platform";

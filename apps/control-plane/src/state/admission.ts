@@ -1,4 +1,4 @@
-import { grantDeadline } from "@terroir/domain";
+import { grantDeadline } from "@terroir-infra/domain";
 import { activeUpgrade, gate, maintenanceEnabled } from "./gate";
 import { Records } from "../records";
 import type { Env, Principal, Row } from "../platform";

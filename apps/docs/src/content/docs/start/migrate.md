@@ -13,7 +13,7 @@ Keep jobs, schedules and other operators out of the workspace through verificati
 umask 077
 platform="$HOME/platform-infra"
 unset CLOUDFLARE_API_TOKEN TF_CLI_CONFIG_FILE TF_WORKSPACE TF_DATA_DIR
-npx @terroir/cli@0.0.1 status "$platform"
+npx @terroir-infra/cli@0.0.1 status "$platform"
 ```
 
 Expect `applied`. Confirm you revoked the temporary Cloudflare operator token at its issuer. Keep the original state and all private receipts intact.
@@ -23,7 +23,7 @@ Expect `applied`. Confirm you revoked the temporary Cloudflare operator token at
 If Terraform prompts for a new login, sign in through Access as the organization owner. On **Connect Terraform CLI?**, note the public label, such as `Terraform CLI · 12AB-34CD-56EF`, before choosing **Authorize CLI**. You will use it to revoke this login later.
 
 ```sh
-npx @terroir/cli@0.0.1 cutover "$platform"
+npx @terroir-infra/cli@0.0.1 cutover "$platform"
 ```
 
 The installer keeps this login under `$platform.private`. That directory and its `.terraform.d` directory must have mode `0700`. The credentials file must have mode `0600`.
@@ -37,8 +37,8 @@ Review Terraform's migration prompt. Accept only the expected local copy into th
 Cutover runs verification automatically. Repeat it immediately while the initial copy is still the only version.
 
 ```sh
-npx @terroir/cli@0.0.1 verify "$platform"
-npx @terroir/cli@0.0.1 status "$platform"
+npx @terroir-infra/cli@0.0.1 verify "$platform"
+npx @terroir-infra/cli@0.0.1 status "$platform"
 ```
 
 Expect a managed installation and an online service. Terraform 1.17.3 gives the empty destination a new lineage at serial 1. The installer requires one finalized version with its recovery marker published. It compares state contents, allowing the new identity and unordered check maps. The private `migration.json` records both lineages, serials and SHA-256 digests plus the cloud version ID.
@@ -54,7 +54,7 @@ Keep writers stopped. Compare the local backup, backend configuration and remote
 
 ```sh
 HOME="$platform.private" terraform -chdir="$platform" init -lockfile=readonly
-npx @terroir/cli@0.0.1 verify "$platform"
+npx @terroir-infra/cli@0.0.1 verify "$platform"
 ```
 :::
 

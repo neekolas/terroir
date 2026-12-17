@@ -1,4 +1,4 @@
-import { pageMeta } from "@terroir/tfe-protocol";
+import { pageMeta } from "@terroir-infra/tfe-protocol";
 import { type Env, type Principal, type Row, type Ctx, fail, workspace, json } from "../platform";
 import { can } from "../identity";
 import { runResource } from "../runs";

@@ -1,4 +1,4 @@
-import { workspacePreset } from "@terroir/rbac";
+import { workspacePreset } from "@terroir-infra/rbac";
 import { fail, id, json, type App, type Ctx, type Row } from "../platform";
 import { requirePermission } from "./authorization";
 import { list, object, payload, string } from "./common";

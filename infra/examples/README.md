@@ -2,7 +2,7 @@
 
 Start with the [installed root](../bootstrap/README.md#provision-the-service). The service creates one organization at startup. The first organization apply [imports it](../bootstrap/org.tf) as `tfe_organization.this`. Projects, teams and variable sets each reference `tfe_organization.this.name`. Workspaces inherit the organization from their project.
 
-After checking the domain, just before running `npx @terroir/cli@0.0.1 org "$platform"`, replace the initial [workspaces.tf](../bootstrap/workspaces.tf) with [small-org.tf.example](small-org.tf.example). Preserve any custom edits. Keep `local.bootstrap_github` empty through migration and verification.
+After checking the domain, just before running `npx @terroir-infra/cli@0.0.1 org "$platform"`, replace the initial [workspaces.tf](../bootstrap/workspaces.tf) with [small-org.tf.example](small-org.tf.example). Preserve any custom edits. Keep `local.bootstrap_github` empty through migration and verification.
 
 Keep the generated `org.tf` in place. The installer activates it when it runs `org`. Expect one import and 19 creates, including the four reserved bootstrap resources. To start with just the platform, keep the empty workspace map and expect one import and four creates. You can add other `.tf` files later.
 

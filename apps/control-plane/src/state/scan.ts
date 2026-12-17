@@ -3,7 +3,7 @@
 import { none } from "stream-chain/core";
 import type { Token } from "stream-json/core/parser.js";
 import { stringer } from "stream-json/core/stringer.js";
-import { streamingHash } from "@terroir/crypto";
+import { streamingHash } from "@terroir-infra/crypto";
 import { jsonReader } from "../json-reader";
 import { ApiError, fail, type Row } from "../platform";
 import { encoder, outputs, outputDigest, asRow } from "./snapshot";

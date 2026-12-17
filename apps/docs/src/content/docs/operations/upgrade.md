@@ -21,7 +21,7 @@ platform="$HOME/platform-infra"
 host="tf.example.org"
 target=0.0.2
 unset TF_CLI_CONFIG_FILE TF_WORKSPACE TF_DATA_DIR
-npx "@terroir/cli@$target" status "$platform"
+npx "@terroir-infra/cli@$target" status "$platform"
 ```
 
 Confirm the installation is managed and online. If an upgrade is already in progress, [resume that release](#resume-after-interruption). For lost backend metadata, [restore the operator root](https://github.com/neekolas/terroir/blob/main/infra/bootstrap/README.md#deploy-a-release-or-gateway-change). Stop on a migration prompt.
@@ -29,7 +29,7 @@ Confirm the installation is managed and online. If an upgrade is already in prog
 [Sign in as the owner](/operations/recovery/#sign-in-as-the-owner). Supply `CLOUDFLARE_API_TOKEN` from the release secret manager for deployments. The optional [release root](https://github.com/neekolas/terroir/blob/main/infra/bootstrap/release/main.tf) can provision this token locally. Keep its state and credentials outside Terroir runners.
 
 ```sh
-npx "@terroir/cli@$target" upgrade "$platform" --dry-run
+npx "@terroir-infra/cli@$target" upgrade "$platform" --dry-run
 ```
 
 Review the release and file changes. This checks prerequisites. Terraform generates the actual plan only after the new core is running.
@@ -39,7 +39,7 @@ The CLI refreshes `release.tf`, `main.tf`, `domain.tf`, `org.tf`, bundled module
 ## Start maintenance and review the plan
 
 ```sh
-npx "@terroir/cli@$target" upgrade "$platform"
+npx "@terroir-infra/cli@$target" upgrade "$platform"
 ```
 
 | Phase | What happens |
@@ -56,7 +56,7 @@ When approval is needed, expect exit code **3**. Record the upgrade ID, run ID a
 Substitute the reviewed run ID. Use the same organization owner, operator directory and target release. For a JSON result, inspect `reviewedPlan.sha256` and `reviewedPlan.operations` alongside the file diff. Keep team or organization token changes separate. They require [explicit token management permission](/runs/approvals/#make-one-decision).
 
 ```sh
-npx "@terroir/cli@$target" upgrade "$platform" --resume --approve run-REPLACE
+npx "@terroir-infra/cli@$target" upgrade "$platform" --resume --approve run-REPLACE
 ```
 
 Wait for verification. The CLI can restore previously enabled grants only when the workspace, project, phase, audience and cloud targets still match and a live exchange succeeds. Once maintenance ends, inspect the deployed versions, Access login and runner image. [Verify and enable new or changed grants](/runs/credentials/#3-deploy-verify-and-enable) before relying on them. Clear the deployment token environment variable with `unset CLOUDFLARE_API_TOKEN`.
@@ -68,13 +68,13 @@ Review and commit the generated release files, bundled modules and provider lock
 Keep maintenance enabled. Restore the same environment and owner credentials. The regular `release` and `gateway` commands are unavailable during an active upgrade. Verify the earlier process stopped. Inspect the existing attempt before continuing.
 
 ```sh
-npx "@terroir/cli@$target" status "$platform" --json
+npx "@terroir-infra/cli@$target" status "$platform" --json
 ```
 
 Resume with the same release and operator files.
 
 ```sh
-npx "@terroir/cli@$target" upgrade "$platform" --resume
+npx "@terroir-infra/cli@$target" upgrade "$platform" --resume
 ```
 
 A resume can continue deployment, queue a plan or complete verification. It never approves a plan by itself. If the CLI reports a stale `$platform.private/upgrade.lock`, remove it only after proving that no other operator process is using it. Never force-unlock a live Terraform writer.
@@ -85,7 +85,7 @@ Use an explicit retry only when the CLI requests it. Pass the **upgrade ID** sho
 - **Failed or discarded run.** Check the original run, checkpoints and actual resources. Resolve [uncertain changes](#owner-api-during-an-upgrade). Correct the operator configuration and request a fresh plan. Record the new upgrade ID and review the new run separately.
 
 ```sh
-npx "@terroir/cli@$target" upgrade "$platform" --resume --retry UPGRADE_ID
+npx "@terroir-infra/cli@$target" upgrade "$platform" --resume --retry UPGRADE_ID
 ```
 
 Preserve the original receipts and `$platform.private/upgrade.json`. Never use initial `cutover` or `verify` to recover an upgrade.
@@ -153,7 +153,7 @@ Maintenance survives restarts. It blocks new dispatches, locks, rollbacks and st
 After an approved Terraform change to Worker settings, deploy the installed core with the new bindings.
 
 ```sh
-npx @terroir/cli@0.0.1 release "$platform"
+npx @terroir-infra/cli@0.0.1 release "$platform"
 ```
 
 ### Only for a gateway change
@@ -167,8 +167,8 @@ HOME="$platform.private" terraform -chdir="$platform" output -json gateway_manif
 Revoke existing grants before deploying the gateway. Compare the reported SHA-256 with the independently calculated digest.
 
 ```sh
-npx @terroir/cli@0.0.1 gateway "$platform"
-npx @terroir/cli@0.0.1 gateway-digest "$platform.private/gateway.json"
+npx @terroir-infra/cli@0.0.1 gateway "$platform"
+npx @terroir-infra/cli@0.0.1 gateway-digest "$platform.private/gateway.json"
 ```
 
 An owner must verify a live exchange before enabling each grant.
@@ -176,7 +176,7 @@ An owner must verify a live exchange before enabling each grant.
 ### Verify and reopen manually
 
 ```sh
-npx @terroir/cli@0.0.1 probe "$platform"
+npx @terroir-infra/cli@0.0.1 probe "$platform"
 terroir_maintenance
 ```
 

@@ -1,5 +1,5 @@
-import { canForceCancel, forceCancelAvailableAt } from "@terroir/domain";
-import type { Phase } from "@terroir/runner-port";
+import { canForceCancel, forceCancelAvailableAt } from "@terroir-infra/domain";
+import type { Phase } from "@terroir-infra/runner-port";
 import { workspaceResource } from "../directory";
 import { organization } from "../directory/resources";
 import { permissions } from "../identity";

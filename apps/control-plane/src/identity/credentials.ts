@@ -4,7 +4,7 @@ import {
   type Policy,
   type Scope,
   type Target,
-} from "@terroir/oidc";
+} from "@terroir-infra/oidc";
 import { fail, id, workspace, type Env, type Principal, type Row } from "../platform";
 import { authorizeExecutor, livePhase, managementActive } from "../runs";
 import { activeUserQuery, issueToken, liveToken, membershipState } from "./lifecycle";

@@ -1,4 +1,4 @@
-import { admin, ciPermissions, resolve, type Team, type Capability } from "@terroir/rbac";
+import { admin, ciPermissions, resolve, type Team, type Capability } from "@terroir-infra/rbac";
 import { fail, type Env, type Ctx, type Principal, type Row } from "../platform";
 import { db, revalidate } from "./credentials";
 

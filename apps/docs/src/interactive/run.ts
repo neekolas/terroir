@@ -5,7 +5,7 @@ import {
   waiting,
   type RunEvent,
   type RunState,
-} from "@terroir/domain";
+} from "@terroir-infra/domain";
 
 // The clock and executor are fictional. Only the domain reducer advances a run.
 const receiptId = "example";

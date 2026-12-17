@@ -17,7 +17,7 @@ test("pull-state verifies interrupted uploads and the checkpoint chain to the pr
   const out = join(dir, "state");
   // First seed, encapsulation and shared secret from draft-connolly-cfrg-xwing-kem-09,
   // Appendix C. The fixture wraps 00..1f with that shared secret using Node OpenSSL
-  // (AES-256-GCM, IV 0c..17, v1 AAD and HKDF/HMAC) independently of @terroir/crypto.
+  // (AES-256-GCM, IV 0c..17, v1 AAD and HKDF/HMAC) independently of @terroir-infra/crypto.
   const seed = "f5wrpOiPgn1hYEVQdgWFPtc7gJP277yI6xpurPpm7yY=";
   const bucket = "terroir-state";
   const workspace = "ws-demo";

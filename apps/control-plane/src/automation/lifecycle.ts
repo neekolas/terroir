@@ -1,4 +1,4 @@
-import type { RunStatus } from "@terroir/domain";
+import type { RunStatus } from "@terroir-infra/domain";
 import { Cron } from "croner";
 import { fail } from "../platform";
 

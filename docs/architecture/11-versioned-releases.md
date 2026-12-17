@@ -12,14 +12,14 @@
 ## CLI contract
 
 ```sh
-npx @terroir/cli@0.0.1 init ./platform
-pnpm dlx @terroir/cli@0.0.1 status ./platform --json
+npx @terroir-infra/cli@0.0.1 init ./platform
+pnpm dlx @terroir-infra/cli@0.0.1 status ./platform --json
 
 # On an installed platform
-npx @terroir/cli@0.0.2 upgrade ./platform --dry-run
-npx @terroir/cli@0.0.2 upgrade ./platform
+npx @terroir-infra/cli@0.0.2 upgrade ./platform --dry-run
+npx @terroir-infra/cli@0.0.2 upgrade ./platform
 # After an interruption
-npx @terroir/cli@0.0.2 upgrade ./platform --resume
+npx @terroir-infra/cli@0.0.2 upgrade ./platform --resume
 ```
 
 One `terroir` binary handles [bootstrap](../../tools/bootstrap/lifecycle.ts), upgrades and offline recovery without a checkout. Each `--help` gives prerequisites, examples, side effects and recovery. Redacted `--json` returns `phase`, `desired`, `running`, `blockers` and `nextCommand`. Exit codes are 0 success, 1 failure, 2 usage and 3 blocked. Never pass secrets as arguments.

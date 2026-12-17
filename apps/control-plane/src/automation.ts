@@ -1,5 +1,5 @@
-import type { RunStatus } from "@terroir/domain";
-import { pageMeta } from "@terroir/tfe-protocol";
+import type { RunStatus } from "@terroir-infra/domain";
+import { pageMeta } from "@terroir-infra/tfe-protocol";
 import {
   next,
   scheduleStep,

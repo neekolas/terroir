@@ -6,7 +6,7 @@ import type { VariableSetDO } from "./variables";
 import type { RunnerDO } from "./runner";
 import type { OrgHubDO, AuditSinkDO } from "./events";
 
-export type Permission = import("@terroir/rbac").Capability;
+export type Permission = import("@terroir-infra/rbac").Capability;
 export interface Principal {
   id: string;
   name: string;
@@ -94,7 +94,7 @@ export class ApiError extends Error {
 export function fail(status: number, message: string, title?: string): never {
   throw new ApiError(status, message, title);
 }
-export { json } from "@terroir/tfe-protocol";
+export { json } from "@terroir-infra/tfe-protocol";
 export function workspace(env: Env, wsId: string) {
   return env.WORKSPACES.getByName("workspace:" + wsId);
 }

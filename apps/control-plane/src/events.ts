@@ -1,4 +1,4 @@
-import { sha256Hex } from "@terroir/crypto";
+import { sha256Hex } from "@terroir-infra/crypto";
 import { DurableObject } from "cloudflare:workers";
 import { getObject, putObject } from "./artifacts";
 import { revalidate, requirePermission } from "./identity";

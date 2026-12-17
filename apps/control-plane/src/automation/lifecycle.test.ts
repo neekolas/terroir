@@ -1,5 +1,5 @@
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import { errorResponse } from "@terroir/tfe-protocol";
+import { errorResponse } from "@terroir-infra/tfe-protocol";
 import * as fc from "fast-check";
 import { Hono } from "hono";
 import { expect, test, vi } from "vitest";

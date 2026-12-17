@@ -1,4 +1,4 @@
-import { pageMeta } from "@terroir/tfe-protocol";
+import { pageMeta } from "@terroir-infra/tfe-protocol";
 import { fail, type Ctx, type Row } from "../platform";
 
 export function object(value: unknown): Row {

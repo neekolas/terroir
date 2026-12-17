@@ -1,11 +1,11 @@
-import { dispatchDeadline, needsApply, nextDispatch, type DispatchEvent } from "@terroir/domain";
+import { dispatchDeadline, needsApply, nextDispatch, type DispatchEvent } from "@terroir-infra/domain";
 import {
   DurableObject,
   WorkflowEntrypoint,
   type WorkflowEvent,
   type WorkflowStep,
 } from "cloudflare:workers";
-import { startupDeadline, type Phase, type PhaseResult } from "@terroir/runner-port";
+import { startupDeadline, type Phase, type PhaseResult } from "@terroir-infra/runner-port";
 import { deleteObject, openSecret } from "../artifacts";
 import { onRunComplete } from "../automation";
 import { audit } from "../events";

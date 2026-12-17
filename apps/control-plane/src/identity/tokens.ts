@@ -1,4 +1,4 @@
-import { mediaType } from "@terroir/tfe-protocol";
+import { mediaType } from "@terroir-infra/tfe-protocol";
 import { fail, json, type App, type Ctx, type Principal } from "../platform";
 import { body, checkOrg, list, now, object, string } from "./common";
 import { newToken, revalidate, type Token } from "./credentials";

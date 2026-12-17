@@ -178,7 +178,7 @@ async function ready(url: string, process: ChildProcess) {
   throw Error("Failed to start " + url);
 }
 try {
-  if (browser) execFileSync("pnpm", ["--filter", "@terroir/web", "build"], { stdio: "inherit" });
+  if (browser) execFileSync("pnpm", ["--filter", "@terroir-infra/web", "build"], { stdio: "inherit" });
   execFileSync(
     cf,
     [

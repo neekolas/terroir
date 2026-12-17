@@ -91,7 +91,7 @@ function journal(options: UpgradeOptions) {
 
 function command(options: UpgradeOptions, suffix = "") {
   const root = options.vault.slice(0, -".private".length).replaceAll("'", "'\\''");
-  return "npx @terroir/cli@" + options.version + " upgrade '" + root + "'" + suffix;
+  return "npx @terroir-infra/cli@" + options.version + " upgrade '" + root + "'" + suffix;
 }
 const release = /^0\.0\.[1-9]\d{0,14}$/;
 const hex = /^[a-f0-9]{64}$/;

@@ -1,4 +1,4 @@
-import type { Phase } from "@terroir/runner-port";
+import type { Phase } from "@terroir-infra/runner-port";
 import { can } from "../identity";
 import { fail, run, type App, type Env, type Principal } from "../platform";
 import type { LogStore } from "./log";

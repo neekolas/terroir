@@ -1,4 +1,4 @@
-import { events, scopes, type Policy as Rule, type evaluateGitHubOidcTrust } from "@terroir/oidc";
+import { events, scopes, type Policy as Rule, type evaluateGitHubOidcTrust } from "@terroir-infra/oidc";
 import { useEffect, useRef, useState } from "react";
 import { api, message, rel, text, useOrg, useRead, type Resource } from "./api";
 import { Action, Badge, CheckBox, Data, Field, Modal, Panel, Remove, Select, choices } from "./ui";

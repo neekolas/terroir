@@ -5,8 +5,8 @@ Install and upgrade a self-hosted Terroir service. Recover state from the operat
 Use Node 24.22.1 or later. Pick an exact [published release](https://github.com/neekolas/terroir/releases). The commands below require that release to be available on npm.
 
 ```sh
-npx @terroir/cli@0.0.1 --help
-pnpm dlx @terroir/cli@0.0.1 help upgrade
+npx @terroir-infra/cli@0.0.1 --help
+pnpm dlx @terroir-infra/cli@0.0.1 help upgrade
 ```
 
 ## First installation
@@ -16,8 +16,8 @@ Start on encrypted storage. Choose two unused sibling paths outside Git and sync
 ```sh
 umask 077
 platform="$HOME/platform-infra"
-npx @terroir/cli@0.0.1 init "$platform"
-npx @terroir/cli@0.0.1 status "$platform" --json
+npx @terroir-infra/cli@0.0.1 init "$platform"
+npx @terroir-infra/cli@0.0.1 status "$platform" --json
 ```
 
 The installer prepares the Terraform root and `$platform.private`. Keep the latter private. Escrow the seed offline before provisioning. Use the same version for every setup step. See the [installation guide](https://github.com/neekolas/terroir/blob/main/infra/bootstrap/README.md) for prerequisites, release verification, Access setup and state migration.
@@ -37,13 +37,13 @@ Use this command when the control plane is unavailable. It reads the production 
 3. Use a trusted host, a private directory on an encrypted volume and the reviewed CLI version. Verify the escrowed seed against the recorded bootstrap key fingerprint. Supply the original 32-byte seed as canonical standard Base64 in a private regular file (0400 or 0600). Keep it outside all repositories. Never put it in a command argument, shell history, log or Terraform variable.
 
 ```sh
-npx @terroir/cli@0.0.1 fingerprint --pq-seed-file "$PRIVATE_DIR/seed.b64"
+npx @terroir-infra/cli@0.0.1 fingerprint --pq-seed-file "$PRIVATE_DIR/seed.b64"
 ```
 
 Provide read-only list and object access scoped to the state bucket through `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and, for temporary credentials, `R2_SESSION_TOKEN`. Use an isolated shell with debug tracing off. Choose a new output path in the private directory.
 
 ```sh
-npx @terroir/cli@0.0.1 pull-state \
+npx @terroir-infra/cli@0.0.1 pull-state \
   --account-id "$ACCOUNT_ID" --bucket "$STATE_BUCKET_NAME" \
   --workspace-id "$WORKSPACE_ID" --version-id "$PROVEN_VERSION_ID" \
   --sha256 "$PROVEN_SHA256" --pq-seed-file "$PRIVATE_DIR/seed.b64" \

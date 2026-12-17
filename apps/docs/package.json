@@ -1,12 +1,25 @@
 {
-  "name": "@terroir/docs",
-  "private": true,
+  "name": "@terroir-infra/docs",
+  "version": "0.0.1",
+  "description": "Terroir operator documentation site",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/neekolas/terroir.git",
+    "directory": "apps/docs"
+  },
+  "files": [
+    "dist"
+  ],
   "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "dev": "astro dev --ignore-lock",
     "check": "astro check",
     "build": "astro build",
-    "preview": "astro preview --ignore-lock"
+    "preview": "astro preview --ignore-lock",
+    "build:release": "astro build"
   },
   "dependencies": {
     "@astrojs/markdown-remark": "7.4.0",
@@ -14,8 +27,8 @@
     "@fontsource-variable/inter": "5.3.2",
     "@fontsource-variable/jetbrains-mono": "5.3.1",
     "@lucide/astro": "1.93.0",
-    "@terroir/domain": "workspace:*",
-    "@terroir/oidc": "workspace:*",
+    "@terroir-infra/domain": "workspace:*",
+    "@terroir-infra/oidc": "workspace:*",
     "astro": "7.5.2"
   },
   "devDependencies": {

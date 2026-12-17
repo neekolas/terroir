@@ -1,4 +1,4 @@
-import { terminal } from "@terroir/domain";
+import { terminal } from "@terroir-infra/domain";
 import { parseManifest } from "../../oidc-gateway/src/manifest";
 import { audit } from "./events";
 import { bootstrapStatus, requirePermission } from "./identity";

@@ -1,4 +1,4 @@
-import { mediaType, pageMeta } from "@terroir/tfe-protocol";
+import { mediaType, pageMeta } from "@terroir-infra/tfe-protocol";
 import { base64url, createRemoteJWKSet, jwtVerify, decodeProtectedHeader } from "jose";
 import { fail, type Ctx, type Env, type Row } from "../platform";
 

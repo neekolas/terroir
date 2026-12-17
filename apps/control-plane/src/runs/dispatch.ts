@@ -1,5 +1,5 @@
 import { gatewayRevision } from "../gateway";
-import type { Phase } from "@terroir/runner-port";
+import type { Phase } from "@terroir-infra/runner-port";
 import { getWorkspace } from "../directory";
 import { canContinue } from "../identity";
 import { workspace, type Env } from "../platform";

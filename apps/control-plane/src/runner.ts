@@ -9,7 +9,7 @@ import {
   type PhaseCommand,
   type PhaseResult,
   type PhaseSpec,
-} from "@terroir/runner-port";
+} from "@terroir-infra/runner-port";
 import { getObject, putObject } from "./artifacts";
 import { stageState } from "./state";
 import { enabledProviders, gatewayRevision } from "./gateway";

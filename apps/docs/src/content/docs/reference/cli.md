@@ -8,9 +8,9 @@ Use `terroir` to operate the installation. Run `terraform` in application reposi
 The CLI, Terraform modules and service share a release number. Use the exact version from the reviewed release. The examples assume the maintainer has [published that version](https://github.com/neekolas/terroir/blob/main/docs/release.md) to npm and the corresponding signed GitHub release is complete. Until publication, use the [local walkthrough](/start/local/) to try the service.
 
 ```sh
-npx @terroir/cli@0.0.1 --version
-npx @terroir/cli@0.0.1 --help
-pnpm dlx @terroir/cli@0.0.1 help upgrade
+npx @terroir-infra/cli@0.0.1 --version
+npx @terroir-infra/cli@0.0.1 --help
+pnpm dlx @terroir-infra/cli@0.0.1 help upgrade
 ```
 
 Every command accepts `--help`. Leave GitHub Actions pinned to their reviewed commit until you are ready to [update the workflow](/runs/github/) separately.
@@ -32,7 +32,7 @@ Most commands take the path to the platform Terraform root. Use the same path th
 ## Inspect progress
 
 ```sh
-npx @terroir/cli@0.0.1 status "$HOME/platform-infra" --json
+npx @terroir-infra/cli@0.0.1 status "$HOME/platform-infra" --json
 ```
 
 Use `status` to inspect local installation evidence. On a managed installation with owner credentials it also checks the running service. Verify state through the [owner checks](/operations/recovery/#verify-an-existing-bootstrap-workspace). A local receipt alone cannot establish that a deployment succeeded.

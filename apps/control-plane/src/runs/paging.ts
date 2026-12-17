@@ -1,4 +1,4 @@
-import { pageMeta } from "@terroir/tfe-protocol";
+import { pageMeta } from "@terroir-infra/tfe-protocol";
 import { fail, type Ctx } from "../platform";
 export function page(c: Ctx) {
   const number = Number(c.req.query("page[number]") ?? 1),

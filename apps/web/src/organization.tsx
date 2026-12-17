@@ -1,4 +1,4 @@
-import type { Policy as Rule } from "@terroir/oidc";
+import type { Policy as Rule } from "@terroir-infra/oidc";
 import { GitHubCallers, denials, useGitHubRules } from "./github";
 import { useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";

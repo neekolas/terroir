@@ -130,8 +130,8 @@ This example exports `TF_TOKEN_tf__prod_example_com` to later job steps. Set `ex
 With the root frozen install and Node 24, run these commands from the repository root. The process test uses Git, OpenSSL and tar. It exercises a loopback HTTPS fixture without GitHub credentials.
 
 ```sh
-pnpm --filter @terroir/actions-shared build
-pnpm --filter @terroir/actions-shared check
+pnpm --filter @terroir-infra/actions-shared build
+pnpm --filter @terroir-infra/actions-shared check
 node tools/lane.ts pnpm exec vitest run actions/shared/actions.test.ts
 ```
 

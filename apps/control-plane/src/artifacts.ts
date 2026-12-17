@@ -10,7 +10,7 @@ import {
   wrapObjectKey,
   type Content,
   type ObjectIdentity,
-} from "@terroir/crypto";
+} from "@terroir-infra/crypto";
 import type { Env } from "./platform";
 
 const onlyIf = { etagDoesNotMatch: "*" };

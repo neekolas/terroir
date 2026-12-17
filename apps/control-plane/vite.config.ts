@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 export default defineConfig(({ mode }) => {
   const publicDir = "../web/dist/client";
   if (mode === "production" && !existsSync(publicDir + "/index.html"))
-    throw Error("Build @terroir/web first");
+    throw Error("Build @terroir-infra/web first");
   return {
     publicDir,
     plugins: [

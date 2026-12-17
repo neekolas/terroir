@@ -17,7 +17,7 @@ See [07 for deployment ownership](07-bootstrap-and-terraform-module.md), [09 for
 | Cloud credentials | [RPC contract](../../apps/oidc-gateway/src/protocol.ts), [gateway](../../apps/oidc-gateway/src/index.ts) and [control-plane authority](../../apps/control-plane/src/gateway.ts) | Only the gateway holds managed OIDC bindings. The runner receives provider sessions through [loopback refresh](../../containers/tf-runner/src/credentials.ts). |
 | GitHub Actions | [Action sources and usage](../../actions/README.md) and [bundle builder](../../actions/shared/build.ts) | Both actions run on Node 24. Commit the generated `dist/*.mjs` entrypoints with their source changes, including the run action's post hook. |
 
-[Workspace discovery](../../pnpm-workspace.yaml) covers `apps/*`, `packages/*`, `actions/*` and `containers/*`. The action build belongs to `@terroir/actions-shared`. The container builds from the repository root without a separate pnpm package.
+[Workspace discovery](../../pnpm-workspace.yaml) covers `apps/*`, `packages/*`, `actions/*` and `containers/*`. The action build belongs to `@terroir-infra/actions-shared`. The container builds from the repository root without a separate pnpm package.
 
 Keep all six core packages portable. [Oxlint](../../.oxlintrc.json) rejects `@cloudflare/*`, `cloudflare:*` and `node:*` imports in `packages/*/src/**/*.ts`. Review other dependencies, bare Node built-ins and relative imports too. Keeping platform I/O in adapters lets the Worker and CLI share cryptography and lets tests replay transitions without a running Worker.
 

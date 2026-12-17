@@ -1,18 +1,32 @@
 {
-  "name": "@terroir/control-plane",
-  "private": true,
+  "name": "@terroir-infra/control-plane",
+  "version": "0.0.1",
+  "description": "Terroir control plane Worker and D1 migrations",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/neekolas/terroir.git",
+    "directory": "apps/control-plane"
+  },
+  "files": [
+    "dist",
+    "migrations/*.sql"
+  ],
   "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
-    "build": "cf build"
+    "build": "cf build",
+    "build:release": "node ../../tools/release/worker.ts"
   },
   "dependencies": {
     "@cloudflare/containers": "0.3.7",
-    "@terroir/crypto": "workspace:*",
-    "@terroir/domain": "workspace:*",
-    "@terroir/oidc": "workspace:*",
-    "@terroir/rbac": "workspace:*",
-    "@terroir/runner-port": "workspace:*",
-    "@terroir/tfe-protocol": "workspace:*",
+    "@terroir-infra/crypto": "workspace:*",
+    "@terroir-infra/domain": "workspace:*",
+    "@terroir-infra/oidc": "workspace:*",
+    "@terroir-infra/rbac": "workspace:*",
+    "@terroir-infra/runner-port": "workspace:*",
+    "@terroir-infra/tfe-protocol": "workspace:*",
     "croner": "11.1.0",
     "hono": "5.0.3",
     "jose": "6.3.1",

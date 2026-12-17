@@ -1,4 +1,4 @@
-import { streamingHash } from "@terroir/crypto";
+import { streamingHash } from "@terroir-infra/crypto";
 import { getObject, putObject, putStreamedObject, openStreamedObject } from "../artifacts";
 import { ApiError, fail, requestLimit, workspace, type Env } from "../platform";
 import { StateScan, type ScanPurpose } from "./scan";
