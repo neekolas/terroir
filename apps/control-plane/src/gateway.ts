@@ -5,7 +5,7 @@ import { fail, json, type App, type Ctx, type Env } from "./platform";
 import { audit } from "./events";
 import { requirePermission } from "./identity";
 import { authorizeExecutor, recordExpiry } from "./runs";
-import { authorized, enable, primary } from "./gateway/grants";
+import { authorized, enable, primary, grantState, type GrantRow } from "./gateway/grants";
 export { enabledProviders, gatewayRevision } from "./gateway/grants";
 export type { GatewayService } from "../../oidc-gateway/src/protocol";
 
@@ -86,21 +86,32 @@ async function settings(c: Ctx) {
     .prepare(
       `SELECT g.workspace_id AS workspaceId,g.phase,g.digest,w.project_id AS projectId
       FROM gateway_grants g JOIN workspaces w ON g.workspace_id=w.id
-      WHERE w.delete_token IS NULL AND g.digest IS NOT NULL AND (? IS NULL OR g.workspace_id=?)`,
+      WHERE w.delete_token IS NULL AND (? IS NULL OR g.workspace_id=?)`,
     )
     .bind(workspaceId ?? null, workspaceId ?? null)
-    .all<{ workspaceId: string; phase: Phase; projectId: string; digest: string }>();
+    .all<GrantRow>();
   const rows = new Map(active.results.map((g) => [g.workspaceId + ":" + g.phase, g]));
   const grants = info.grants
     .filter((g) => !workspaceId || g.workspaceId === workspaceId)
     .map((g) => {
-      const row = rows.get(g.workspaceId + ":" + g.phase);
-      return {
-        ...g,
-        enabled: row?.digest === info.digest && row.projectId === g.projectId,
-        needsRevocation: !!row && (row.digest !== info.digest || row.projectId !== g.projectId),
-      };
+      const key = g.workspaceId + ":" + g.phase;
+      const state = grantState(rows.get(key), g, info.digest);
+      rows.delete(key);
+      return { ...g, state, enabled: state === "enabled", needsRevocation: state === "stale" };
     });
+  // A removed manifest entry cannot mint credentials. Keep its old
+  // activation visible so an owner can revoke it without redeploying it.
+  for (const row of rows.values()) {
+    grants.push({
+      ...row,
+      audience: "Removed from deployment",
+      aws: null,
+      gcp: null,
+      state: grantState(row, undefined, info.digest),
+      enabled: false,
+      needsRevocation: true,
+    });
+  }
   return json({ ...info, grants });
 }
 

@@ -7,6 +7,22 @@ export function primary(env: Env) {
   return env.DB.withSession("first-primary");
 }
 
+// An absent row is disabled. A null digest reserves one verification
+// attempt and never permits issuance. Only a successful probe can promote it.
+export interface GrantRow {
+  phase: Phase;
+  workspaceId: string;
+  digest: string | null;
+  projectId: string;
+}
+export function grantState(row: GrantRow | undefined, target: Grant | undefined, digest: string) {
+  if (!row) return "disabled";
+  if (!row.digest) return "verifying";
+  return target && target.projectId === row.projectId && row.digest === digest
+    ? "enabled"
+    : "stale";
+}
+
 interface Activation {
   digest: string;
   epoch: string;
@@ -93,8 +109,15 @@ export async function enable(env: Env, workspaceId: string, phase: Phase, digest
     .bind(phase, epoch, workspaceId, grant.projectId)
     .run();
   if (!reserved.meta.changes) fail(409, "Verify the workspace and revoke any prior grant first");
-  if (!(await gateway.probe(workspaceId, phase, digest)))
+  if (!(await gateway.probe(workspaceId, phase, digest).catch(() => false))) {
+    await db
+      .prepare(
+        "DELETE FROM gateway_grants WHERE workspace_id=? AND phase=? AND epoch=? AND digest IS NULL",
+      )
+      .bind(workspaceId, phase, epoch)
+      .run();
     fail(502, "Cloud identity verification failed");
+  }
   const enabled = await primary(env)
     .prepare(
       `UPDATE gateway_grants SET digest=? WHERE workspace_id=? AND phase=? AND epoch=?
