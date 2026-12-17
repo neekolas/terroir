@@ -37,7 +37,12 @@ export function parseManifest(input: unknown): Manifest {
     valid(projectId, /^prj-[a-zA-Z0-9_-]+$/);
     check(phase === "plan" || phase === "apply");
     valid(audience, /^terroir:[\w.-]+:[\w.-]+(?::[\w.-]+)?:(?:plan|apply)$/);
-    check(audience.endsWith(":" + phase) && audience.length <= 2048);
+    check(audience.endsWith(":" + phase));
+    // Both targets must accept a shared audience. AWS has the lower limit.
+    if (audience.length > (aws ? 255 : 256))
+      throw new Error(
+        `OIDC audience too long for ${aws ? "AWS" : "Google Cloud"} in ${workspaceId} (${phase})`,
+      );
     const key = workspaceId + ":" + phase;
     check(!seen.has(key) && (aws || gcp));
     seen.add(key);

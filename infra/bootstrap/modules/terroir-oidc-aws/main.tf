@@ -1,15 +1,16 @@
-# Install once per Cloudflare issuer in a dedicated AWS account. Grant AWS
-# permissions separately on the output roles, scoped to each phase.
+# One role per workspace and phase. The calling IAM root owns the issuer
+# and registers the audiences from each workspace with that one provider.
 terraform {
   required_providers {
     aws = { source = "hashicorp/aws", version = "~> 6.0" }
   }
 }
-variable "cloudflare_account_id" {
-  type = string
+variable "oidc_provider_arn" {
+  description = "ARN of the shared IAM OIDC provider for this Cloudflare account."
+  type        = string
   validation {
-    condition     = can(regex("^[a-f0-9]{32}$", var.cloudflare_account_id))
-    error_message = "Expected a Cloudflare account ID."
+    condition     = can(regex("^arn:aws:iam::[0-9]{12}:oidc-provider/oidc[.]cloudflare[.]com/accounts/[a-f0-9]{32}$", var.oidc_provider_arn))
+    error_message = "Use the IAM provider ARN for the Cloudflare account issuer."
   }
 }
 variable "gateway_worker_id" {
@@ -31,14 +32,18 @@ variable "workspace" { type = string }
 variable "prefix" { type = string }
 
 locals {
-  issuer    = "oidc.cloudflare.com/accounts/${var.cloudflare_account_id}"
+  issuer    = split("oidc-provider/", var.oidc_provider_arn)[1]
   phases    = toset(["plan", "apply"])
   audiences = { for phase in local.phases : phase => "terroir:${var.organization}:${replace(var.project, " ", ".")}:${var.workspace}:${phase}" }
 }
 
-resource "aws_iam_openid_connect_provider" "cloudflare" {
-  url            = "https://${local.issuer}"
-  client_id_list = values(local.audiences)
+output "audiences" {
+  description = "Include these values in the shared OIDC provider's client_id_list."
+  value       = values(local.audiences)
+  precondition {
+    condition     = alltrue([for audience in local.audiences : length(audience) <= 255])
+    error_message = "Shorten the organization, project or workspace name. An AWS OIDC audience cannot exceed 255 characters."
+  }
 }
 
 resource "aws_iam_role" "phase" {
@@ -49,7 +54,7 @@ resource "aws_iam_role" "phase" {
     Statement = [{
       Effect    = "Allow"
       Action    = "sts:AssumeRoleWithWebIdentity"
-      Principal = { Federated = aws_iam_openid_connect_provider.cloudflare.arn }
+      Principal = { Federated = var.oidc_provider_arn }
       Condition = { StringEquals = {
         "${local.issuer}:sub" = "worker:${var.gateway_worker_id}"
         "${local.issuer}:aud" = local.audiences[each.key]

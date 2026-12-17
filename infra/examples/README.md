@@ -49,7 +49,18 @@ The [direct workspace example](direct-workspace.tf.example) uses `resource "tfe_
 
 ## Grant access to a cloud provider
 
-GitHub trust controls who can submit a run. Outbound credentials use a separate [workspace input](../bootstrap/modules/terroir-workspace/gateway.tf). For example, inside `module "api_prod"`, grant only a read-only AWS plan role.
+GitHub trust controls who can submit a run. Outbound credentials use a separate [workspace input](../bootstrap/modules/terroir-workspace/gateway.tf). First set up the cloud identities in a **separate, trusted IAM root**. Start with dedicated test accounts. Live exchange and refresh checks are [still pending](../../docs/sprint/validation.md#release-gates).
+
+| IAM root                                | Resources                                                                                                                        | Values to supply                                               |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| [AWS](aws-roles.tf.example)             | One IAM OIDC provider for the issuer. Four roles for the plan and apply phases of `api-dev` and `api-prod`.                      | `aws_account_id`, `cloudflare_account_id`, `gateway_worker_id` |
+| [Google Cloud](google-roles.tf.example) | One workload identity pool and provider for `api-prod`. Separate service accounts and impersonation bindings for plan and apply. | `google_project`, `cloudflare_account_id`, `gateway_worker_id` |
+
+Copy the example to `main.tf` in its own root. Copy the corresponding [AWS](../bootstrap/modules/terroir-oidc-aws/) or [Google](../bootstrap/modules/terroir-oidc-gcp/) module under `modules/`, preserving its directory name. Copy the module's `.terraform.lock.hcl` to the root. Keep this state separate from the platform and application states. Supply the deployed gateway Worker ID and edit the organization, project and workspace names to match. Run `terraform init -lockfile=readonly`, then review `terraform plan`. The examples establish trust only. Assign resource permissions separately.
+
+AWS accepts [one provider per issuer URL in each account](https://docs.aws.amazon.com/IAM/latest/APIReference/API_CreateOpenIDConnectProvider.html). If one already exists, keep its Terraform owner. Extend that resource's client IDs and pass its ARN to each module. Preserve every existing audience still in use. The limit is 100 client IDs per issuer and 255 characters per ID. [Google Cloud](https://cloud.google.com/iam/docs/reference/rest/v1/projects.locations.workloadIdentityPools.providers#Oidc) allows 256 characters per audience.
+
+After the reviewed IAM apply, inspect `terraform output -json api_prod_grants`. Copy only the approved destinations into the platform root. For example, inside `module "api_prod"`, grant only a read-only AWS plan role.
 
 ```hcl
 cloud_grants = {

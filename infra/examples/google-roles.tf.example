@@ -1,0 +1,30 @@
+# Use a separate IAM root. Copy modules/terroir-oidc-gcp into it.
+terraform {
+  required_providers {
+    google = { source = "hashicorp/google", version = "~> 7.0" }
+  }
+}
+
+variable "google_project" {
+  description = "The dedicated Google Cloud project ID for the identity pool and service accounts."
+  type        = string
+}
+variable "cloudflare_account_id" { type = string }
+variable "gateway_worker_id" { type = string }
+
+provider "google" {
+  project = var.google_project
+}
+
+module "api_prod" {
+  source                = "./modules/terroir-oidc-gcp"
+  google_project        = var.google_project
+  cloudflare_account_id = var.cloudflare_account_id
+  gateway_worker_id     = var.gateway_worker_id
+  organization          = "acme"
+  project               = "apps"
+  workspace             = "api-prod"
+  prefix                = "api-prod"
+}
+
+output "api_prod_grants" { value = module.api_prod.grants }

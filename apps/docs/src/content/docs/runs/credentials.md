@@ -13,14 +13,16 @@ The managed issuer has been checked on Cloudflare. Stock AWS and Google provider
 
 Use a separate, trusted IAM root. Give the plan identity only the reads it needs. Limit the apply identity to its intended resources. A contributor who can run plan code can use any credentials provided to that phase.
 
-- **AWS.** The [AWS module](https://github.com/neekolas/terroir/blob/main/infra/bootstrap/modules/terroir-oidc-aws/main.tf) creates an OIDC provider and separate roles. Use a single provider for the issuer in each account. Attach permissions separately.
-- **Google Cloud.** The [GCP module](https://github.com/neekolas/terroir/blob/main/infra/bootstrap/modules/terroir-oidc-gcp/main.tf) creates a workload identity pool, a provider, service accounts and phase-specific impersonation bindings. Grant the service accounts their resource permissions separately.
+- **AWS.** The [AWS root](https://github.com/neekolas/terroir/blob/main/infra/examples/aws-roles.tf.example) registers one provider for the Cloudflare issuer. It collects four audiences from the `api-dev` and `api-prod` modules. Each module creates its own plan and apply roles. If the provider already exists, extend its audience list in the root that owns it. [AWS allows only one provider for each issuer URL per account](https://docs.aws.amazon.com/IAM/latest/APIReference/API_CreateOpenIDConnectProvider.html).
+- **Google Cloud.** The [Google Cloud root](https://github.com/neekolas/terroir/blob/main/infra/examples/google-roles.tf.example) provisions a workload identity pool for `api-prod`, a provider, two service accounts and separate impersonation bindings.
+
+Follow the [IAM root setup](https://github.com/neekolas/terroir/blob/main/infra/examples/README.md#grant-access-to-a-cloud-provider). Assign permissions for the resources Terraform will manage separately. Both examples export `api_prod_grants`.
 
 Use the private gateway's deployed Worker ID. The issuer is `https://oidc.cloudflare.com/accounts/<account-id>` and the subject is `worker:<gateway-worker-id>`. Use a unique prefix and the exact organization, project and workspace names. For the sample `api-prod` plan the audience is `terroir:acme:apps:api-prod:plan`. The apply phase has a different audience. Spaces in a project name become dots in the audience.
 
 ## 2. Bind a workspace and phase
 
-Take the approved entries from the cloud module's `grants` output. Place them inside the [workspace module](/workspaces/provider/). The following example supplies a read-only AWS role for planning and no apply credentials. Substitute the actual role ARN.
+Inspect `terraform output -json api_prod_grants` in the IAM root. Place only the approved entries inside the [workspace module](/workspaces/provider/) in the platform root. The following example supplies a read-only AWS role for planning and no apply credentials. Substitute the actual role ARN.
 
 ```hcl
 cloud_grants = {

@@ -120,7 +120,7 @@ The [project data source](https://github.com/hashicorp/terraform-provider-tfe/bl
 
 ### 3.4 Cloud identity
 
-Create trust in a **separate, trusted IAM root** using the [AWS](../../infra/bootstrap/modules/terroir-oidc-aws/main.tf) or [GCP](../../infra/bootstrap/modules/terroir-oidc-gcp/main.tf) module. Each example covers one workspace and separates plan and apply identities. Use the deployed gateway Worker ID, exact names and a unique prefix. Maintain a single AWS provider per issuer. Attach least-privilege permissions separately.
+Create trust in a **separate, trusted IAM root** using the [AWS](../../infra/bootstrap/modules/terroir-oidc-aws/main.tf) or [GCP](../../infra/bootstrap/modules/terroir-oidc-gcp/main.tf) module. The [AWS root](../../infra/examples/aws-roles.tf.example) shares a provider across two workspaces. The [Google root](../../infra/examples/google-roles.tf.example) uses one pool per workspace. Each workspace has separate plan and apply identities. Use the deployed gateway Worker ID, exact names and a unique prefix. Maintain a single AWS provider per issuer. Attach least-privilege permissions separately.
 
 1. Copy the approved phases from each `grants` output into the workspace’s [cloud_grants](../../infra/bootstrap/modules/terroir-workspace/gateway.tf). Combine AWS and GCP under each phase when needed. Omit a phase to deny access. Populate `gateway_manifest.grants` in `org.tf` from the [workspace outputs](../../infra/examples/README.md#grant-access-to-a-cloud-provider).
 2. Inspect `gateway_manifest`. Audiences bind the organization, project, workspace and phase. Spaces in project names become dots in the audience only. Workspace environment variables such as `TFC_AWS_PLAN_ROLE_ARN` cannot select a gateway destination.

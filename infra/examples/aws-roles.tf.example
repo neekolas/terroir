@@ -1,0 +1,65 @@
+# Use a separate IAM root. Copy modules/terroir-oidc-aws into it.
+terraform {
+  required_providers {
+    aws = { source = "hashicorp/aws", version = "~> 6.0" }
+  }
+}
+
+variable "aws_account_id" {
+  description = "The dedicated AWS account that will own the roles."
+  type        = string
+}
+variable "cloudflare_account_id" {
+  type = string
+  validation {
+    condition     = can(regex("^[a-f0-9]{32}$", var.cloudflare_account_id))
+    error_message = "Expected a Cloudflare account ID."
+  }
+}
+variable "gateway_worker_id" { type = string }
+
+provider "aws" {
+  region              = "us-west-2"
+  allowed_account_ids = [var.aws_account_id]
+}
+
+# AWS accepts one provider for this URL in an account. Register each
+# workspace's two audiences here, independently of the role ARNs.
+locals {
+  audiences = concat(module.api_dev.audiences, module.api_prod.audiences)
+}
+
+resource "aws_iam_openid_connect_provider" "gateway" {
+  url            = "https://oidc.cloudflare.com/accounts/${var.cloudflare_account_id}"
+  client_id_list = local.audiences
+
+  lifecycle {
+    precondition {
+      condition     = length(distinct(local.audiences)) == length(local.audiences) && length(local.audiences) <= 100
+      error_message = "Use unique workspace audiences. AWS accepts up to 100 client IDs per issuer."
+    }
+  }
+}
+
+module "api_dev" {
+  source            = "./modules/terroir-oidc-aws"
+  oidc_provider_arn = aws_iam_openid_connect_provider.gateway.arn
+  gateway_worker_id = var.gateway_worker_id
+  organization      = "acme"
+  project           = "apps"
+  workspace         = "api-dev"
+  prefix            = "api-dev"
+}
+
+module "api_prod" {
+  source            = "./modules/terroir-oidc-aws"
+  oidc_provider_arn = aws_iam_openid_connect_provider.gateway.arn
+  gateway_worker_id = var.gateway_worker_id
+  organization      = "acme"
+  project           = "apps"
+  workspace         = "api-prod"
+  prefix            = "api-prod"
+}
+
+output "api_dev_grants" { value = module.api_dev.grants }
+output "api_prod_grants" { value = module.api_prod.grants }

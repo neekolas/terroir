@@ -53,6 +53,13 @@ resource "google_iam_workload_identity_pool_provider" "cloudflare" {
     issuer_uri        = "https://oidc.cloudflare.com/accounts/${var.cloudflare_account_id}"
     allowed_audiences = values(local.audiences)
   }
+
+  lifecycle {
+    precondition {
+      condition     = alltrue([for audience in local.audiences : length(audience) <= 256])
+      error_message = "Shorten the organization, project or workspace name. A Google Cloud OIDC audience cannot exceed 256 characters."
+    }
+  }
 }
 
 resource "google_service_account" "phase" {
