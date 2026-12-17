@@ -40,6 +40,7 @@ import {
   matches,
   org,
   rel,
+  refresh,
   useDirectory,
   useList,
   useOrg,
@@ -67,10 +68,14 @@ const navigation: Entry[] = [
   ["audit", "Audit log", FileClock],
   ["github", "GitHub", GitBranch],
 ];
-function pages(owner: boolean) {
-  return navigation.filter(
-    ([path]) => owner || !["permissions", "oidc", "audit", "github"].includes(path),
-  );
+function restriction(path: string, principal: Session["principal"]) {
+  if (principal.owner) return;
+  if (path === "github" || path === "oidc") return "Only organization owners can view this page.";
+  if ((path === "permissions" || path === "audit") && principal.orgRole !== "admin")
+    return "Only organization owners and admins can view this page.";
+}
+function pages(principal: Session["principal"]) {
+  return navigation.filter(([path]) => !restriction(path, principal));
 }
 function Palette({ close }: { close: () => void }) {
   const { session, workspaces, projects } = useOrg();
@@ -84,7 +89,7 @@ function Palette({ close }: { close: () => void }) {
   const results = [
     ...workspaces.map((w) => ["Workspace", w.attributes.name, "/workspaces/" + w.id]),
     ...projects.map((p) => ["Project", p.attributes.name, "/projects/" + p.id]),
-    ...pages(session.principal.owner).map(([path, title]) => ["Go to", title, "/" + path]),
+    ...pages(session.principal).map(([path, title]) => ["Go to", title, "/" + path]),
     ...(sets.data ?? []).map((s) => ["Variable set", s.attributes.name, "/variables/" + s.id]),
     ...(runs.data?.data ?? []).map((r) => [
       "Run",
@@ -235,7 +240,8 @@ function Shell({ session, status }: { session: Session; status: string }) {
       : path === "projects"
         ? projects.find((p) => p.id === id)?.attributes.name
         : undefined;
-  const items = pages(principal.owner);
+  const items = pages(principal);
+  const denied = restriction(page, principal);
   useEffect(() => {
     open(false);
     show(false);
@@ -319,7 +325,13 @@ function Shell({ session, status }: { session: Session; status: string }) {
           <b>{principal.name.slice(0, 2).toUpperCase()}</b>
           <div>
             <strong>{principal.name}</strong>
-            <p>{principal.owner ? "Organization owner" : "Member"}</p>
+            <p>
+              {principal.owner
+                ? "Organization owner"
+                : principal.orgRole === "admin"
+                  ? "Organization admin"
+                  : "Member"}
+            </p>
           </div>
         </div>
       </aside>
@@ -335,7 +347,7 @@ function Shell({ session, status }: { session: Session; status: string }) {
             </button>
             <span>{session.organization}</span>
             <ChevronRight />
-            <Link to={"/" + page}>{title}</Link>
+            {denied ? <span>{title}</span> : <Link to={"/" + page}>{title}</Link>}
             {detail && (
               <>
                 <ChevronRight />
@@ -358,7 +370,12 @@ function Shell({ session, status }: { session: Session; status: string }) {
           </div>
         </div>
         <main id="main" key={pathname}>
-          {path === "app" ? (
+          {denied ? (
+            <Empty title="Access required">
+              <p>{denied}</p>
+              <button onClick={refresh}>Refresh access</button>
+            </Empty>
+          ) : path === "app" ? (
             <WorkspaceAlias pathname={pathname} />
           ) : items.some(([key]) => key === page) &&
             [id, tab, child].every((part) => !part || /^[\w-]+$/.test(part)) ? (
@@ -381,7 +398,13 @@ function App() {
     </Empty>
   ) : (
     <Data result={session}>
-      {(user) => <Shell session={user} status={status} key={user.principal.id} />}
+      {(user) => (
+        <Shell
+          session={user}
+          status={status}
+          key={[user.principal.id, user.principal.owner, user.principal.orgRole].join(":")}
+        />
+      )}
     </Data>
   );
 }

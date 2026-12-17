@@ -1,8 +1,15 @@
 import { createContext, useContext, useEffect, useState } from "react";
 import { createCollection, localOnlyCollectionOptions, useLiveQuery, eq } from "@tanstack/react-db";
 
+type OrganizationRole = "owner" | "admin" | "member";
 export type Session = {
-  principal: { name: string; email?: string; id: string; owner: boolean };
+  principal: {
+    name: string;
+    email?: string;
+    id: string;
+    owner: boolean;
+    orgRole?: OrganizationRole;
+  };
   organization: string;
   bootstrap: "local" | "cutover";
 };
@@ -13,6 +20,7 @@ export type Resource = {
     name: string;
     description?: string;
     status?: string;
+    "org-role"?: OrganizationRole;
     "drift-status"?: string;
     "current-run-status"?: string;
     "setting-overwrites"?: Record<string, boolean>;
@@ -159,6 +167,9 @@ export async function api<T = Envelope>(
   const result = raw && res.headers.get("content-type")?.includes("json") ? JSON.parse(raw) : null;
   if (!res.ok) {
     if (res.status === 401) changes.dispatchEvent(new Event("expired"));
+    // A role may have changed with an action dialog still open. Refresh reads
+    // on denial but never retry the mutation.
+    if (res.status === 403 && method !== "GET") refresh();
     throw new Failure(
       res.status,
       res.status >= 500
