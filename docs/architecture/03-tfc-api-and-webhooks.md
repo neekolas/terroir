@@ -36,7 +36,8 @@ Paths in this section are relative to `/api/v2` unless they start with `/interna
 
 ### 3.1 Organizations and projects
 
-- Read `/account/details`, `/organizations`, `/organizations/:org`, `/organizations/:org/entitlement-set` and `/admin/terraform-versions`. Organization creation and deletion return 403. Organization PATCH accepts only `default-execution-mode`.
+- Read the current identity at [`/account/details`](../../apps/control-plane/src/identity/tokens.ts). `can-manage-user-tokens` is true only in browser sessions, where users can create personal tokens. Both `two-factor` flags are false because Terroir has no local second factor. Check Cloudflare Access or the identity provider for MFA policy.
+- Read `/organizations`, `/organizations/:org`, `/organizations/:org/entitlement-set` and `/admin/terraform-versions`. Organization creation and deletion return 403. Organization PATCH accepts only `default-execution-mode`.
 - List or create projects at `/organizations/:org/projects`. Read, update and delete by ID at `/projects/:id`. Preserve the default project. Move workspaces with `POST /projects/:id/relationships/workspaces`. A move changes inherited grants and clears project-bound cloud grants.
 - `data.tfe_project` resolves `filter[names]` case-insensitively and returns the stored spelling. Use that exact spelling in CLI configuration. `data.tfe_projects` lists visible projects. See [project and workspace handlers](../../apps/control-plane/src/directory.ts) and the [case-insensitive index](../../apps/control-plane/migrations/0001_initial.sql).
 
