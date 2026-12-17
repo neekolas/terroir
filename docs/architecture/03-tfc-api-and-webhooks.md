@@ -68,6 +68,8 @@ The [admission rules](../../apps/control-plane/src/runs/admission.ts) cover refr
 
 **The `tfe_workspace_run` destroy sentinel is a success signal.** The [pinned provider](https://github.com/hashicorp/terraform-provider-tfe/blob/v0.84.0/internal/provider/workspace_run_helpers.go#L161-L174) treats the 422 detail `Configuration version is missing` as a successful no-op during destruction. Reserve it for an authorized public destroy with no selected version on a pristine, unlocked remote workspace where destroy is enabled. Exclude CI, bootstrap and browser requests. The [workspace guard](../../apps/control-plane/src/state/actor.ts) checks for prior state, pending writes, recovery and publication evidence. Missing artifacts, explicit bad IDs and uncertain outcomes must stay errors. Reusing that text could make Terraform forget resources that still exist.
 
+While `pending` or `confirmed`, Terraform may also read [the organization queue and capacity](../research/terraform-client-contract.md#following-a-queued-run). Both must stay readable for the authorized caller. Abandoning the CLI does not revoke an accepted approval. Inspect the original run before resubmitting.
+
 ### 3.4 Approval, cancellation and recovery
 
 POST decisions to `/runs/:id/actions/:action`. Accepted actions return 202 except a recovery retry, which returns 201 with the new run. Poll the run for its result.
@@ -92,6 +94,8 @@ The [cloud state API](../../apps/control-plane/src/state.ts) serves CLI state op
 - Read `/workspaces/:id/current-state-version` or `/state-versions/:id`. List under the workspace or query `/state-versions` with `filter[organization][name]` and `filter[workspace][name]`. A workspace without a current version returns 404 for that read.
 - Read `/workspaces/:id/current-state-version-outputs` or `/state-versions/:id/outputs`. Lists preserve `detailed-type` and return null for sensitive values. An authorized detail request to `/state-version-outputs/:id` can release a sensitive value after audit. CI cannot read sensitive details.
 - A producer manages explicit consumers at `/workspaces/:id/relationships/remote-state-consumers`. A shared executor gets a minimal workspace with `include=outputs` and **all current outputs, including sensitive values**. Historical values require state read access. A consumer grant gives no raw state access. A regular data source may persist secrets in downstream state. Bootstrap cannot share its outputs.
+
+An upload acknowledgement identifies the version created by that declaration. It may already be historical. Terroir exposes `is-current` in the version attributes and `X-Terroir-State-Current` on a successful raw PUT. See [replay and forced writes](../research/terraform-client-contract.md#state-has-two-different-protocols).
 
 #### Internal runner HTTP backend
 

@@ -79,7 +79,7 @@ The [authentication adapter](../../apps/control-plane/src/identity/credentials.t
 | Active | Owner changes delegated role in the browser | `member` or `admin`. Only `OWNER_EMAIL` identifies the owner. |
 | Active or invited | Authorized removal | Disable, clear direct memberships and stored groups, reset role and delete user tokens and pending codes together. The owner cannot be removed. |
 | Disabled | Access sign-in | Deny until explicitly re-invited |
-| Disabled | Re-invite | Allocate a new member ID, retain any previous subject binding and start as a member. Old tokens and queued identities stay revoked. |
+| Disabled | Re-invite | Allocate a new member ID, retain any previous subject binding and start as a member. Keep the signed-time floor, clear old group data and accept a current assertion for the new identity. Old tokens and queued identities stay revoked. |
 
 The [team directory](../../apps/control-plane/src/identity/teams.ts) distinguishes direct assignments from signed `custom.groups` or `groups`. Newer assertions replace the stored groups. A missing list on a newer assertion clears old memberships. Group access expires with the assertion that supplied it, even for a longer-lived CLI token. Removing a direct assignment leaves a matching group grant intact. For immediate removal, change the binding or disable the member. Public team relationships report direct assignments so Terraform can reconcile them. The browser reports direct, group or both.
 
@@ -99,7 +99,7 @@ The [team directory](../../apps/control-plane/src/identity/teams.ts) distinguish
 
 The CLI submits a form with `grant_type=authorization_code`, the same redirect, code and verifier. Accept the public client via Basic with an empty secret or the form’s `client_id`. Reject conflicting identities, nonempty secrets, repeated fields and Access assertions.
 
-`issued → consumed` is a single-use transition. The successful batch checks the live code and member, inserts one user token and deletes the code. A well-formed but wrong verifier or redirect consumes the code. A concurrent redemption cannot mint a second token. Expiry, failed redemption or a lost success response requires a fresh login. The CLI receives a bearer for 90 days and no refresh token.
+`issued → consumed` is a single-use transition. The successful batch checks the live code and member, inserts one user token and deletes the code. A well-formed but wrong verifier or redirect consumes the code. A concurrent redemption cannot mint a second token. Expiry, failed redemption or a lost success response requires a fresh login. The CLI receives a bearer for 90 days and no refresh token. Group access may end sooner. Sign in through Access again to supply fresh groups.
 
 <a name="5-6-tier-api-token-partitioning--lifecycle"></a>
 
@@ -275,6 +275,8 @@ An event contains `id`, `at`, `actor`, `action`, `target` and `details`. Use a r
 ### 8.3 AuditSinkDO batching and archive recovery
 
 - `intent → pending`. After authentication, middleware records an intent before a protected API mutation. Completion atomically replaces it with an outcome. A stranded intent becomes `unknown` after five minutes. Inspect the resource before repeating the operation. Run decisions use a separate durable outbox.
+- **Credential exchange.** Store a neutral intent before consuming an OAuth authorization code or GitHub proof. An unavailable intent store returns 503 before redemption. Once the credential commits, return it even if audit completion fails. An unconfirmed intent can age into `unknown`. This does not authorize a second redemption.
+
 - `pending → sealed → archived`. Freeze the upper sequence number for a batch of up to 100 events. Write the JSON array to `audit/v1/<16-digit-segment>.json`. For replayable event IDs write deduplication receipts under `audit/receipts/v1/`. Advance the archived cursor and delete pending rows only after publication.
 - A retry uses the same sealed bytes. The [artifact store](../../apps/control-plane/src/artifacts.ts) conditionally publishes wrapped keys and objects, checks content identity and rejects conflicting writes. Stable event IDs are checked against pending rows and archived receipts.
 

@@ -29,7 +29,9 @@ Browser API calls use `/api/internal/*`. The router maps its `v2` and `admin` pa
 
 Run history, state versions, settings, variables and audit events use view-specific HTTP reads. The shared list reader requests pages of 100 and follows the server’s next page up to the caller’s limit. State history and staged checkpoints have separate controls for loading earlier pages. Raw log bytes stay out of the directory.
 
-The middleware starts a D1 session with `first-primary`. Resource handlers also consult the owning actors. The hub sequence orders notifications within the organization. It carries no D1 bookmark, grant or transaction snapshot across requests. A page assembled from multiple requests can span changes.
+The [console variables API](../../apps/control-plane/src/variables.ts) rechecks permissions on every page request. The view keeps the previous page and its ETag in memory. The tag includes the caller ID, scope, authorized rows and pagination metadata. An unchanged page returns 304 without another `var.read` event. Sending data still records a read. These conditional reads are specific to the browser. The public API audits each list response.
+
+The middleware starts a D1 session with `first-primary`. Resource handlers also consult the owning actors. The hub completes authorization checks and sends for one sequence before assigning the next. Concurrent changes can share the next refresh. A sequence number orders notifications within the organization. It carries no D1 bookmark, grant or transaction snapshot across requests. A page assembled from multiple requests can span changes.
 
 ### 1.4 Sync and authorization changes
 
