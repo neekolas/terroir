@@ -8,15 +8,16 @@ export function membershipState(user: { subject: string | null; disabled?: numbe
   return user.subject ? "active" : "invited";
 }
 
-// First invite or an explicit reactivation. Retain the Access subject binding,
-// but never reuse a disabled membership's ID or administrative role.
+// Keep the Access subject and latest assertion timestamp across re-invites.
+// A verified assertion must repopulate groups for the new membership.
 export const inviteMember = `INSERT INTO users(id,email) VALUES(?,?)
-  ON CONFLICT(email) DO UPDATE SET id=excluded.id,disabled=0,org_role='member'
+  ON CONFLICT(email) DO UPDATE SET id=excluded.id,disabled=0,org_role='member',
+    groups_json='[]',groups_expiry=0
   WHERE users.disabled=1 RETURNING *`;
 
 // One transaction makes the old principal unusable and clears its credentials.
 export const removeMember = [
-  "UPDATE users SET disabled=1,org_role='member',groups_json='[]' WHERE id=?",
+  "UPDATE users SET disabled=1,org_role='member',groups_json='[]',groups_expiry=0 WHERE id=?",
   "DELETE FROM team_memberships WHERE user_id=?",
   "DELETE FROM api_tokens WHERE kind='user' AND subject=?",
   "DELETE FROM oauth_authorization_codes WHERE user_id=?",

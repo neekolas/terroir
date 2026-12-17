@@ -1,5 +1,5 @@
 import { base64url } from "jose";
-import { audit } from "../events";
+import { beginCredential, finishMutation } from "../events";
 import { fail, type App, type Ctx, type Principal } from "../platform";
 import { body, digest, equal, hash, now, secret } from "./common";
 import { activeUser, authenticate, db, newToken } from "./credentials";
@@ -70,7 +70,8 @@ async function consent(c: Ctx) {
 <title>Connect Terraform CLI</title>
 <style>body{margin:12vh auto;max-width:30rem;padding:2rem;font:1rem/1.6 system-ui;color:#192d27;background:#fafaf6}h1{font-size:1.7rem;line-height:1.25}button{padding:.75rem 1.25rem;margin:.25rem;border:1px solid #376555;border-radius:.4rem;color:#20372e;background:transparent;font:inherit;cursor:pointer}button:last-child{background:#205541;color:white}button:focus-visible{outline:3px solid #228569;outline-offset:3px}</style>
 <main><b>Terroir · ${escapeHtml(c.env.ORG_NAME)}</b><h1>Connect Terraform CLI?</h1>
-<p>This will give the CLI on your computer the permissions of <strong>${escapeHtml(user.name)}</strong> (${user.orgRole}) for 90 days. ${user.owner ? "This includes permission to manage team and organization tokens. " : ""}You can revoke the token at any time.</p>
+<p>Terraform CLI will act as <strong>${escapeHtml(user.name)}</strong> (${user.orgRole}). ${user.owner ? "This includes permission to manage team and organization tokens. " : ""}The token lasts up to 90 days. You can revoke it at any time.</p>
+<p>Permissions from Cloudflare Access groups can expire sooner. Sign in to Terroir again in your browser to refresh them.</p>
 <p>Only continue if you started <code>terraform login</code> on this computer. The browser will return to <code>${redirect}</code>.</p>
 <form method="post"><input type="hidden" name="csrf" value="${csrf}">
 <button name="decision" value="deny">Cancel</button><button name="decision" value="allow">Authorize CLI</button></form></main></html>`,
@@ -113,16 +114,6 @@ async function consent(c: Ctx) {
   return new Response(null, { status: 302, headers: { ...headers, Location: location.href } });
 }
 
-async function invalidGrant(c: Ctx) {
-  await audit(
-    c.env,
-    { id: "terraform-cli", kind: "user", name: "Terraform CLI", owner: false },
-    "auth.cli_login_failed",
-    client,
-  );
-  return error("invalid_grant");
-}
-
 async function exchange(c: Ctx) {
   const params = await form(c);
   const auth = c.req.header("Authorization");
@@ -155,28 +146,43 @@ async function exchange(c: Ctx) {
     .bind(codeHash)
     .first<{ user_id: string; challenge: string; redirect_uri: string }>();
   const user = grant && (await activeUser(c.env, grant.user_id));
-  if (
-    !grant ||
-    !user ||
-    grant.redirect_uri !== redirect ||
-    !equal(base64url.encode(await hash(verifier)), grant.challenge)
-  ) {
-    await consume.run();
-    return invalidGrant(c);
-  }
-  const issued = await newToken(
-    session,
-    "user",
-    user.id,
-    now() + 90 * 86400,
-    "Terraform CLI",
-    { tokens: user.owner },
-    codeHash,
+  const valid =
+    grant &&
+    user &&
+    grant.redirect_uri === redirect &&
+    equal(base64url.encode(await hash(verifier)), grant.challenge);
+  const issued = valid
+    ? await newToken(
+        session,
+        "user",
+        user.id,
+        now() + 90 * 86400,
+        "Terraform CLI",
+        { tokens: user.owner },
+        codeHash,
+      )
+    : null;
+  const intent = await beginCredential(
+    c.env,
+    valid ? user : { id: client, kind: "user", name: "Terraform CLI", owner: false },
+    "auth.cli_login_requested",
+    issued?.tokenId ?? client,
   );
-  const [minted] = await session.batch([issued.insert, consume]);
-  if (!minted.results.length) return invalidGrant(c);
-  await audit(c.env, user, "auth.cli_login", issued.tokenId);
-  return Response.json({ access_token: issued.token, token_type: "bearer" }, { headers });
+  if (issued) {
+    const [minted] = await session.batch([issued.insert, consume]);
+    if (minted.results.length) {
+      await finishMutation(c.env, intent, { action: "auth.cli_login", status: 200 });
+      return Response.json({ access_token: issued.token, token_type: "bearer" }, { headers });
+    }
+  } else {
+    await consume.run();
+  }
+  await finishMutation(c.env, intent, {
+    action: "auth.cli_login_failed",
+    status: 400,
+    reason: "invalid_grant",
+  });
+  return error("invalid_grant");
 }
 export function registerOAuth(app: App) {
   app.get("/oauth/authorize", consent);

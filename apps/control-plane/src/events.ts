@@ -19,13 +19,7 @@ function hub(env: Env) {
   return env.ORG_HUB.getByName("org-hub:primary");
 }
 
-export async function audit(
-  env: Env,
-  actor: Principal,
-  action: string,
-  target: string,
-  details: Row = {},
-) {
+function auditEvent(actor: Principal, action: string, target: string, details: Row): Event {
   const safe: Row = {};
   for (const key of [
     "workspaceId",
@@ -67,20 +61,55 @@ export async function audit(
     else if (typeof value === "string") safe[key] = value.slice(0, key === "reason" ? 2048 : 512);
   }
   const eventId = typeof details.eventId === "string" ? action + "." + details.eventId : id("evt");
-  await sink(env).record({
+  return {
     id: eventId,
     at: new Date().toISOString(),
     actor: actor.id,
     action,
     target: target.slice(0, 256),
     details: safe,
-  });
+  };
+}
+
+export async function audit(
+  env: Env,
+  actor: Principal,
+  action: string,
+  target: string,
+  details: Row = {},
+) {
+  await sink(env).record(auditEvent(actor, action, target, details));
   // Sensitive reads should not force an endless cycle of refetches.
   if (!action.endsWith("read") && !action.endsWith("denied"))
     await hub(env)
       .notify()
       .catch(() => console.warn("Live update unavailable"));
 }
+
+// These public endpoints have no authenticated middleware intent. Reserve
+// a neutral event before consuming a one-time proof. Only a committed mint
+// may supply the success action. A lost reply leaves the outcome unknown.
+export async function beginCredential(
+  env: Env,
+  actor: Principal,
+  action: "auth.cli_login_requested" | "ci.oidc_exchange_requested",
+  target: string,
+  details: Row = {},
+) {
+  const event = auditEvent(actor, action, target, details);
+  try {
+    await sink(env).begin(event);
+  } catch {
+    fail(503, "Credential audit temporarily unavailable");
+  }
+  return event.id;
+}
+
+type CredentialOutcome =
+  | { action: "auth.cli_login"; status: 200 }
+  | { action: "auth.cli_login_failed"; status: 400; reason: "invalid_grant" }
+  | { action: "ci.oidc_exchange_succeeded"; status: 200; latencyMs: number }
+  | { action: "ci.oidc_exchange_denied"; status: 409; reason: "jti_replayed"; latencyMs: number };
 
 // Hono restores the middleware route index on return. Resolve the matched
 // template against the canonical path now, without capturing query or body.
@@ -112,13 +141,14 @@ export async function beginMutation(c: Ctx, route: string) {
 export async function finishMutation(
   env: Env,
   eventId: string,
-  status: number,
+  result: number | CredentialOutcome,
   permission?: string,
 ) {
   // The intent is durable even if acknowledgement is lost. Never replace a
   // successful, one-time credential response with a retryable audit error.
   try {
-    await sink(env).finish(eventId, status, permission);
+    await sink(env).finish(eventId, result, permission);
+    const status = typeof result === "number" ? result : result.status;
     if (status >= 200 && status < 300) await hub(env).notify();
   } catch {
     console.warn("Mutation acknowledgement unavailable", eventId);
@@ -217,12 +247,22 @@ export class AuditSinkDO extends DurableObject<Env> {
       JSON.stringify(event),
     );
   }
-  finish(eventId: string, status: number | "unknown", permission?: string) {
+  finish(eventId: string, result: number | CredentialOutcome | "unknown", permission?: string) {
     this.ctx.storage.transactionSync(() => {
       const [row] = this.ctx.storage.sql
         .exec<{ body: string }>("DELETE FROM intents WHERE event_id=? RETURNING body", eventId)
         .toArray();
-      if (row) this.append({ ...JSON.parse(row.body), details: { status, permission } });
+      if (!row) return;
+      const event = JSON.parse(row.body) as Event;
+      if (typeof result === "object") {
+        const { action, ...details } = result;
+        event.action = action;
+        Object.assign(event.details, details);
+      } else {
+        event.details.status = result;
+        if (permission) event.details.permission = permission;
+      }
+      this.append(event);
     });
   }
   async record(event: Event) {

@@ -29,6 +29,8 @@ type User = {
   subject: string | null;
   disabled: number;
   assertion_iat: number;
+  groups_expiry: number;
+  groups_json: string;
   org_role: "member" | "admin";
 };
 type ExtendedEnv = Env & { BOOTSTRAP_TOKEN_EXPIRES_AT?: string };
@@ -117,21 +119,29 @@ async function access(env: Env, jwt: string) {
   if (state === "active" && initial?.subject !== claims.sub) return null;
   const signedGroups = (claims.custom as Row | undefined)?.groups ?? claims.groups;
   // Missing or truncated group assertions must not preserve old group membership.
-  const groups = Array.isArray(signedGroups)
-    ? signedGroups.filter((g) => typeof g === "string")
-    : [];
-  const user =
-    initial?.subject && initial.assertion_iat >= claims.iat!
-      ? initial
-      : await session
-          .prepare(`INSERT INTO users(id,email,subject,groups_json,groups_expiry,assertion_iat)
+  const groups = JSON.stringify(
+    Array.isArray(signedGroups) ? signedGroups.filter((g) => typeof g === "string") : [],
+  );
+  // Older signed sessions may use the current cache, but cannot refresh it.
+  // Re-inviting clears its expiry and keeps the iat floor for the next write.
+  const cached =
+    initial?.subject && initial.assertion_iat >= claims.iat! && initial.groups_expiry > 0;
+  if (cached && initial.assertion_iat === claims.iat! && initial.groups_json !== groups)
+    return null;
+  const user = cached
+    ? initial
+    : await session
+        .prepare(`INSERT INTO users(id,email,subject,groups_json,groups_expiry,assertion_iat)
  VALUES(?,?,?,?,?,?)
  ON CONFLICT(email) DO UPDATE SET subject=excluded.subject,groups_json=excluded.groups_json,
  groups_expiry=excluded.groups_expiry,assertion_iat=excluded.assertion_iat
- WHERE users.disabled=0 AND (users.subject IS NULL OR users.subject=excluded.subject) AND users.assertion_iat<=excluded.assertion_iat
+ WHERE users.disabled=0 AND (users.subject IS NULL OR users.subject=excluded.subject)
+ AND (users.assertion_iat<excluded.assertion_iat OR
+      (users.assertion_iat=excluded.assertion_iat AND
+        (users.groups_expiry=0 OR (users.groups_json=excluded.groups_json AND users.groups_expiry=excluded.groups_expiry))))
  RETURNING *`)
-          .bind(id("user"), email, claims.sub, JSON.stringify(groups), claims.exp!, claims.iat!)
-          .first<User>();
+        .bind(id("user"), email, claims.sub, groups, claims.exp!, claims.iat!)
+        .first<User>();
   if (!user) return null;
   return {
     ...userPrincipal(env, user),

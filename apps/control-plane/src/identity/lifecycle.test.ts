@@ -1,17 +1,25 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import * as fc from "fast-check";
-import { expect, test } from "vitest";
+import { Hono } from "hono";
+import { expect, test, vi } from "vitest";
+import type { AppEnv, Env } from "../platform";
 import {
   activeUserQuery,
   authorizeCode,
-  consumeCode,
   inviteMember,
-  issueToken,
   liveToken,
   removeMember,
   updateTeam,
 } from "./lifecycle";
+import { registerOAuth } from "./oauth";
+
+vi.mock("cloudflare:workers", () => ({
+  WorkerEntrypoint: class {},
+  DurableObject: class {},
+  WorkflowEntrypoint: class {},
+}));
 
 function directory() {
   const db = new DatabaseSync(":memory:");
@@ -61,16 +69,74 @@ test("two team editors never overwrite the other's permission change or rename",
   );
 });
 
+// Bind the real token endpoint to SQLite. Only the handler chooses which
+// statements to execute, in particular whether and when to consume the code.
+const cli = new Hono<AppEnv>();
+registerOAuth(cli);
+const verifier = "v".repeat(43);
+const redirect = "http://localhost:10000/login";
+function login(db: DatabaseSync) {
+  const session = {
+    prepare(sql: string) {
+      const stmt = db.prepare(sql);
+      return {
+        bind: (...args: SQLInputValue[]) => ({
+          first: () => stmt.get(...args) ?? null,
+          run: () => ({ results: stmt.all(...args) }),
+        }),
+      };
+    },
+    batch(statements: { run(): unknown }[]) {
+      db.exec("BEGIN");
+      try {
+        const results = statements.map((s) => s.run());
+        db.exec("COMMIT");
+        return results;
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    },
+  };
+  const env = {
+    OWNER_EMAIL: "owner@example.test",
+    DB: { withSession: () => session },
+    AUDIT: { getByName: () => ({ begin() {}, finish() {} }) },
+    ORG_HUB: { getByName: () => ({ notify() {} }) },
+  } as unknown as Env;
+  db.prepare(authorizeCode).run(
+    createHash("sha256").update("code").digest("hex"),
+    createHash("sha256").update(verifier).digest("base64url"),
+    redirect,
+    "u",
+  );
+  return (value: string) =>
+    cli.request(
+      "/oauth/token",
+      {
+        method: "POST",
+        body: new URLSearchParams({
+          client_id: "terraform-cli",
+          grant_type: "authorization_code",
+          code: "code",
+          redirect_uri: redirect,
+          code_verifier: value,
+        }),
+      },
+      env,
+    );
+}
+
 test("only a live, unused CLI grant can mint, and a removed user stays revoked after re-invite", async () => {
   const action = fc.constantFrom("redeem", "expire-code", "expire-token", "bad-verifier", "remove");
   await fc.assert(
-    fc.property(fc.array(action, { maxLength: 6 }), (actions) => {
+    fc.asyncProperty(fc.array(action, { maxLength: 6 }), async (actions) => {
       const db = directory();
       try {
         db.exec("INSERT INTO users(id,email,subject) VALUES('u','a@example.test','sub')");
-        db.prepare(authorizeCode).run("code", "challenge", "callback", "u");
+        const redeem = login(db);
         let state: "pending" | "issued" | "invalid" = "pending";
-        for (const [i, event] of [...actions, "redeem", "redeem"].entries()) {
+        for (const event of [...actions, "redeem", "redeem"]) {
           if (event === "remove") {
             for (const sql of removeMember) db.prepare(sql).run("u");
             db.prepare(inviteMember).run("new", "a@example.test");
@@ -80,18 +146,19 @@ test("only a live, unused CLI grant can mint, and a removed user stays revoked a
           } else if (event === "expire-token") {
             db.exec("UPDATE api_tokens SET expires=0");
             if (state === "issued") state = "invalid";
-          } else if (event === "expire-code" || event === "bad-verifier") {
-            if (event === "expire-code") db.exec("UPDATE oauth_authorization_codes SET expires=0");
-            else db.prepare(consumeCode).run("code");
+          } else if (event === "expire-code") {
+            db.exec("UPDATE oauth_authorization_codes SET expires=0");
             if (state === "pending") state = "invalid";
           } else {
-            const token = "token" + i;
-            const minted = db
-              .prepare(issueToken.oauth)
-              .get(token, token, "user", "u", null, "CLI", "{}", "u", "code", "u");
-            db.prepare(consumeCode).run("code");
-            expect(!!minted).toBe(state === "pending");
-            if (minted) state = "issued";
+            const ok: boolean = state === "pending" && event === "redeem";
+            const response = await redeem(event === "bad-verifier" ? "x".repeat(43) : verifier);
+            expect(response.status).toBe(ok ? 200 : 400);
+            expect(await response.json()).toEqual(
+              ok
+                ? { access_token: expect.stringMatching(/^tfc_u_/), token_type: "bearer" }
+                : { error: "invalid_grant" },
+            );
+            if (state === "pending") state = ok ? "issued" : "invalid";
           }
           const live = db
             .prepare("SELECT id FROM api_tokens")
@@ -103,6 +170,10 @@ test("only a live, unused CLI grant can mint, and a removed user stays revoked a
         db.close();
       }
     }),
-    { seed: 726, numRuns: 40 },
+    {
+      seed: 726,
+      numRuns: 40,
+      examples: [[[]], [["bad-verifier"]], [["expire-code"]], [["redeem", "remove"]]],
+    },
   );
 });
