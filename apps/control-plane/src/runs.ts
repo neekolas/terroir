@@ -18,7 +18,7 @@ import {
   waiting,
   type RunRecord,
 } from "./runs/model";
-import { listRuns } from "./runs/list";
+import { listRuns, runQueue } from "./runs/list";
 import { pagination } from "./runs/paging";
 import { phaseResource, present, toRunId } from "./runs/presentation";
 
@@ -148,6 +148,8 @@ export function registerRuns(app: App) {
     if (c.req.param("org") !== c.env.ORG_NAME) fail(404, "Organization not found");
     return listRuns(c);
   });
+  app.get("/api/v2/organizations/:org/runs/queue", (c) => runQueue(c, "queue"));
+  app.get("/api/v2/organizations/:org/capacity", (c) => runQueue(c, "capacity"));
   app.get("/api/v2/runs/:id", async (c) => present(c, await getRun(c.env, c.req.param("id"))));
   for (const path of ["run-events", "task-stages", "policy-checks"]) {
     app.get("/api/v2/runs/:id/" + path, async (c) => {
