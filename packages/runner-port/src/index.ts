@@ -30,6 +30,7 @@ export interface PhaseSpec {
   workingDirectory: string;
   instance?: "standard-1" | "standard-2" | "standard-3" | "standard-4";
   token: string;
+  gatewayRevision: string;
   managementToken?: string;
   configKey: string;
   configDigest: string;
@@ -47,6 +48,7 @@ export interface PhaseSpec {
 export interface PhaseResult {
   timing?: { startup?: number; verify?: number; init?: number; execution?: number };
   started: boolean;
+  logsIncomplete?: boolean;
   exitCode: number;
   hasChanges: boolean;
   resourceAdditions: number;

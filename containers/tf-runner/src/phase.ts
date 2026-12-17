@@ -28,6 +28,7 @@ async function materialize(command: PhaseCommand, root: string, archive: Uint8Ar
   const entries = await readdir(cwd);
   if (!entries.some((entry) => /\.tf(\.json)?$/.test(entry)))
     throw new Error("Missing configuration");
+  if (entries.includes("errored.tfstate")) throw new Error("Remove stale recovery files");
   const base = command.origin + "/internal/tf-http-backend/v1/workspaces/" + command.workspaceId;
   const backend = {
     http: {
@@ -69,7 +70,7 @@ function variables(command: PhaseCommand, env: Record<string, string>) {
     if (category === "env") {
       if (
         !/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(key) ||
-        /^(TF_|TFE_|LD_|DYLD_|NODE_|GIT_|GCE_METADATA|AWS_CONTAINER|SSL_|BASH|SHELLOPTS|ENV$|CDPATH$|XDG_|PYTHON)/i.test(
+        /^(TF_|TFE_|TERRAFORM_CONFIG$|PLUGIN_UNIX_SOCKET_|LD_|DYLD_|NODE_|GIT_|GCE_METADATA|AWS_CONTAINER|SSL_|BASH|SHELLOPTS|ENV$|CDPATH$|XDG_|PYTHON)/i.test(
           key,
         ) ||
         Object.hasOwn(env, key) ||
@@ -87,9 +88,52 @@ function variables(command: PhaseCommand, env: Record<string, string>) {
       values.push(key + " = " + (hcl ? value : literal));
     }
   }
-  if (command.managementToken)
-    env.TFE_TOKEN = env.TF_VAR_management_token = command.managementToken;
+  if (command.managementToken) env.TF_VAR_management_token = command.managementToken;
   return values.join("\n") + "\n";
+}
+
+async function providerCredentials(command: PhaseCommand, env: Record<string, string>) {
+  // TFE_TOKEN applies even to provider aliases with a different hostname.
+  // The provider also supports Terraform's host-specific credential store.
+  // Keep it in the disposable home outside the configuration and saved plan.
+  const host = new URL(command.origin).host;
+  env.TFE_HOSTNAME = host;
+  const directory = join(env.HOME, ".terraform.d");
+  await mkdir(directory, { mode: 0o700 });
+  await writeFile(
+    join(directory, "credentials.tfrc.json"),
+    JSON.stringify({
+      credentials: { [host]: { token: command.managementToken ?? command.token } },
+    }),
+    privateFile,
+  );
+}
+
+// Terraform can render maps as several lines, evaluate HCL expressions and
+// escape strings differently in warnings and diffs. A byte match on the input
+// cannot mask those values. Emit only runner-generated messages in that case.
+function sensitiveInputs(command: PhaseCommand, secrets: Set<string>) {
+  let hide = false;
+  for (const variable of command.variables) {
+    if (!variable.sensitive) continue;
+    let value = variable.value;
+    if (variable.hcl) {
+      try {
+        const literal: unknown = JSON.parse(value);
+        if (typeof literal !== "string") {
+          hide = true;
+          continue;
+        }
+        value = literal;
+      } catch {
+        hide = true;
+        continue;
+      }
+    }
+    if (/^\s*(?:\[|\{)|["\\\p{Cc}]|[$%]\{/u.test(value)) hide = true;
+    secrets.add(value);
+  }
+  return hide;
 }
 
 function count(result: PhaseResult, json: string) {
@@ -142,19 +186,11 @@ export async function phase(command: PhaseCommand, signal: AbortSignal): Promise
   const secrets = new Set([
     command.token,
     command.relaySecret,
-    ...command.variables.filter((v) => v.sensitive).map((v) => v.value),
+    Buffer.from("run:" + command.token).toString("base64"),
   ]);
-  for (const variable of command.variables) {
-    if (!variable.sensitive || !variable.hcl || !variable.value.startsWith('"')) continue;
-    try {
-      const literal: unknown = JSON.parse(variable.value);
-      if (typeof literal === "string") secrets.add(literal);
-    } catch {
-      // HCL expressions are not necessarily JSON literals.
-    }
-  }
+  const hideOutput = sensitiveInputs(command, secrets);
   if (command.managementToken) secrets.add(command.managementToken);
-  const io = relay(command, secrets);
+  const io = relay(command, secrets, signal);
   let created = false;
   let close = () => {};
   let stage = "preparation";
@@ -193,9 +229,13 @@ export async function phase(command: PhaseCommand, signal: AbortSignal): Promise
       if (providerLock.length > 0) await writeFile(lock, providerLock, { mode: 0o600 });
     }
 
+    // Deep local worktrees can exceed the kernel's Unix socket path limit.
+    // The fresh Terraform cache is private to this phase and working directory.
+    if (local) env.PLUGIN_UNIX_SOCKET_DIR = ".terraform";
     env.TF_HTTP_USERNAME = "run";
     env.TF_HTTP_PASSWORD = command.token;
     const inputs = variables(command, env);
+    await providerCredentials(command, env);
     close = await credentials(command, env, secrets);
     const invoke = async (args: string[]) => {
       signal.throwIfAborted();
@@ -219,6 +259,7 @@ export async function phase(command: PhaseCommand, signal: AbortSignal): Promise
       const drain = async (stream: NodeJS.ReadableStream, name: string) => {
         stream.setEncoding("utf8");
         for await (const text of stream) {
+          if (hideOutput) continue;
           write = write.then(() => io.log(String(text), false, name));
           await write;
         }
@@ -245,6 +286,7 @@ export async function phase(command: PhaseCommand, signal: AbortSignal): Promise
       await io.log(
         "Terroir remote apply\nWorkspace " + command.workspaceId + "\nRun " + command.runId + "\n",
       );
+    if (hideOutput) await io.log("Terraform output hidden to protect sensitive inputs.\n", true);
     stage = "init";
     const initializing = performance.now();
     if (
@@ -264,6 +306,8 @@ export async function phase(command: PhaseCommand, signal: AbortSignal): Promise
     if (saved && digest(lockBytes) !== saved.lockDigest) throw new Error("Lock changed");
 
     timing.init = Math.round(performance.now() - initializing);
+    stage = "phase authorization";
+    await io.preflight();
     const executing = performance.now();
     stage = command.phase;
     if (command.phase === "apply") {
@@ -272,6 +316,7 @@ export async function phase(command: PhaseCommand, signal: AbortSignal): Promise
         if ((await invoke(["apply", "-input=false", "-no-color", file])) !== 0)
           throw new Error("Apply failed");
       } catch (error) {
+        if (signal.reason === "force") throw error;
         // A network failure may leave the only copy of a refused checkpoint
         // here. Never promote it, and never follow a link from untrusted code.
         const backup = await open(
@@ -282,7 +327,7 @@ export async function phase(command: PhaseCommand, signal: AbortSignal): Promise
           try {
             stage = "recovery upload";
             const stat = await backup.stat();
-            if (stat.isFile() && stat.size <= 32 * 1024 * 1024) {
+            if (stat.isFile() && stat.size <= 95 * 1024 * 1024) {
               await io.stage(await backup.readFile());
               stage = "apply";
             }
@@ -340,11 +385,25 @@ export async function phase(command: PhaseCommand, signal: AbortSignal): Promise
       };
     }
     timing.execution = Math.round(performance.now() - executing);
+    if (hideOutput)
+      await io.log(
+        command.phase === "plan"
+          ? "Plan complete. " +
+              result.resourceAdditions +
+              " to add, " +
+              result.resourceChanges +
+              " to change, " +
+              result.resourceDestructions +
+              " to destroy.\n"
+          : "Apply complete.\n",
+        true,
+      );
     result.exitCode = 0;
   } catch {
     result.error = signal.aborted ? "Runner stopped" : "Runner failed during " + stage;
     await io.log(result.error + "\n", true).catch(() => {});
   } finally {
+    if (io.logsIncomplete) result.logsIncomplete = true;
     close();
     if (created) await rm(root, { recursive: true, force: true });
   }
