@@ -622,12 +622,15 @@ export class RunDO extends DurableObject<Env> {
       return;
     }
     if (r.bootstrap) await revokeManagement(this.env, receipt.id);
+    let decisionDeadline: number | undefined;
     if (applyNext && !r.savePlan) {
-      if (!(await store.transfer(r.id, r.plan.id, r.apply.id, r.approvalDays))) {
+      const reservation = await store.transfer(r.id, r.plan.id, r.apply.id, r.approvalDays);
+      if (!reservation) {
         this.fail("Plan lease expired.");
         await this.wake();
         return;
       }
+      decisionDeadline = reservation.decisionDeadline;
     } else {
       if (phase === "apply" && r.stateChanged === undefined) {
         const head = await store.head();
@@ -662,7 +665,7 @@ export class RunDO extends DurableObject<Env> {
         type: "plan-completed",
         hasChanges: fresh.plan.result!.hasChanges,
         allowEmptyApply: !!fresh.options.allowEmptyApply,
-        deadline: Date.now() + fresh.approvalDays * day,
+        deadline: decisionDeadline ?? Date.now() + fresh.approvalDays * day,
       });
       if (fresh.status === "confirmed") fresh.confirmedBy = fresh.creator;
       if (waiting(fresh)) fresh.pendingPlanEvent = true;

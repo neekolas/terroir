@@ -273,7 +273,7 @@ export class WorkspaceDO extends Admission {
               (!recovery.stopped || recovery.receiptId !== input.maintenance.adoptReceiptId)) ||
             (this.current?.id ?? null) !== input.maintenance.expectedHeadId ||
             this.holder ||
-            (this.active && this.active.state !== "waiting")
+            this.writer
           )
             return null;
           this.holder = {

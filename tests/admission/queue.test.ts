@@ -149,7 +149,7 @@ test("only the FIFO head can mutate, and canceled or superseded receipts stay cl
             assert.equal(await dispatch(reader, "plan", generation, "prior"), "deferred");
             assert.equal((await q.admit(run, "plan", plan, true)).state, "granted");
             assert.equal(await dispatch(reader, "plan"), "dispatched");
-            assert.equal(q.transfer(run, plan, apply), false);
+            assert.equal(q.transfer(run, plan, apply), null);
             q.release(run, "plan", plan, false);
             continue;
           }
@@ -177,10 +177,30 @@ test("only the FIFO head can mutate, and canceled or superseded receipts stay cl
             if (generation > 0)
               assert.equal(await dispatch(item, "plan", generation - 1), "rejected");
             assert.equal(await dispatch(item, "plan"), "dispatched");
-            assert.equal(q.transfer(run, plan, apply), true);
-            assert.equal(q.transfer(run, plan, apply), true); // Lost reply
-            assert.equal(q.transfer(run, apply, apply), false);
+            const reservation = q.transfer(run, plan, apply);
+            assert(reservation);
+            assert.deepEqual(q.transfer(run, plan, apply), reservation);
+            assert.equal(q.transfer(run, apply, apply), null);
             assert.equal(q.executor(run, "plan-token"), null);
+            assert.equal(await dispatch(item, "apply"), "rejected");
+            assert.equal(q.stateInfo().locked, true);
+            assert.equal(q.stateInfo().holder?.id, run);
+            assert.equal(q.queuePage().slots[0].receiptId, apply);
+            assert.equal(
+              await q.reserve({
+                workspaceId: "ws-test",
+                actor: { kind: "user", id: "owner", name: "Owner", owner: true },
+                runId: null,
+                receiptId: null,
+                maintenance: { expectedHeadId: null, adoptReceiptId: null },
+                serial: null,
+                lineage: null,
+                md5: null,
+                outputsHash: null,
+                force: false,
+              }),
+              null,
+            );
             await checkQueue(true);
             assert.equal((await q.admit(run, "apply", apply)).state, "granted");
             assert.equal(await dispatch(item, "apply", generation, "prior"), "rejected");
@@ -393,7 +413,19 @@ test("a deferred apply keeps its approval across restart and resumes under the s
   await actor.start(run);
   await actor.alarm();
   await actor.execute(jobs.shift()!);
+  // A lost transfer reply must not restart the decision window later
+  // than the workspace will hold the writer.
+  const now = Date.now();
+  using clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  const transfer = q.transfer.bind(q);
+  vi.spyOn(q, "transfer").mockImplementationOnce((...args) => {
+    assert(transfer(...args));
+    throw new Error("Transfer reply lost");
+  });
+  await assert.rejects(actor.alarm(), /Transfer reply lost/);
+  clock.mockReturnValue(now + 10 * 60_000);
   await actor.alarm();
+  assert.equal(actor.snapshot()?.decisionDeadline, now + run.approvalDays * 86_400_000);
   const pins = actor.snapshot()?.pins;
   assert(pins);
   assert(await actor.confirm(approver));
@@ -407,6 +439,7 @@ test("a deferred apply keeps its approval across restart and resumes under the s
   assert.equal(actor.snapshot()?.status, "confirmed");
   assert.equal(actor.snapshot()?.apply.dispatch.stage, "deferred");
   assert.equal(q.deploymentBlocker(), null);
+  assert.equal(q.stateInfo().holder?.id, run.id);
   assert.deepEqual(accepted, []);
   db.exec("UPDATE deployment_gate SET enabled=0");
   const resumed = new RunDO(ctx, env);

@@ -83,7 +83,10 @@ stateDiagram-v2
     waiting --> granted : eligible
     granted --> waiting : lost eligibility
     granted --> dispatched : fence and bind
-    dispatched --> waiting : transfer position to a new apply receipt
+    dispatched --> reserved : transfer the writer to a new apply receipt
+    reserved --> granted : approved and eligible
+    reserved --> waiting : approved during a deployment pause
+    reserved --> closed : expired, discarded or stopped
     dispatched --> closing : revoke phase authority
     waiting --> closed
     granted --> closed
@@ -91,7 +94,8 @@ stateDiagram-v2
     closing --> closed : settle stop
 ```
 
-* A transfer preserves the position, writes a tombstone for the old plan and binds a **different** apply receipt to that exact plan. Speculative readers cannot transfer. Expired or canceled receipts cannot reopen. A first delivery must be less than 65 days old. Tombstones last at least 66 days so garbage collection cannot make a duplicate look new.
+* A transfer preserves the position, writes a tombstone for the old plan and binds a **different** apply receipt to that exact plan. The workspace fixes the decision deadline in this transaction. A retry returns the original deadline. A five-minute margin lets a decision made just before expiry reach the queue without extending the time to approve. The holder remains visible and blocks rollback, including when the approved apply must wait for a deployment.
+* Speculative readers cannot transfer. Expired or canceled receipts cannot reopen. A first delivery must be less than 65 days old. Tombstones last at least 66 days so garbage collection cannot make a duplicate look new.
 * The first non-speculative waiter owns the next turn. A lock, unresolved interruption, unpublished head or deployment barrier can prevent progress. A dispatched apply cannot become available solely because its timer fired. A parked saved plan rejoins FIFO and can fail as stale.
 * A provider can change infrastructure before writing any state. An uncertain apply blocks writes and invalidates old plans even if head and serial are unchanged. Record the receipt, head and stop evidence. Verify termination and account for already issued credentials. An unreachable runner is not evidence of a stop.
 * After a verified stop an authorized operator can adopt a usable checkpoint under a new fence, explicitly reconcile without changing state, or acknowledge the warning and request one fresh plan. Check the expected head and interrupted receipt atomically. Workspace admins or owners may resolve ordinary incidents. Only owners may resolve bootstrap. The adoption path publishes a new version. Manual reconciliation does not prove a checkpoint existed.

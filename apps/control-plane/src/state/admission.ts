@@ -23,6 +23,7 @@ type Slot = {
   headId: string | null;
   transferredFrom: string | null;
 } & (
+  | { state: "reserved"; grantedAt: null; transferredFrom: string }
   | { state: "waiting" | "closed"; grantedAt: number | null }
   | { state: "granted"; grantedAt: number }
   | { state: "dispatched" | "closing"; grantedAt: number; boundAt: number }
@@ -43,6 +44,8 @@ type Retry = {
   generation: number;
 };
 const DAY = 86_400_000;
+// Leave time for a decision committed just before expiry to reach the queue.
+const DECISION_GRACE = 300_000;
 // Receipts are created by RunDO before either phase can start. Keep
 // tombstones longer than the latest admissible first delivery, including
 // clock skew. Eviction of a terminal row can therefore never reopen it.
@@ -79,16 +82,17 @@ export class Admission extends Records {
       expires INTEGER NOT NULL,
       headId TEXT,
       transferredFrom TEXT,
+      CHECK(state!='reserved' OR (transferredFrom IS NOT NULL AND grantedAt IS NULL)),
       CHECK(state NOT IN ('granted','dispatched','closing') OR grantedAt IS NOT NULL),
       CHECK(state NOT IN ('dispatched','closing') OR boundAt IS NOT NULL)
     );
     CREATE INDEX IF NOT EXISTS admission_expiry ON admission(expires);
     CREATE INDEX IF NOT EXISTS admission_run ON admission(runId);
     CREATE INDEX IF NOT EXISTS admission_executing ON admission(position) WHERE state IN ('dispatched','closing');
-    CREATE INDEX IF NOT EXISTS admission_queue ON admission(position) WHERE state IN ('waiting','granted','dispatched');
+    CREATE INDEX IF NOT EXISTS admission_queue ON admission(position) WHERE state IN ('waiting','reserved','granted','dispatched');
     CREATE INDEX IF NOT EXISTS admission_live ON admission(position) WHERE state!='closed' AND speculative=0;`);
     // Transfer is the sole identity change: replace a dispatched plan
-    // with a waiting apply at the same position and tombstone the plan.
+    // with a reserved apply at the same position and tombstone the plan.
     this.sql.exec(`CREATE TRIGGER IF NOT EXISTS admission_initial BEFORE INSERT ON admission
       WHEN NEW.state NOT IN ('waiting','closed') OR NEW.phase NOT IN ('plan','apply')
         OR (NEW.speculative != 0 AND NEW.phase != 'plan')
@@ -97,9 +101,11 @@ export class Admission extends Records {
       WHEN NOT (
         OLD.runId = NEW.runId AND OLD.speculative = NEW.speculative AND (
           (OLD.receiptId = NEW.receiptId AND OLD.phase = NEW.phase AND
+            OLD.transferredFrom IS NEW.transferredFrom AND
             (OLD.grantedAt IS NULL OR OLD.grantedAt IS NEW.grantedAt) AND
             (OLD.boundAt IS NULL OR OLD.boundAt IS NEW.boundAt) AND (
-            OLD.state = NEW.state OR
+            (OLD.state = NEW.state AND (OLD.state != 'reserved' OR OLD.expires = NEW.expires)) OR
+            (OLD.state = 'reserved' AND NEW.state IN ('waiting','granted','closed')) OR
             (OLD.state = 'waiting' AND NEW.state IN ('granted','closed')) OR
             (OLD.state = 'granted' AND NEW.state IN ('waiting','dispatched','closed')) OR
             (OLD.state = 'dispatched' AND NEW.state IN ('closing','closed')) OR
@@ -107,7 +113,7 @@ export class Admission extends Records {
           )) OR (
             OLD.receiptId != NEW.receiptId AND OLD.receiptId IS NEW.transferredFrom AND
             OLD.speculative = 0 AND OLD.phase = 'plan' AND NEW.phase = 'apply' AND
-            OLD.state = 'dispatched' AND NEW.state = 'waiting'
+            OLD.state = 'dispatched' AND NEW.state = 'reserved'
           )
         )
       ) BEGIN SELECT RAISE(ABORT, 'Invalid admission transition'); END;`);
@@ -153,7 +159,7 @@ export class Admission extends Records {
     this.sql.exec("DELETE FROM admission WHERE expires<=? AND state='closed'", now);
     this.sql.exec(
       `UPDATE admission SET state='closed',tokenHash=NULL,expires=?
-      WHERE expires<=? AND state IN ('waiting','granted')`,
+      WHERE expires<=? AND state IN ('waiting','reserved','granted')`,
       now + TOMBSTONE,
       now,
     );
@@ -165,6 +171,12 @@ export class Admission extends Records {
         "SELECT * FROM admission WHERE state!='closed' AND speculative=0 ORDER BY position LIMIT 1",
       )
       .toArray()[0];
+  }
+  // A transferred plan owns the writer through approval, including a
+  // subsequent deployment pause. Ordinary waiters do not block recovery.
+  protected get writer() {
+    const first = this.active;
+    return first?.state === "waiting" && !first.transferredFrom ? undefined : first;
   }
   protected slot(receiptId: string) {
     return this.sql.exec<Slot>("SELECT * FROM admission WHERE receiptId=?", receiptId).toArray()[0];
@@ -190,7 +202,7 @@ export class Admission extends Records {
     const slots = this.sql
       .exec<{ position: number; runId: string; receiptId: string }>(
         `SELECT position,runId,receiptId FROM admission INDEXED BY admission_queue
-         WHERE state IN ('waiting','granted','dispatched') AND (expires>? OR state='dispatched')
+         WHERE state IN ('waiting','reserved','granted','dispatched') AND (expires>? OR state='dispatched')
          AND position>? AND position<=? ORDER BY position LIMIT ?`,
         Date.now(),
         cursor?.after ?? 0,
@@ -207,10 +219,9 @@ export class Admission extends Records {
   }
   stateInfo() {
     const lock = this.holder;
-    const active = this.active;
-    const running = active && active.state !== "waiting";
+    const running = this.writer;
     const runner: Principal | null = running
-      ? { kind: "executor", id: active.runId, name: "Terraform", owner: false }
+      ? { kind: "executor", id: running.runId, name: "Terraform", owner: false }
       : null;
     return {
       head: this.current,
@@ -221,7 +232,13 @@ export class Admission extends Records {
       manualLockId: lock && !lock.receiptId && !lock.expires ? lock.generation : null,
       reason:
         lock?.reason ??
-        (this.recovery() ? "Apply outcome uncertain" : running ? "Run in progress" : null),
+        (this.recovery()
+          ? "Apply outcome uncertain"
+          : running?.state === "reserved"
+            ? "Plan awaiting approval"
+            : running
+              ? "Run in progress"
+              : null),
       markerPending: !!this.kv.get("state:publishing"),
     };
   }
@@ -298,25 +315,26 @@ export class Admission extends Records {
     return this.tx(() => {
       const prior = this.slot(applyReceiptId);
       if (prior)
-        return (
-          prior.runId === runId &&
+        return prior.runId === runId &&
           prior.phase === "apply" &&
           prior.transferredFrom === planReceiptId &&
-          (prior.state === "granted" || prior.state === "waiting") &&
+          prior.state === "reserved" &&
           prior.expires > Date.now() &&
           this.slot(planReceiptId)?.state === "closed"
-        );
-      if (!freshReceipt(applyReceiptId)) return false;
+          ? { decisionDeadline: prior.expires - DECISION_GRACE }
+          : null;
+      if (!freshReceipt(applyReceiptId)) return null;
       const plan = this.liveReceipt(planReceiptId, "plan");
       if (plan?.runId !== runId || plan.speculative || this.active?.receiptId !== planReceiptId)
-        return false;
-      // Hold the writer's place through approval. The apply gets its own
-      // clock on first admission after confirmation.
+        return null;
+      // Start the decision window exactly once, even on a lost reply. The
+      // apply's first grant clock starts only after confirmation.
+      const decisionDeadline = Date.now() + approvalDays * DAY;
       this.sql.exec(
-        `UPDATE admission SET transferredFrom=receiptId,receiptId=?,phase='apply',state='waiting',
+        `UPDATE admission SET transferredFrom=receiptId,receiptId=?,phase='apply',state='reserved',
           grantedAt=NULL,boundAt=NULL,tokenHash=NULL,headId=NULL,expires=? WHERE receiptId=?`,
         applyReceiptId,
-        Date.now() + approvalDays * DAY + 300_000,
+        decisionDeadline + DECISION_GRACE,
         planReceiptId,
       );
       this.sql.exec(
@@ -325,7 +343,7 @@ export class Admission extends Records {
         runId,
         Date.now() + TOMBSTONE,
       );
-      return true;
+      return { decisionDeadline };
     });
   }
   dispatch(
