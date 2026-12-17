@@ -2,7 +2,7 @@
 
 **17 December 2026 · [Validation record](validation.md)**
 
-The local build at `dafb654545797279dcfa601c515d4ad45c16aa2d` passed the correctness checks at the requested size. Five plans overlapped across five workspaces. Two applies on one workspace committed in order. Ten simultaneous viewers read all 50,000 numbered lines, including five forced reconnects. No operation hung. Treat these times as a baseline. The [test plan](testing.md#required-final-performance-baseline) sets no latency threshold.
+The local build at `b3eceb154460f46c5d13a6a1815cee47f4921cbf` passed the correctness checks at the requested size. Five plans overlapped across five workspaces. Two applies on one workspace committed in order. Ten simultaneous viewers read all 50,000 numbered lines, including five forced reconnects. No operation hung. Treat these times as a baseline. The [test plan](testing.md#required-final-performance-baseline) sets no latency threshold.
 
 ## How to read the measurements
 
@@ -13,103 +13,103 @@ The local build at `dafb654545797279dcfa601c515d4ad45c16aa2d` passed the correct
 
 ## Local results
 
-**Loopback** at `dafb654545` · 116 seconds · 3250 direct calls · 0 errors · 0 retries
+**Loopback** at `b3eceb1544` · 115 seconds · 3238 direct calls · 0 errors · 0 retries
 
 | Measurement | First | Three repeats | Warm n | Warm p50 | Warm p95 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Terraform login | 224 | 238, 237, 228 | 3 | 237 | 238 |
-| Terraform init | 73 | 353, 354, 343 | 3 | 353 | 354 |
-| List 100 workspaces | 122 | 177, 176, 181 | 3 | 177 | 181 |
-| List 50 tag matches | 69 | 87, 80, 78 | 3 | 80 | 87 |
-| Read one workspace | 14 | 15, 16, 17 | 3 | 16 | 17 |
-| API push 1 MiB | 144 | 117, 150, 132 | 3 | 132 | 150 |
-| API pull 1 MiB | 50 | 53, 51, 49 | 3 | 51 | 53 |
-| CLI push 1 MiB | 323 | 372, 344, 339 | 3 | 344 | 372 |
-| CLI pull 1 MiB | 113 | 117, 122, 113 | 3 | 117 | 122 |
-| API push 16 MiB | 639 | 684, 698, 722 | 3 | 698 | 722 |
-| API pull 16 MiB | 148 | 182, 162, 155 | 3 | 162 | 182 |
-| CLI push 16 MiB | 2,204 | 2,353, 2,387, 2,366 | 3 | 2,366 | 2,387 |
-| CLI pull 16 MiB | 410 | 442, 435, 436 | 3 | 436 | 442 |
-| Batch of five plans | 1,446 | 1,486, 1,527, 1,474 | 3 | 1,486 | 1,527 |
-| Stream and verify archive | 4,208 | 4,387, 4,510, 4,959 | 3 | 4,510 | 4,959 |
-| Two serialized applies | 7,047 | 7,026, 7,033, 7,075 | 3 | 7,033 | 7,075 |
+| Terraform login | 231 | 217, 218, 231 | 3 | 218 | 231 |
+| Terraform init | 71 | 334, 366, 362 | 3 | 362 | 366 |
+| List 100 workspaces | 125 | 166, 181, 211 | 3 | 181 | 211 |
+| List 50 tag matches | 77 | 67, 73, 66 | 3 | 67 | 73 |
+| Read one workspace | 15 | 18, 15, 14 | 3 | 15 | 18 |
+| API push 1 MiB | 145 | 114, 125, 111 | 3 | 114 | 125 |
+| API pull 1 MiB | 48 | 46, 53, 47 | 3 | 47 | 53 |
+| CLI push 1 MiB | 323 | 308, 337, 300 | 3 | 308 | 337 |
+| CLI pull 1 MiB | 114 | 112, 114, 108 | 3 | 112 | 114 |
+| API push 16 MiB | 638 | 682, 720, 749 | 3 | 720 | 749 |
+| API pull 16 MiB | 151 | 150, 146, 147 | 3 | 147 | 150 |
+| CLI push 16 MiB | 2,285 | 2,180, 2,410, 2,231 | 3 | 2,231 | 2,410 |
+| CLI pull 16 MiB | 424 | 417, 456, 422 | 3 | 422 | 456 |
+| Batch of five plans | 1,449 | 1,430, 1,476, 1,479 | 3 | 1,476 | 1,479 |
+| Stream and verify archive | 4,266 | 4,169, 4,295, 4,298 | 3 | 4,295 | 4,298 |
+| Two serialized applies | 7,029 | 7,050, 7,010, 7,061 | 3 | 7,050 | 7,061 |
 
 ### Median throughput in MiB/s for warm operations
 
 | State | API push | API pull | CLI push | CLI pull |
 | --- | ---: | ---: | ---: | ---: |
-| 1 MiB | 7.57 | 19.57 | 2.90 | 8.54 |
-| 16 MiB | 22.92 | 98.91 | 6.76 | 36.71 |
+| 1 MiB | 8.80 | 21.07 | 3.25 | 8.91 |
+| 16 MiB | 22.21 | 109.20 | 7.17 | 37.88 |
 
 ### Direct repeated requests in milliseconds
 
 | Operation | Warm n | p50 | p95 |
 | --- | ---: | ---: | ---: |
-| list.page | 15 | 35 | 39 |
-| filter.page | 9 | 27 | 35 |
-| workspace.read | 3 | 16 | 17 |
-| run.create | 24 | 96 | 142 |
-| run.poll | 115 | 21 | 61 |
-| log.read | 1441 | 71 | 102 |
+| list.page | 15 | 36 | 51 |
+| filter.page | 9 | 23 | 27 |
+| workspace.read | 3 | 15 | 18 |
+| run.create | 24 | 86 | 114 |
+| run.poll | 114 | 21 | 51 |
+| log.read | 1425 | 67 | 96 |
 
 ### Plan timing in milliseconds
 
 | Measurement | First | Three repeats | Warm n | Warm p50 | Warm p95 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Queue | 171, 170, 169, 170, 168 | — | 15 | 179 | 195 |
+| Queue | 157, 156, 155, 155, 154 | — | 15 | 158 | 184 |
 | Runner startup | 0.00, 0.00, 0.00, 0.00, 0.00 | — | 15 | 0.00 | 0.00 |
-| Verify binary | 30, 23, 27, 28, 27 | — | 15 | 24 | 25 |
-| Initialize | 193, 193, 194, 193, 192 | — | 15 | 195 | 256 |
-| Execute | 287, 302, 288, 288, 290 | — | 15 | 300 | 326 |
-| First log byte | 615, 615, 615, 615, 615 | — | 15 | 631 | 679 |
-| Terminal status | 1,401, 1,400, 1,401, 1,402, 1,402 | — | 15 | 1,407 | 1,439 |
+| Verify binary | 28, 28, 27, 26, 28 | — | 15 | 24 | 26 |
+| Initialize | 191, 208, 239, 191, 205 | — | 15 | 202 | 227 |
+| Execute | 301, 296, 288, 322, 297 | — | 15 | 290 | 312 |
+| First log byte | 607, 607, 607, 606, 607 | — | 15 | 602 | 645 |
+| Terminal status | 1,384, 1,374, 1,374, 1,375, 1,375 | — | 15 | 1,384 | 1,399 |
 
 ### Signed HTTP delivery in milliseconds
 
 | Measurement | First | Three repeats | Warm n | Warm p50 | Warm p95 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| First log byte | 514, 560, 613, 613, 614, 614, 615, 614, 559, 559 | — | 30 | 631 | 687 |
-| Catch up after reconnect | 1,120, 1,120, 1,100, 1,142, 1,145 | — | 15 | 1,277 | 1,335 |
-| Last byte | 3,614, 3,594, 3,583, 3,603, 3,628, 3,760, 3,771, 3,749, 3,671, 3,680 | — | 30 | 4,080 | 4,615 |
-| First applied to second planning | 3,413 | 3,436, 3,452, 3,436 | 3 | 3,436 | 3,452 |
+| First log byte | 525, 608, 609, 609, 610, 610, 609, 610, 607, 608 | — | 30 | 627 | 663 |
+| Catch up after reconnect | 1,056, 1,077, 1,077, 1,077, 1,077 | — | 15 | 1,149 | 1,261 |
+| Last byte | 3,571, 3,628, 3,608, 3,618, 3,598, 3,760, 3,741, 3,731, 3,769, 3,750 | — | 30 | 3,751 | 4,025 |
+| First applied to second planning | 3,441 | 3,440, 3,433, 3,442 | 3 | 3,440 | 3,442 |
 
 ### Browser timing in milliseconds
 
 | Measurement | First | Three repeats | Warm n | Warm p50 | Warm p95 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| List ready | 251 | 221, 219, 218 | 3 | 219 | 221 |
-| Filter | 43, 33, 33, 33, 33 | — | 15 | 34 | 40 |
-| First archived line | 212 | 218, 210, 218 | 3 | 218 | 218 |
-| Archive complete | 388 | 394, 385, 394 | 3 | 394 | 394 |
-| Jump to match | 33, 34, 15 | — | 9 | 32 | 35 |
+| List ready | 371 | 219, 215, 220 | 3 | 219 | 220 |
+| Filter | 40, 33, 33, 33, 33 | — | 15 | 33 | 41 |
+| First archived line | 219 | 216, 218, 217 | 3 | 217 | 218 |
+| Archive complete | 396 | 391, 393, 394 | 3 | 393 | 394 |
+| Jump to match | 33, 30, 34 | — | 9 | 31 | 36 |
 
-The five rounds covered 40 runs and 50 phases. All five planning intervals overlapped for at least 861 ms in every round. Same-workspace applies spent part of each round waiting for the next five-second admission check. The first run’s `applied` timestamp precedes the second run’s `planning` timestamp in all 5 pairs.
+The five rounds covered 40 runs and 50 phases. All five planning intervals overlapped for at least 863 ms in every round. Same-workspace applies spent part of each round waiting for the next five-second admission check. The first run’s `applied` timestamp precedes the second run’s `planning` timestamp in all 5 pairs.
 
 Each live HTTP reader reassembled byte ranges, verified framing, UTF-8, every sequence and the complete digest against an archived replay. Each round included five reconnects. The UI sample used the workspace directory, filters, archived log and jumps to individual matches.
 
 ## Ten live browsers
 
-A separate stack at the same revision recorded 332 direct requests. Ten Chromium contexts watched one new run over WebSockets. Five connections were interrupted. All readers matched the archive digest and the sequence through line 50,000. The relay acknowledged 26 consecutive appends. The first took 1,411 ms. This is a single cohort.
+A separate stack at the same revision recorded 334 direct requests. Ten Chromium contexts watched one new run over WebSockets. Five connections were interrupted. All readers matched the archive digest and the sequence through line 50,000. The relay acknowledged 27 consecutive appends. The first took 1,071 ms. This is a single cohort.
 
 | Observation in milliseconds | n | Min | p50 | p95 |
 | --- | ---: | ---: | ---: | ---: |
-| First append acknowledged to visible line | 10 | 49.5 | 68.0 | 87.7 |
-| First socket bytes to visible line | 10 | 2.6 | 4.3 | 11.1 |
-| Disconnected to resumed | 5 | 557.7 | 559.2 | 559.8 |
-| Page start to complete display | 10 | 3,215.8 | 3,216.2 | 3,216.8 |
+| First append acknowledged to visible line | 10 | 9.1 | 64.1 | 75.0 |
+| First socket bytes to visible line | 10 | 1.3 | 7.1 | 16.5 |
+| Disconnected to resumed | 5 | 550.1 | 551.2 | 552.5 |
+| Page start to complete display | 10 | 3,709.4 | 3,710.4 | 3,710.7 |
 
-The first interval starts when the local relay observed the first append acknowledgement. The exact server publication instant was unavailable. Each page used a clock offset from the lowest round trip of five samples. The largest selected round trip was 0.75 ms. Visibility is a DOM observation. It excludes hardware display latency.
+The first interval starts when the local relay observed the first append acknowledgement. The exact server publication instant was unavailable. Each page used a clock offset from the lowest round trip of five samples. The largest selected round trip was 0.52 ms. Visibility is a DOM observation. It excludes hardware display latency.
 
-The ten live views reported 0 long tasks and 0 gaps over 34 ms in 1,892 animation callbacks. List and archive views reported 0 long tasks and 0 such gaps. Callback gaps are a proxy. Compositor frame drops were unavailable. Peak reported JavaScript heap for one live page was 30.2 MiB. Browser heap values may be rounded.
+The ten live views reported 0 long tasks and 0 gaps over 34 ms in 2,185 animation callbacks. List and archive views reported 0 long tasks and 0 such gaps. Callback gaps are a proxy. Compositor frame drops were unavailable. Peak reported JavaScript heap for one live page was 30.3 MiB. Browser heap values may be rounded.
 
 ### Local resource use
 
 | Process tree | Samples | Peak summed RSS in GiB | CPU seconds | Worker CPU seconds | Browser CPU seconds |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Main exercise | 465 | 3.03 | 82.4 | 52.2 | 5.3 |
-| Ten live browsers | 50 | 4.64 | 19.6 | 9.0 | 6.0 |
+| Main exercise | 457 | 2.95 | 80.1 | 50.1 | 5.2 |
+| Ten live browsers | 52 | 4.57 | 19.4 | 8.4 | 6.2 |
 
-Sampled the workload process tree at approximately 250 ms intervals. Summed RSS counts shared pages more than once. CPU totals can miss short-lived children. The peak sampled benchmark client heap was 88.8 MiB.
+Sampled the workload process tree at approximately 250 ms intervals. Summed RSS counts shared pages more than once. CPU totals can miss short-lived children. The peak sampled benchmark client heap was 91.3 MiB.
 
 ## Earlier Cloudflare sample
 
