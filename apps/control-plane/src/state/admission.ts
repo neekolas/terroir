@@ -60,6 +60,7 @@ export class Admission extends Records {
     ); CREATE INDEX IF NOT EXISTS admission_expiry ON admission(expires);
     CREATE INDEX IF NOT EXISTS admission_run ON admission(runId);
     CREATE INDEX IF NOT EXISTS admission_executing ON admission(position) WHERE state IN ('dispatched','closing');
+    CREATE INDEX IF NOT EXISTS admission_queue ON admission(position) WHERE state IN ('waiting','granted','dispatched');
     CREATE INDEX IF NOT EXISTS admission_live ON admission(position) WHERE state!='closed' AND speculative=0;`);
     if (
       !this.sql
@@ -161,6 +162,28 @@ export class Admission extends Records {
   }
   busy() {
     return !!(this.holder || this.blocked || this.recovery() || this.active);
+  }
+  // Include speculative plans. Bound the walk at the first read so concurrent
+  // arrivals cannot keep a poll open. Observation must not renew a lease.
+  queuePage(cursor?: { after: number; through: number }) {
+    const limit = 100;
+    const slots = this.sql
+      .exec<{ position: number; runId: string; receiptId: string }>(
+        `SELECT position,runId,receiptId FROM admission INDEXED BY admission_queue
+         WHERE state IN ('waiting','granted','dispatched') AND (expires>? OR state='dispatched')
+         AND position>? AND position<=? ORDER BY position LIMIT ?`,
+        Date.now(),
+        cursor?.after ?? 0,
+        cursor?.through ?? Number.MAX_SAFE_INTEGER,
+        limit,
+      )
+      .toArray();
+    if (slots.length < limit) return { slots, next: null };
+    const through =
+      cursor?.through ??
+      this.sql.exec<{ last: number }>("SELECT max(position) AS last FROM admission").one().last;
+    const after = slots[slots.length - 1].position;
+    return { slots, next: after < through ? { after, through } : null };
   }
   stateInfo() {
     const lock = this.holder;

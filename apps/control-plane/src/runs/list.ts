@@ -1,6 +1,6 @@
 import { visibility } from "../identity";
-import { fail, type Ctx, type Env } from "../platform";
-import { getRun, type RunRecord } from "./model";
+import { fail, json, workspace, type Ctx, type Env } from "../platform";
+import { acceptsCaller, getRun, type RunRecord } from "./model";
 import { page, pagination } from "./paging";
 import { clientStatus, present } from "./presentation";
 import { referencePages, references } from "./references";
@@ -31,10 +31,11 @@ function filter(c: Ctx) {
   };
 }
 
+const batchSize = 4;
 async function batches<T, R>(values: T[], fn: (value: T) => Promise<R>) {
   const result: R[] = [];
-  for (let i = 0; i < values.length; i += 4)
-    result.push(...(await Promise.all(values.slice(i, i + 4).map(fn))));
+  for (let i = 0; i < values.length; i += batchSize)
+    result.push(...(await Promise.all(values.slice(i, i + batchSize).map(fn))));
   return result;
 }
 
@@ -49,6 +50,76 @@ async function visibleWorkspaces(c: Ctx) {
   const ids: string[] = [];
   for (const [id, rights] of workspacePermissions) if (rights.has("runs:read")) ids.push(id);
   return ids;
+}
+
+// Group by stable workspace ID, then local admission order. Read a bounded
+// batch of workspace pages and retain only the requested run summaries.
+async function* queuePages(env: Env, ids: string[]) {
+  for (let i = 0; i < ids.length; i += batchSize) {
+    const group = ids.slice(i, i + batchSize);
+    const first = await Promise.all(group.map((id) => workspace(env, id).queuePage()));
+    for (const [j, id] of group.entries()) {
+      let part = first[j];
+      for (;;) {
+        yield { id, slots: part.slots };
+        if (!part.next) break;
+        part = await workspace(env, id).queuePage(part.next);
+      }
+    }
+  }
+}
+
+export async function runQueue(c: Ctx, view: "queue" | "capacity") {
+  if (c.req.param("org") !== c.env.ORG_NAME) fail(404, "Organization not found");
+  const listing = view === "queue" ? page(c) : null;
+  const ids = (await visibleWorkspaces(c)).sort();
+  const counted = new Set<string>();
+  const data = [];
+  let pending = 0;
+  let running = 0;
+  for await (const { id, slots } of queuePages(c.env, ids)) {
+    // A transferred apply slot can still be waiting for human approval.
+    // Match its live phase and originating CI job before counting anything.
+    const items = await batches(slots, async ({ runId, receiptId }) => {
+      const r = await record(c.env, id, runId);
+      if (r.stop || r[r.phase].id !== receiptId || !acceptsCaller(r, c.var.principal)) return;
+      const { status } = r;
+      if (
+        status === "pending" ||
+        status === "confirmed" ||
+        status === "planning" ||
+        status === "applying"
+      )
+        return { runId, status };
+    });
+    for (const item of items) {
+      if (!item) continue;
+      counted.add(id);
+      if (listing && pending + running >= listing.offset && data.length < listing.limit)
+        data.push({
+          type: "runs",
+          id: item.runId,
+          // Terraform subtracts all running work from a positive org position.
+          // There is no organization-wide scheduler or concurrency limit.
+          attributes: { status: item.status, "position-in-queue": 0 },
+          relationships: { workspace: { data: { type: "workspaces", id } } },
+        });
+      if (item.status === "pending" || item.status === "confirmed") pending++;
+      else running++;
+    }
+  }
+  // Recheck access to the full count, including rows outside the page.
+  if (counted.size) {
+    const allowed = new Set(await visibleWorkspaces(c));
+    for (const id of counted) if (!allowed.has(id)) fail(403, "Run access changed");
+  }
+  if (!listing)
+    return json({
+      type: "organization-capacity",
+      id: c.env.ORG_NAME,
+      attributes: { pending, running },
+    });
+  return json(data, 200, pagination(listing.offset, listing.limit, pending + running));
 }
 
 export async function listRuns(c: Ctx, ws?: string) {

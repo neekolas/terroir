@@ -25,6 +25,12 @@ Honor refresh, refresh-only, minimal-refresh, targets, replacements and run vari
 
 [go-tfe LogReader](https://github.com/hashicorp/go-tfe/blob/v1.112.0/logreader.go#L49-L136) replaces the entire query. Sign the path, verb, scope and expiry. Permit bounded offset and limit. Bytes are indexed across **one** STX, payload and **one** terminal ETX. Enforce the requested limit including markers. Empty live polls are not EOF. Split UTF-8 and marker-only reads must work across hot/archive handoff. Preserve a log capability for the phase read lifetime with revocation checks. A 60-second artifact URL cannot serve a two-hour log reader. [Plan JSON](https://developer.hashicorp.com/terraform/cloud-docs/api-docs/plans) redirects with 307 to a short-lived signed object. Keep full JSON gated as strictly as state. CI can use sanitized results or counts only.
 
+### Following a queued run
+
+[Terraform 1.17.3](https://github.com/hashicorp/terraform/blob/v1.17.3/internal/cloud/backend_common.go#L60-L213) can poll `GET /api/v2/organizations/:org/runs/queue` while a run is `pending` or `confirmed`. A failed poll can end the CLI session even though the approved apply will still execute. Return paged run summaries with ID, status and workspace linkage. Group by workspace ID and preserve admission order within each workspace. Each workspace schedules its own runs. Set `position-in-queue` to zero so the CLI waits without reporting a global position.
+
+The [capacity response](https://github.com/hashicorp/go-tfe/blob/v1.112.0/organization.go#L157-L162) at `GET /api/v2/organizations/:org/capacity` counts `pending` and `confirmed` as pending, and `planning` and `applying` as running. Both endpoints exclude runs awaiting approval, stopping runs and terminal runs. Apply `runs:read` before counting or paging. CI sees only runs from its own job in its admitted workspace.
+
 ### Showing a saved remote plan
 
 [Terraform 1.17.3](https://github.com/hashicorp/terraform/blob/v1.17.3/internal/cloud/backend_show.go#L60-L66) requests `plans/:id/json-output` for `show -json` and `plans/:id/json-output-redacted` for plain `show`. Both require `state:read` at the redirect and at download. The signed path binds the representation. Treat raw JSON as secret.

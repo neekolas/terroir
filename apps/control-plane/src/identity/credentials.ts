@@ -331,6 +331,7 @@ function outputsRoute(resource: string) {
 function ciRoute(resource: string, method: string, scope: string) {
   if (method === "GET") {
     if (scope === "apply" && outputsRoute(resource)) return true;
+    if (/^organizations\/[^/]+\/(runs\/queue|capacity)$/.test(resource)) return true;
     return /^(account\/details|organizations(\/[^/]+(\/(entitlement-set|projects|workspaces(\/[^/]+)?|runs))?)?|projects\/[^/]+|workspaces\/[^/]+(\/(configuration-versions|runs))?|configuration-versions\/[^/]+|runs\/[^/]+(\/(run-events|policy-checks|task-stages))?|(plans|applies)\/[^/]+)$/.test(
       resource,
     );
