@@ -165,6 +165,30 @@ function output(change: Row) {
   };
 }
 
+// Compare exact decimals without expanding the exponent or rounding to a
+// JavaScript number. For example, 10.0 and 1e1 share the key 1e1.
+function decimalKey(source: string) {
+  const [mantissa, exponent = "0"] = source.split(/[eE]/);
+  const [whole, fraction = ""] = mantissa.split(".");
+  const digits = (whole.replace("-", "") + fraction).replace(/^0+/, "");
+  if (!digits) return "0";
+  let end = digits.length;
+  while (digits[end - 1] === "0") end--;
+  const power = BigInt(exponent) + BigInt(digits.length - end - fraction.length);
+  return (whole.startsWith("-") ? "-" : "") + digits.slice(0, end) + "e" + power;
+}
+
+function startEntry(section: string) {
+  const resource = section === "resource_changes" || section === "resource_drift";
+  return {
+    stringify: stringer({ useKeyValues: true, useNumberValues: true }),
+    json: "",
+    tokens: 0,
+    sourceLength: 0,
+    numbers: resource ? new Map<string, number>() : undefined,
+  };
+}
+
 // Read at most one change at a time. Unrelated fields such as the full
 // configuration or the previous state can be much larger than the display.
 async function readChanges(
@@ -189,7 +213,7 @@ async function readChanges(
     budget = maxDisplay;
   // Only an object inside a selected section can start an entry. Commit
   // and release it as soon as its closing brace returns us to depth two.
-  let entry: { stringify: ReturnType<typeof stringer>; json: string; tokens: number } | undefined;
+  let entry: ReturnType<typeof startEntry> | undefined;
   function token(t: Token) {
     // The parser bounds partial tokens at chunk boundaries. Also check
     // completed tokens that crossed the limit within the final chunk.
@@ -225,16 +249,27 @@ async function readChanges(
         return;
       }
       if (t.name !== "startObject") unsupported();
-      entry = {
-        stringify: stringer({ useKeyValues: true, useNumberValues: true }),
-        json: "",
-        tokens: 0,
-      };
+      entry = startEntry(section);
     }
     if (entry) {
+      // Only resource attribute values are compared. Keep public instance
+      // indices at depth three intact. A per-entry integer ID preserves exact
+      // equality through JSON.parse, including nested arrays and maps, and
+      // keeps numbers distinct from strings. Charge the original token size.
+      if (entry.numbers && level >= 5 && t.name === "numberValue") {
+        const exact = decimalKey(t.value);
+        const id = entry.numbers.get(exact) ?? entry.numbers.size;
+        entry.numbers.set(exact, id);
+        const value = String(id);
+        entry.sourceLength += t.value.length - value.length;
+        t = { name: "numberValue", value };
+      }
       const part = entry.stringify(t);
-      if (part !== none) entry.json += part;
-      if (entry.json.length > 2 * 1024 * 1024 || ++entry.tokens > 150_000) tooLarge();
+      if (part !== none) {
+        entry.sourceLength += part.length;
+        entry.json += part;
+      }
+      if (entry.sourceLength > 2 * 1024 * 1024 || ++entry.tokens > 150_000) tooLarge();
       if (depth === 2) {
         budget -= render(section, key, row(JSON.parse(entry.json)));
         if (++count > 10_000 || budget < 0) tooLarge();
