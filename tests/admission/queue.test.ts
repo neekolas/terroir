@@ -135,7 +135,11 @@ test("only the FIFO head can mutate, and canceled or superseded receipts stay cl
               assert.equal(q.generation(), generation);
               await checkQueue(true);
               assert.equal(q.reconcile(apply, null), false);
-              assert.equal(q.markStopped(apply), true);
+              // A later alarm can prove termination after a lost release reply.
+              // Replaying an earlier unverified outcome cannot erase that proof.
+              assert.equal(q.release(run, "apply", apply, true, true)?.stopped, true);
+              assert.equal(q.release(run, "apply", apply, true, false)?.stopped, true);
+              assert.equal(q.generation(), generation);
               assert.equal(q.reconcile(apply, "stale"), false);
               assert.equal(q.reconcile(apply, null), true);
               generation++;
