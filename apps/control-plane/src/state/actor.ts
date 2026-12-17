@@ -1,0 +1,397 @@
+import { getObject } from "../artifacts";
+import { audit } from "../events";
+import { id, type Principal, type Row } from "../platform";
+import { Admission, sameActor } from "./admission";
+import {
+  fetchMetadata,
+  metadataKey,
+  indexKey,
+  rawKey,
+  saveJson,
+  type StateHead,
+  type Ticket,
+  type Evidence,
+  rejection,
+} from "./snapshot";
+
+export type Reservation = Pick<
+  Ticket,
+  | "workspaceId"
+  | "actor"
+  | "serial"
+  | "lineage"
+  | "md5"
+  | "outputsHash"
+  | "force"
+  | "runId"
+  | "receiptId"
+> & {
+  maintenance?: { expectedHeadId: string | null };
+  lockId?: string;
+  expectedGeneration?: string;
+};
+const TTL = 900_000;
+const pending = (id: string) => "pending:" + id;
+const outbox = (id: string) => "outbox:" + id;
+const refused = "state:refused";
+const publishing = "state:publishing";
+const recoveryFailure = "Recovered after a failed checkpoint";
+
+export class WorkspaceDO extends Admission {
+  lock(actor: Principal, reason: string) {
+    return this.tx(() => {
+      if (this.busy()) return false;
+      this.holder = { holder: actor, reason, generation: id("lock"), receiptId: null };
+      return true;
+    });
+  }
+  private hasPending(generation: string) {
+    for (const [, ticket] of this.kv.list<Ticket>({ prefix: "pending:" })) {
+      if (ticket.generation === generation && ticket.expires > Date.now()) return true;
+    }
+    return false;
+  }
+  lockGeneration() {
+    return this.holder?.generation ?? null;
+  }
+  unlock(actor: Principal, force: boolean, expectedGeneration: string | null) {
+    return this.tx(() => {
+      const lock = this.holder;
+      if (lock?.receiptId || (!lock && this.stateInfo().holder)) return "Run";
+      if (!lock || lock.generation !== expectedGeneration) return "conflict";
+      if (!force && !sameActor(lock.holder, actor))
+        return lock.holder.kind === "team" ? "Team" : "User";
+      if (this.blocked || (!force && this.hasPending(lock.generation))) return "pending";
+      this.holder = null;
+      return "ok";
+    });
+  }
+  backendLock(receiptId: string, actor: Principal, info: Row) {
+    return this.tx(() => {
+      if (!this.livePhase(actor.id, "apply", receiptId)) return { denied: true };
+      const lock = this.holder;
+      if (lock) {
+        if (lock.receiptId === receiptId && lock.info?.ID === info.ID) return { denied: false };
+        return { denied: false, conflict: lock.info ?? { ID: lock.generation, Info: lock.reason } };
+      }
+      if (this.blocked) return { denied: true };
+      this.holder = {
+        holder: actor,
+        reason: "Terraform apply",
+        generation: id("lock"),
+        info,
+        receiptId,
+      };
+      return { denied: false };
+    });
+  }
+  ownsLock(receiptId: string, lockId: string) {
+    const lock = this.holder;
+    return (
+      !!this.liveReceipt(receiptId, "apply") &&
+      lock?.receiptId === receiptId &&
+      lock.info?.ID === lockId
+    );
+  }
+  backendUnlock(receiptId: string, lockId: string) {
+    return this.tx(() => {
+      const lock = this.holder;
+      if (
+        !this.liveReceipt(receiptId, "apply") ||
+        !lock ||
+        lock.receiptId !== receiptId ||
+        lock.info?.ID !== lockId ||
+        this.blocked ||
+        this.hasPending(lock.generation)
+      )
+        return false;
+      this.holder = null;
+      return true;
+    });
+  }
+  private async arm() {
+    const alarm = await this.ctx.storage.getAlarm();
+    if (alarm === null || alarm > Date.now() + 30_000)
+      await this.ctx.storage.setAlarm(Date.now() + 30_000);
+  }
+  async reserveRecovery(ws: string, actor: Principal, receiptId: string, evidence: Evidence) {
+    await this.arm();
+    return this.tx(() => {
+      if (!this.livePhase(actor.id, "apply", receiptId)) return null;
+      const staged = this.kv.get<string>(`recovery:${receiptId}:${evidence.sha256}`);
+      if (staged) return { publishedId: staged };
+      for (const [, prior] of this.kv.list<Ticket>({ prefix: "pending:" })) {
+        if (
+          prior.recoveryOnly &&
+          prior.receiptId === receiptId &&
+          prior.writing?.sha256 === evidence.sha256
+        )
+          return prior;
+      }
+      const ticket: Ticket = {
+        id: id("sv-" + ws),
+        workspaceId: ws,
+        actor,
+        runId: actor.id,
+        receiptId,
+        expectedHeadId: this.current?.id ?? null,
+        generation: id("recovery"),
+        expires: Date.now() + TTL,
+        maintenance: false,
+        force: false,
+        recoveryOnly: true,
+        md5: evidence.md5,
+        serial: evidence.serial,
+        lineage: evidence.lineage,
+        outputsHash: null,
+        writing: evidence,
+      };
+      this.kv.put(pending(ticket.id), ticket);
+      return ticket;
+    });
+  }
+  async reserve(input: Reservation): Promise<Ticket | null> {
+    // Arm recovery before making a reservation visible. It survives eviction
+    // even if the client disappears during the subsequent object write.
+    await this.arm();
+    return this.tx(() => {
+      if (this.blocked) return null;
+      if (input.maintenance) {
+        if (
+          this.recovery()?.stopped === false ||
+          (this.current?.id ?? null) !== input.maintenance.expectedHeadId ||
+          this.holder ||
+          (this.active && this.active.state !== "waiting")
+        )
+          return null;
+        this.holder = {
+          generation: id("maintenance"),
+          holder: input.actor,
+          reason: "State recovery",
+          receiptId: null,
+          expires: Date.now() + TTL,
+        };
+      }
+      const lock = this.holder;
+      if (!lock || !sameActor(lock.holder, input.actor) || lock.receiptId !== input.receiptId)
+        return null;
+      if (!input.maintenance && input.expectedGeneration !== lock.generation) return null;
+      if (
+        input.receiptId &&
+        (!this.liveReceipt(input.receiptId, "apply") || lock.info?.ID !== input.lockId)
+      )
+        return null;
+      for (const [, ticket] of this.kv.list<Ticket>({ prefix: "pending:" })) {
+        if (ticket.generation !== lock.generation || ticket.expires <= Date.now()) continue;
+        return ticket.md5 === input.md5 &&
+          ticket.serial === input.serial &&
+          ticket.lineage === input.lineage &&
+          ticket.outputsHash === input.outputsHash &&
+          ticket.force === input.force &&
+          ticket.runId === input.runId
+          ? ticket
+          : null;
+      }
+      const ticket: Ticket = {
+        ...input,
+        id: id("sv-" + input.workspaceId),
+        generation: lock.generation,
+        expectedHeadId: this.current?.id ?? null,
+        expires: Date.now() + TTL,
+        maintenance: !!input.maintenance,
+      };
+      this.kv.put(pending(ticket.id), ticket);
+      return ticket;
+    });
+  }
+  ticket(stateId: string) {
+    return this.kv.get<Ticket>(pending(stateId)) ?? null;
+  }
+  beginWrite(stateId: string, evidence: Evidence, actor: Principal) {
+    return this.tx(() => {
+      const ticket = this.ticket(stateId);
+      if (
+        !ticket ||
+        ticket.expires <= Date.now() ||
+        !sameActor(ticket.actor, actor) ||
+        (ticket.writing && ticket.writing.sha256 !== evidence.sha256)
+      )
+        return false;
+      this.kv.put(pending(stateId), { ...ticket, writing: evidence });
+      return true;
+    });
+  }
+  cancelUpload(stateId: string, actor: Principal) {
+    this.tx(() => {
+      const ticket = this.ticket(stateId);
+      if (!ticket || ticket.writing || !sameActor(ticket.actor, actor)) return;
+      this.kv.delete(pending(stateId));
+      if (ticket.maintenance && this.holder?.generation === ticket.generation) this.holder = null;
+    });
+  }
+  private finalize(ticket: Ticket, evidence: Evidence, authorized: boolean) {
+    const { actor, id, workspaceId, runId, receiptId } = ticket;
+    const lock = this.holder;
+    const current = this.current;
+    const failure = ticket.recoveryOnly
+      ? recoveryFailure
+      : !authorized
+        ? "Write authorization revoked"
+        : !lock ||
+            !sameActor(lock.holder, actor) ||
+            lock.generation !== ticket.generation ||
+            receiptId !== lock.receiptId ||
+            (receiptId && !this.liveReceipt(receiptId, "apply")) ||
+            this.blocked
+          ? "Write fence is no longer valid"
+          : rejection(ticket, evidence, current);
+    const sequence = failure
+      ? (this.kv.get<number>(refused) ?? 0) + 1
+      : (current?.sequence ?? 0) + 1;
+    const head: StateHead = {
+      ...evidence,
+      id,
+      workspaceId,
+      actor,
+      receiptId,
+      runId,
+      sequence,
+      failure,
+      previousId: current?.id ?? null,
+      key: rawKey(workspaceId, id),
+      createdAt: new Date().toISOString(),
+      maxSerial: Math.max(current?.maxSerial ?? 0, evidence.serial),
+      outputsMatch: ticket.outputsHash === null || ticket.outputsHash === evidence.outputsHash,
+    };
+    if (failure) this.kv.put(refused, sequence);
+    else {
+      this.kv.put("state:head", head);
+      const recovery = this.recovery();
+      if (recovery) this.kv.put("state:uncertain", { ...recovery, headId: id });
+      this.kv.put(publishing, id);
+    }
+    if (ticket.recoveryOnly && receiptId && this.liveReceipt(receiptId, "apply"))
+      this.kv.put(`recovery:${receiptId}:${evidence.sha256}`, id);
+    this.kv.put(outbox(id), head);
+    this.kv.delete(pending(id));
+    if (ticket.maintenance && lock?.generation === ticket.generation) this.holder = null;
+    return head;
+  }
+  async finishWrite(stateId: string, sha256: string, authorized: boolean) {
+    await this.arm();
+    const head = this.tx(() => {
+      const ticket = this.ticket(stateId);
+      if (!ticket?.writing || ticket.writing.sha256 !== sha256) return null;
+      return this.finalize(ticket, ticket.writing, authorized);
+    });
+    if (head) await this.publish(head);
+    return head;
+  }
+  private async publish(head: StateHead) {
+    const {
+      workspaceId,
+      id,
+      serial,
+      lineage,
+      sha256,
+      md5,
+      key,
+      previousId,
+      sequence,
+      createdAt,
+      receiptId,
+    } = head;
+    await saveJson(this.env, metadataKey(workspaceId, id), head);
+    await saveJson(this.env, indexKey(workspaceId, !!head.failure, sequence), head);
+    if (!head.failure) {
+      if (receiptId)
+        await saveJson(this.env, `state/${workspaceId}/receipts/${receiptId}/${sha256}.json`, head);
+      await saveJson(this.env, `state/${workspaceId}/${id}/commit.json`, {
+        schema: 1,
+        workspaceId,
+        id,
+        serial,
+        lineage,
+        sha256,
+        md5,
+        key,
+        previousId,
+        sequence,
+        createdAt,
+        receiptId,
+      });
+    }
+    await audit(this.env, head.actor, head.failure ? "state.refused" : "state.committed", id, {
+      eventId: id,
+      workspaceId,
+      serial,
+      sha256,
+      previousId,
+      receiptId,
+      runId: head.runId,
+      failure: head.failure,
+    });
+    this.tx(() => {
+      this.kv.delete(outbox(id));
+      if (this.kv.get(publishing) === id) this.kv.delete(publishing);
+    });
+  }
+  async version(ws: string, stateId: string) {
+    const item = this.kv.get<StateHead>(outbox(stateId));
+    if (item) {
+      await this.publish(item);
+      return item;
+    }
+    if (this.current?.id === stateId) return this.current;
+    return fetchMetadata(this.env, metadataKey(ws, stateId));
+  }
+  async history(ws: string, staged: boolean, page: number, size: number) {
+    const total = staged ? (this.kv.get<number>(refused) ?? 0) : (this.current?.sequence ?? 0);
+    const start = total - (page - 1) * size;
+    const hot = new Map<number, StateHead>();
+    for (const [, entry] of this.kv.list<StateHead>({ prefix: "outbox:" })) {
+      if (!!entry.failure === staged) hot.set(entry.sequence, entry);
+    }
+    const items = await Promise.all(
+      Array.from({ length: Math.max(0, Math.min(start, size)) }, async (_, offset) => {
+        const n = start - offset;
+        const version = hot.get(n) ?? (await fetchMetadata(this.env, indexKey(ws, staged, n)));
+        if (!version) throw new Error("State history index unavailable");
+        return version;
+      }),
+    );
+    return { total, items, markerPending: this.kv.get<string>(publishing) };
+  }
+  async alarm() {
+    await this.ctx.storage.setAlarm(Date.now() + 60_000);
+    for (const [key, ticket] of this.kv.list<Ticket>({ prefix: "pending:" })) {
+      if (ticket.expires > Date.now()) continue;
+      if (ticket.writing) {
+        const object = await getObject(
+          this.env,
+          this.env.STATE_BUCKET,
+          rawKey(ticket.workspaceId, ticket.id),
+        );
+        if (object) {
+          this.tx(() => {
+            const latest = this.ticket(ticket.id);
+            if (latest?.writing) this.finalize(latest, latest.writing, true);
+          });
+          continue;
+        }
+        // A late R2 PUT may still be in flight after the ticket expires.
+        if (ticket.expires + TTL > Date.now()) continue;
+      }
+      this.kv.delete(key);
+    }
+    for (const [, item] of this.kv.list<StateHead>({ prefix: "outbox:", limit: 8 }))
+      await this.publish(item);
+    if (
+      ![
+        ...this.kv.list({ prefix: "outbox:", limit: 1 }),
+        ...this.kv.list({ prefix: "pending:", limit: 1 }),
+      ].length
+    )
+      await this.ctx.storage.deleteAlarm();
+  }
+}
