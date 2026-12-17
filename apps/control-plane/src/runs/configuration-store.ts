@@ -20,6 +20,11 @@ export function deadline(cv: Configuration) {
 }
 
 export async function writeConfiguration(env: Env, cv: Configuration) {
+  if (!cv.digest) {
+    // Before the first R2 write, mark this workspace as used without exposing
+    // an unreadable version in the list. An existing index already proves it.
+    await workspace(env, cv.workspaceId).compareAndSet("index:configurations", 0, null);
+  }
   const key = cv.configKey + (cv.digest ? ".uploaded.json" : ".pending.json");
   await putObject(env, env.ARTIFACTS_BUCKET, key, new TextEncoder().encode(JSON.stringify(cv)));
 }
