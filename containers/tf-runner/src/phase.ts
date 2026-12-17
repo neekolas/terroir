@@ -1,0 +1,344 @@
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
+import { constants, open, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { promisify } from "node:util";
+import { gunzipSync } from "node:zlib";
+import {
+  configurationPath,
+  extractConfiguration,
+  type PhaseCommand,
+  type PhaseResult,
+} from "../../../packages/runner-port/src/index.ts";
+import { credentials } from "./credentials.ts";
+import { digest, relay } from "./relay.ts";
+
+const execute = promisify(execFile);
+const privateFile = { flag: "wx", mode: 0o600 };
+
+async function materialize(command: PhaseCommand, root: string, archive: Uint8Array) {
+  const config = join(root, "config");
+  const cwd = join(config, configurationPath(command.workingDirectory));
+  const tar = gunzipSync(archive, { maxOutputLength: 48 * 1024 * 1024 });
+  for (const { name, content, executable } of extractConfiguration(tar)) {
+    const path = join(config, name);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, content, { flag: "wx", mode: executable ? 0o700 : 0o600 });
+  }
+  const entries = await readdir(cwd);
+  if (!entries.some((entry) => /\.tf(\.json)?$/.test(entry)))
+    throw new Error("Missing configuration");
+  const base = command.origin + "/internal/tf-http-backend/v1/workspaces/" + command.workspaceId;
+  const backend = {
+    http: {
+      address: base + "/state",
+      update_method: "POST",
+      lock_address: base + "/lock",
+      lock_method: "POST",
+      unlock_address: base + "/unlock",
+      unlock_method: "DELETE",
+    },
+  };
+  // Terraform merges override files in lexical order. Reject any later override
+  // rather than permitting a different HTTP backend to inherit Basic auth.
+  const override = "zzzz_terroir_override.tf.json";
+  if (
+    entries.some(
+      (name) =>
+        /_override\.tf(\.json)?$/.test(name) &&
+        Buffer.compare(Buffer.from(name), Buffer.from(override)) >= 0,
+    )
+  )
+    throw new Error("Conflicting override");
+  await writeFile(
+    join(cwd, override),
+    JSON.stringify({
+      terraform: { cloud: null, backend },
+      ...(command.managementToken
+        ? { variable: { management_token: { ephemeral: true, sensitive: true } } }
+        : {}),
+    }),
+    privateFile,
+  );
+  return cwd;
+}
+
+function variables(command: PhaseCommand, env: Record<string, string>) {
+  const values = [];
+  for (const { category, key, value, hcl } of command.variables) {
+    if (category === "env") {
+      if (
+        !/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(key) ||
+        /^(TF_|TFE_|LD_|DYLD_|NODE_|GIT_|GCE_METADATA|AWS_CONTAINER|SSL_|BASH|SHELLOPTS|ENV$|CDPATH$|XDG_|PYTHON)/i.test(
+          key,
+        ) ||
+        Object.hasOwn(env, key) ||
+        key === "__proto__"
+      )
+        throw new Error("Reserved environment variable");
+      env[key] = value;
+    } else {
+      if (
+        !/^[\p{L}_][\p{L}_\p{N}-]*$/u.test(key) ||
+        (key === "management_token" && command.managementToken)
+      )
+        throw new Error("Invalid variable");
+      const literal = JSON.stringify(value).replace(/[$%]\{/g, (s) => s[0] + s);
+      values.push(key + " = " + (hcl ? value : literal));
+    }
+  }
+  if (command.managementToken)
+    env.TFE_TOKEN = env.TF_VAR_management_token = command.managementToken;
+  return values.join("\n") + "\n";
+}
+
+function count(result: PhaseResult, json: string) {
+  const plan = JSON.parse(json) as {
+    resource_changes?: { change: { actions: string[]; importing?: unknown } }[];
+  };
+  for (const { change } of plan.resource_changes ?? []) {
+    const { actions } = change;
+    if (actions.includes("create")) result.resourceAdditions++;
+    if (actions.includes("update")) result.resourceChanges++;
+    if (actions.includes("delete")) result.resourceDestructions++;
+    if (actions.includes("create") && actions.includes("delete")) result.resourceReplacements++;
+    if (change.importing) result.resourceImports++;
+  }
+}
+
+function kill(group: number | undefined, signal: NodeJS.Signals) {
+  if (!group) return;
+  try {
+    process.kill(-group, signal);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+  }
+}
+
+export async function phase(command: PhaseCommand, signal: AbortSignal): Promise<PhaseResult> {
+  const result: PhaseResult = {
+    exitCode: 1,
+    started: false,
+    hasChanges: false,
+    resourceAdditions: 0,
+    resourceChanges: 0,
+    resourceDestructions: 0,
+    resourceReplacements: 0,
+    resourceImports: 0,
+  };
+  const local = !!process.env.LOCAL_RUNNER_ORIGIN;
+  const root = join(local ? process.env.TERROIR_TMP! : "/work", command.runId);
+  const env: Record<string, string> = {
+    PATH: "/usr/bin:/bin",
+    HOME: root,
+    TMPDIR: root,
+    TF_INPUT: "0",
+    TF_IN_AUTOMATION: "1",
+    CHECKPOINT_DISABLE: "1",
+  };
+  if (local && process.env.SSL_CERT_FILE) env.SSL_CERT_FILE = process.env.SSL_CERT_FILE;
+  const secrets = new Set([
+    command.token,
+    command.relaySecret,
+    ...command.variables.filter((v) => v.sensitive).map((v) => v.value),
+  ]);
+  for (const variable of command.variables) {
+    if (!variable.sensitive || !variable.hcl || !variable.value.startsWith('"')) continue;
+    try {
+      const literal: unknown = JSON.parse(variable.value);
+      if (typeof literal === "string") secrets.add(literal);
+    } catch {
+      // HCL expressions are not necessarily JSON literals.
+    }
+  }
+  if (command.managementToken) secrets.add(command.managementToken);
+  const io = relay(command, secrets);
+  let created = false;
+  let close = () => {};
+  let stage = "preparation";
+  try {
+    if (
+      command.terraformVersion !== "1.17.3" ||
+      !/^run-[a-zA-Z0-9-]+$/.test(command.runId) ||
+      !/^ws-[a-zA-Z0-9-]+$/.test(command.workspaceId)
+    )
+      throw new Error("Invalid command");
+    await mkdir(root, { mode: 0o700 });
+    created = true;
+    const terraform = local ? process.env.LOCAL_TERRAFORM_PATH! : join(root, "terraform");
+    if (!local)
+      await execute("/bin/sh", ["/opt/runner/install.sh", command.terraformVersion], {
+        cwd: root,
+        env,
+        signal,
+      });
+    const version = await execute(terraform, ["version", "-json"], { cwd: root, env, signal });
+    const reported = JSON.parse(version.stdout) as { terraform_version: string; platform: string };
+    const platform = reported.platform;
+    if (!platform || reported.terraform_version !== command.terraformVersion)
+      throw new Error("Version mismatch");
+    const cwd = await materialize(command, root, await io.download("config", command.configDigest));
+    const saved = command.savedPlan;
+    const lock = join(cwd, ".terraform.lock.hcl");
+    const file = join(root, "saved.tfplan");
+    if (command.phase === "apply") {
+      if (!saved || saved.imageDigest !== command.imageDigest || saved.platform !== platform)
+        throw new Error("Runner pin changed");
+      await writeFile(file, await io.download("plan", saved.planDigest), privateFile);
+      const providerLock = await io.download("lock", saved.lockDigest);
+      if (providerLock.length > 0) await writeFile(lock, providerLock, { mode: 0o600 });
+    }
+
+    env.TF_HTTP_USERNAME = "run";
+    env.TF_HTTP_PASSWORD = command.token;
+    const inputs = variables(command, env);
+    close = await credentials(command, env, secrets);
+    const invoke = async (args: string[]) => {
+      signal.throwIfAborted();
+      const child = spawn(terraform, args, {
+        cwd,
+        env,
+        detached: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      const completed = once(child, "close");
+      let timeout: NodeJS.Timeout | undefined;
+      const stop = () => {
+        if (signal.reason === "force") kill(child.pid, "SIGKILL");
+        else {
+          kill(child.pid, "SIGINT");
+          timeout = setTimeout(() => kill(child.pid, "SIGKILL"), 10_000);
+        }
+      };
+      signal.addEventListener("abort", stop, { once: true });
+      let write = Promise.resolve();
+      const drain = async (stream: NodeJS.ReadableStream, name: string) => {
+        stream.setEncoding("utf8");
+        for await (const text of stream) {
+          write = write.then(() => io.log(String(text), false, name));
+          await write;
+        }
+      };
+      try {
+        const [[code]] = await Promise.all([
+          completed,
+          drain(child.stdout, "stdout"),
+          drain(child.stderr, "stderr"),
+        ]);
+        signal.throwIfAborted();
+        await io.log("", true);
+        await io.log("", true, "stderr");
+        return code;
+      } finally {
+        clearTimeout(timeout);
+        signal.removeEventListener("abort", stop);
+        kill(child.pid, "SIGKILL");
+        await completed;
+      }
+    };
+
+    if (command.phase === "apply")
+      await io.log(
+        "Terroir remote apply\nWorkspace " + command.workspaceId + "\nRun " + command.runId + "\n",
+      );
+    stage = "init";
+    if (
+      (await invoke([
+        "init",
+        "-no-color",
+        "-input=false",
+        "-lock=false",
+        ...(saved ? ["-lockfile=readonly"] : []),
+      ])) !== 0
+    )
+      throw new Error("Initialization failed");
+    const lockBytes = await readFile(lock).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+      return Buffer.alloc(0);
+    });
+    if (saved && digest(lockBytes) !== saved.lockDigest) throw new Error("Lock changed");
+
+    stage = command.phase;
+    if (command.phase === "apply") {
+      result.started = true;
+      try {
+        if ((await invoke(["apply", "-input=false", "-no-color", file])) !== 0)
+          throw new Error("Apply failed");
+      } catch (error) {
+        // A network failure may leave the only copy of a refused checkpoint
+        // here. Never promote it, and never follow a link from untrusted code.
+        const backup = await open(
+          join(cwd, "errored.tfstate"),
+          constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+        ).catch(() => null);
+        if (backup) {
+          try {
+            stage = "recovery upload";
+            const stat = await backup.stat();
+            if (stat.isFile() && stat.size <= 32 * 1024 * 1024) {
+              await io.stage(await backup.readFile());
+              stage = "apply";
+            }
+          } finally {
+            await backup.close();
+          }
+        }
+        throw error;
+      }
+    } else {
+      const { isDestroy, refreshOnly, refresh, minimalRefresh, targetAddrs, replaceAddrs } =
+        command.options;
+      const args = [
+        "plan",
+        "-input=false",
+        "-no-color",
+        "-lock=false",
+        "-detailed-exitcode",
+        "-out=" + file,
+      ];
+      if (isDestroy) args.push("-destroy");
+      if (refreshOnly) args.push("-refresh-only");
+      if (refresh === false) args.push("-refresh=false");
+      if (minimalRefresh) args.push("-minimal-refresh");
+      for (const target of targetAddrs ?? []) args.push("-target=" + target);
+      for (const target of replaceAddrs ?? []) args.push("-replace=" + target);
+      if (inputs.trim()) {
+        const path = join(root, "inputs.tfvars");
+        await writeFile(path, inputs, privateFile);
+        args.push("-var-file=" + path);
+      }
+      result.started = true;
+      const code = await invoke(args);
+      if (code !== 0 && code !== 2) throw new Error("Plan failed");
+      result.hasChanges = code === 2;
+      stage = "plan publication";
+      const { stdout } = await execute(terraform, ["show", "-json", file], {
+        cwd,
+        env,
+        signal,
+        maxBuffer: 32 * 1024 * 1024,
+      });
+      count(result, stdout);
+      const plan = await io.upload("plan", await readFile(file));
+      const json = await io.upload("plan-json", Buffer.from(stdout));
+      const provider = await io.upload("lock", lockBytes);
+      result.savedPlan = {
+        planKey: plan.key,
+        planDigest: plan.digest,
+        planJsonKey: json.key,
+        lockKey: provider.key,
+        lockDigest: provider.digest,
+        platform,
+        imageDigest: command.imageDigest,
+      };
+    }
+    result.exitCode = 0;
+  } catch {
+    result.error = signal.aborted ? "Runner stopped" : "Runner failed during " + stage;
+    await io.log(result.error + "\n", true).catch(() => {});
+  } finally {
+    close();
+    if (created) await rm(root, { recursive: true, force: true });
+  }
+  return result;
+}
