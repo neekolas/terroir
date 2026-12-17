@@ -4,7 +4,9 @@ import {
   type Attempt,
   type AttemptEvent,
   phaseTimeoutMs,
+  startupDeadline,
   type Phase,
+  type PhaseCommand,
   type PhaseResult,
   type PhaseSpec,
 } from "@terroir/runner-port";
@@ -79,7 +81,7 @@ export class RunnerDO extends DurableObject<Env> {
     return this.ctx.container!.getTcpPort(8080).fetch("http://container" + path, init);
   }
 
-  private async start(instance: PhaseSpec["instance"]) {
+  private async start(instance: PhaseSpec["instance"], deadline: number) {
     if (this.env.LOCAL_RUNNER_ORIGIN) return "local";
     const container = this.ctx.container;
     if (!container || !container.images.runner || container.running)
@@ -87,26 +89,28 @@ export class RunnerDO extends DurableObject<Env> {
     const image = container.images.runner;
     container.start({ image, instance: instance ?? "standard-1", enableInternet: true });
     await container.setInactivityTimeout(inactivity);
-    const until = Date.now() + 120_000;
-    for (
-      let delay = 100;
-      Date.now() < until && container.running;
-      delay = Math.min(2000, delay * 2)
-    ) {
-      const response = await this.request("/health").catch(() => null);
+    const until = Math.min(deadline, Date.now() + 120_000);
+    for (let delay = 100; container.running; delay = Math.min(2000, delay * 2)) {
+      const timeout = Math.min(requestTimeout, until - Date.now());
+      if (timeout <= 0) break;
+      const response = await this.request("/health", undefined, timeout).catch(() => null);
+      const remaining = until - Date.now();
+      if (remaining <= 0) break;
       if (response?.ok) return image;
-      await wait(delay);
+      await wait(Math.min(delay, remaining));
     }
     throw new Error("Runner did not become ready");
   }
 
-  private async prepare(spec: PhaseSpec, relaySecret: string) {
+  private async prepare(spec: PhaseSpec, relaySecret: string, phaseDeadline: number) {
     const { runId, workspaceId, phase, receiptId } = spec;
-    const expires = Date.now() + phaseTimeoutMs(spec) + 5 * 60_000;
+    const expires = phaseDeadline + 5 * 60_000;
     await this.ctx.storage.setAlarm(expires);
-    if (this.attempt()?.status !== "starting") throw new Error("Phase canceled");
+    const claim = this.attempt();
     const starting = Date.now();
-    const imageDigest = await this.start(spec.instance);
+    if (claim?.status !== "starting" || starting >= claim.startupDeadline)
+      throw new Error("Phase canceled or startup expired");
+    const imageDigest = await this.start(spec.instance, claim.startupDeadline);
     const startup = Date.now() - starting;
     if (this.attempt()?.status !== "starting") throw new Error("Phase canceled");
     // Only the daemon has both secrets. The phase token alone (also visible
@@ -120,20 +124,22 @@ export class RunnerDO extends DurableObject<Env> {
     // Compare the snapshot after resolving the provider. Epochs are unique, so
     // a transient grant enabled and then revoked cannot match the pinned set.
     if (
+      Date.now() >= claim.startupDeadline ||
       (providers.epoch && !spec.gatewayRevision.split(":").includes(providers.epoch)) ||
       !(await livePhase(this.env, workspaceId, runId, phase, receiptId)) ||
+      Date.now() >= claim.startupDeadline ||
       (await gatewayRevision(this.env, workspaceId)) !== spec.gatewayRevision
     )
       throw new Error("Inactive phase");
     return {
-      command: {
+      command: JSON.stringify({
         ...spec,
         origin: this.env.APP_ORIGIN,
         maxBodyBytes: requestLimit(this.env),
         imageDigest,
         providers,
         relaySecret,
-      },
+      } satisfies PhaseCommand),
       inputs: {
         startup,
         configKey: spec.configKey,
@@ -145,21 +151,10 @@ export class RunnerDO extends DurableObject<Env> {
     };
   }
 
-  private async startupFailed(receiptId: string) {
-    const result: PhaseResult = {
-      started: false,
-      exitCode: 1,
-      hasChanges: false,
-      resourceAdditions: 0,
-      resourceChanges: 0,
-      resourceDestructions: 0,
-      resourceImports: 0,
-      resourceReplacements: 0,
-      error: "Runner startup failed or authorization changed. Queue a fresh plan.",
-    };
-    if (!this.advance(receiptId, { type: "finish", result })) throw new Error("Phase canceled");
+  private async finishStartupFailure(next: Attempt | null) {
+    if (next?.status !== "finished") throw new Error("Phase canceled");
     await this.destroy();
-    return result;
+    return next.result;
   }
 
   async execute(spec: PhaseSpec): Promise<Outcome> {
@@ -178,33 +173,41 @@ export class RunnerDO extends DurableObject<Env> {
     // Claim before the first await. An eviction, timeout or lost response never
     // grants permission to send a second execute, including after a VM restart.
     const relaySecret = crypto.randomUUID();
-    if (!this.advance(receiptId, { type: "claim" })) throw new Error("Phase already claimed");
+    const phaseDeadline = spec.boundAt + phaseTimeoutMs(spec);
+    const cutoff = startupDeadline(spec.boundAt, phaseDeadline);
+    if (!this.advance(receiptId, { type: "claim", startupDeadline: cutoff }))
+      throw new Error("Phase already claimed");
     let prepared;
     try {
-      prepared = await this.prepare(spec, relaySecret);
+      if (!Number.isFinite(cutoff) || Date.now() >= cutoff) throw new Error("Startup expired");
+      prepared = await this.prepare(spec, relaySecret, phaseDeadline);
     } catch {
-      return this.startupFailed(receiptId);
+      return this.finishStartupFailure(this.advance(receiptId, { type: "startup-failed" }));
     }
-    // Keep dispatch outside prepare. An ambiguous POST can only be inspected.
+    // Authorize dispatch after the final lookup, even between inspection polls.
+    // An ambiguous POST can only be inspected.
     const inputs = { ...prepared.inputs, dispatchedAt: Date.now() };
-    if (!this.advance(receiptId, { type: "dispatch", inputs })) throw new Error("Phase canceled");
-    const sent = await this.request("/execute", JSON.stringify(prepared.command));
+    const next = this.advance(receiptId, { type: "dispatch", inputs });
+    if (next?.status !== "dispatched") return this.finishStartupFailure(next);
+    const sent = await this.request("/execute", prepared.command);
     if (!sent.ok) throw new Error("Runner refused dispatch");
     // The RunDO alarm owns reconciliation. One RPC must not stay open or
     // accumulate subrequests over the entire lifetime of an apply.
     return null;
   }
 
-  async inspect(receiptId: string, startupExpired = false): Promise<Outcome> {
+  async inspect(receiptId: string, deadline?: number): Promise<Outcome> {
     const current = this.attempt();
     if (current && current.receiptId !== receiptId) return null;
-    if (startupExpired && (!current || current.status === "starting")) {
+    if (!current || current.status === "starting") {
+      const cutoff = current?.startupDeadline ?? deadline;
+      if (cutoff === undefined || Date.now() < cutoff) return null;
       // Finish synchronously before a delayed claim or startup can dispatch.
       // Only a receipt that never crossed the POST fence can take this path.
-      if (!current && !this.advance(receiptId, { type: "claim" })) return null;
-      return this.startupFailed(receiptId);
+      if (!current && !this.advance(receiptId, { type: "claim", startupDeadline: cutoff }))
+        return null;
+      return this.finishStartupFailure(this.advance(receiptId, { type: "startup-failed" }));
     }
-    if (!current) return null;
     if (current.status === "finished") return current.result;
     if (current.status === "stopped") return "interrupted";
     if (current.status !== "dispatched") return null;
