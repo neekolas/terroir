@@ -32,6 +32,17 @@ import {
 
 const day = 86_400_000;
 
+function bootstrapScope(r: RunRecord) {
+  if (!r.bootstrap) return undefined;
+  return {
+    workspaceId: r.workspaceId,
+    ownerId: r.creator.id,
+    upgradeId: r.upgradeId,
+    configurationId: r.config.id,
+    digest: r.config.digest,
+  };
+}
+
 function deadline(receipt: Receipt) {
   return dispatchDeadline(receipt.dispatch, receipt.timeoutMinutes);
 }
@@ -128,6 +139,7 @@ export class RunDO extends DurableObject<Env> {
       "plan",
       record.plan.id,
       record.planOnly || record.savePlan,
+      bootstrapScope(record),
     );
     await this.ensureIndex(record);
     await this.wake();
@@ -165,7 +177,14 @@ export class RunDO extends DurableObject<Env> {
     (r.decisions ??= []).push({ actor, action: "confirmed", reason });
     this.save(r);
     await this.wake(30_000);
-    if (r.savePlan) await workspace(this.env, r.workspaceId).admit(r.id, "apply", r.apply.id);
+    if (r.savePlan)
+      await workspace(this.env, r.workspaceId).admit(
+        r.id,
+        "apply",
+        r.apply.id,
+        false,
+        bootstrapScope(r),
+      );
     await this.wake();
     return true;
   }
@@ -388,6 +407,7 @@ export class RunDO extends DurableObject<Env> {
         pins.generation,
         timeoutMinutes,
         r.bootstrap || variables.some((variable) => variable.sensitive),
+        bootstrapScope(r),
       );
       const active = this.activePreparation(job);
       if (!active) return;
@@ -564,6 +584,7 @@ export class RunDO extends DurableObject<Env> {
         phase,
         receipt.id,
         phase === "plan" && (r.planOnly || r.savePlan),
+        bootstrapScope(r),
       );
       if (grant.state === "closed") {
         this.fail("Queue admission expired.");

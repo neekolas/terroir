@@ -1,10 +1,17 @@
 import { grantDeadline } from "@terroir/domain";
-import { maintenanceEnabled } from "./gate";
+import { activeUpgrade, gate, maintenanceEnabled } from "./gate";
 import { Records } from "../records";
 import type { Env, Principal, Row } from "../platform";
 import type { StateHead } from "./snapshot";
 
 export type Phase = "plan" | "apply";
+type BootstrapScope = {
+  workspaceId: string;
+  upgradeId?: string;
+  configurationId: string;
+  digest?: string;
+  ownerId: string;
+};
 type AdmissionDecision =
   | { state: "waiting" }
   | { state: "closed" }
@@ -145,6 +152,36 @@ export class Admission extends Records {
       return decide(draining);
     });
   }
+  // Evaluate the same exception under both barriers. An upgraded run that
+  // loses its pin must never become an ordinary run after maintenance ends.
+  private guardExecution<T>(
+    runId: string,
+    scope: BootstrapScope | undefined,
+    decide: (policy: "open" | "paused" | "reject") => T,
+  ) {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const state = await gate(this.env)
+        .then((row) => ({ enabled: row.enabled, upgrade: scope && activeUpgrade(this.env, row) }))
+        .catch(() => null);
+      if (!state) return decide("paused");
+      if (scope) {
+        const { upgrade } = state;
+        if (scope.upgradeId || upgrade) {
+          const permitted =
+            upgrade &&
+            upgrade.phase === "configuring" &&
+            upgrade.id === scope.upgradeId &&
+            upgrade.workspaceId === scope.workspaceId &&
+            upgrade.ownerId === scope.ownerId &&
+            upgrade.runId === runId &&
+            upgrade.configurationId === scope.configurationId &&
+            upgrade.configDigest === scope.digest;
+          return decide(permitted ? "open" : "reject");
+        }
+      }
+      return decide(state.enabled ? "paused" : "open");
+    });
+  }
   protected get current() {
     return this.kv.get<StateHead>("state:head") ?? null;
   }
@@ -277,11 +314,19 @@ export class Admission extends Records {
     phase: Phase,
     receiptId: string,
     speculative = false,
+    bootstrap?: BootstrapScope,
   ): Promise<AdmissionDecision> {
-    return this.guardAdmission((draining) =>
+    return this.guardExecution(runId, bootstrap, (policy) =>
       this.tx<AdmissionDecision>(() => {
-        if (this.kv.get("state:deletion") || (speculative && phase !== "plan"))
+        if (
+          policy === "reject" ||
+          this.kv.get("state:deletion") ||
+          (speculative && phase !== "plan")
+        )
           return { state: "closed" };
+        // A late ordinary bootstrap request cannot claim the first writer
+        // position between the drain scan and the pinned upgrade run.
+        if (bootstrap && policy === "paused") return { state: "waiting" };
         this.sweep();
         if (!freshReceipt(receiptId) && !this.slot(receiptId)) return { state: "closed" };
         this.sql.exec(
@@ -304,7 +349,7 @@ export class Admission extends Records {
           return { state: "closed" };
         if (item.state === "dispatched") return { state: "granted", grantedAt: item.grantedAt };
         const granted =
-          !draining &&
+          policy === "open" &&
           !this.blocked &&
           (speculative ||
             (!this.holder && !this.recovery() && this.active?.receiptId === receiptId));
@@ -371,10 +416,12 @@ export class Admission extends Records {
     expectedGeneration: number,
     timeoutMinutes = 120,
     sensitiveInputs = false,
+    bootstrap?: BootstrapScope,
   ): Promise<DispatchDecision> {
-    return this.guardAdmission((draining) =>
+    return this.guardExecution(runId, bootstrap, (policy) =>
       this.tx<DispatchDecision>(() => {
-        if (this.generation() !== expectedGeneration) return { state: "rejected" };
+        if (policy === "reject" || this.generation() !== expectedGeneration)
+          return { state: "rejected" };
         const item = this.slot(receiptId);
         if (!item || item.runId !== runId || item.phase !== phase || item.expires <= Date.now())
           return { state: "rejected" };
@@ -387,7 +434,7 @@ export class Admission extends Records {
         // Speculative plans can sample a new head. An approved apply cannot.
         if (changed && !item.speculative) return { state: "rejected" };
         if (
-          draining ||
+          policy === "paused" ||
           changed ||
           item.state === "waiting" ||
           this.blocked ||

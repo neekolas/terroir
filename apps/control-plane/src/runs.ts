@@ -2,6 +2,7 @@ import { getObject, openSecret, openStreamedObject } from "./artifacts";
 import { audit } from "./events";
 import { requirePermission } from "./identity";
 import { fail, json, run, workspace, type App, type Ctx, type Row } from "./platform";
+import { upgradeForRequest } from "./state/gate";
 import { runner } from "./runner";
 import { signedUrl, verifySigned } from "./signed";
 import { defaultConfiguration, prepareRun, startRun } from "./runs/admission";
@@ -99,7 +100,11 @@ async function actionOptions(c: Ctx) {
   const reason = body?.reason ?? body?.comment ?? body?.data?.attributes?.comment;
   if (reason !== undefined && (typeof reason !== "string" || reason.length > 2048))
     fail(422, "Invalid action reason");
-  return { reason: reason?.trim() || undefined, manageTokens: bool(body ?? {}, "manage-tokens") };
+  return {
+    reason: reason?.trim() || undefined,
+    manageTokens: bool(body ?? {}, "manage-tokens"),
+    planDigest: body?.["plan-sha256"],
+  };
 }
 
 export function registerRuns(app: App) {
@@ -119,6 +124,20 @@ export function registerRuns(app: App) {
     )
       fail(422, "Workspace and configuration IDs required");
     await requirePermission(c, "runs:read", ws);
+    const upgrade = await upgradeForRequest(c);
+    const attrs = data?.attributes ?? {};
+    if (upgrade) {
+      if (ws !== upgrade.workspaceId || !cv || cv !== upgrade.configurationId)
+        fail(409, "Use the pinned upgrade workspace and configuration");
+      if (
+        Object.keys(attrs).some(
+          (name) => !["message", "auto-apply", "allow-empty-apply"].includes(name),
+        ) ||
+        !bool(attrs, "allow-empty-apply") ||
+        bool(attrs, "auto-apply")
+      )
+        fail(422, "Upgrade requires a full, manually approved run with allow-empty-apply");
+    }
     // The browser uses the last successful apply. The public API also
     // considers ordinary uploads, ordered by creation.
     const browser = new URL(c.req.url).pathname.startsWith("/api/internal/");
@@ -132,12 +151,23 @@ export function registerRuns(app: App) {
             data?.attributes?.["is-destroy"] === true ? c.var.principal : undefined,
           );
     const key = c.req.header("Idempotency-Key");
-    const runId = key
-      ? "run-" + (await sha256(JSON.stringify([c.var.principal.id, ws, key])))
-      : undefined;
+    const runId = upgrade
+      ? "run-" + (await sha256("terroir:upgrade:" + upgrade.id))
+      : key
+        ? "run-" + (await sha256(JSON.stringify([c.var.principal.id, ws, key])))
+        : undefined;
     return present(
       c,
-      await startRun(c.env, ws, c.var.principal, config, data?.attributes ?? {}, runId),
+      await startRun(
+        c.env,
+        ws,
+        c.var.principal,
+        config,
+        attrs,
+        runId,
+        undefined,
+        upgrade ?? undefined,
+      ),
       201,
     );
   });
@@ -167,7 +197,7 @@ export function registerRuns(app: App) {
     await requirePermission(c, "runs:read", r.workspaceId);
     if (!acceptsCaller(r, p)) fail(403, "This workflow did not create the run");
     if (action === "retry") return retry(c, r);
-    const { reason, manageTokens } = await actionOptions(c);
+    const { reason, manageTokens, planDigest } = await actionOptions(c);
     if (manageTokens) {
       if (action !== "apply" || !r.bootstrap)
         fail(422, "Only bootstrap approvals can delegate token management");
@@ -178,6 +208,20 @@ export function registerRuns(app: App) {
       await requirePermission(c, r.bootstrap ? "owner" : "apply", r.workspaceId);
       if (r.bootstrap && p.kind !== "user") fail(403, "Owner approval required");
       if (action === "apply") {
+        const upgrade = await upgradeForRequest(c);
+        if (upgrade || r.upgradeId) {
+          if (
+            !upgrade ||
+            upgrade.id !== r.upgradeId ||
+            upgrade.runId !== r.id ||
+            upgrade.workspaceId !== r.workspaceId ||
+            upgrade.configurationId !== r.config.id ||
+            upgrade.configDigest !== r.config.digest ||
+            typeof planDigest !== "string" ||
+            planDigest !== r.plan.result?.savedPlan?.planDigest
+          )
+            fail(409, "Review and approve the exact upgrade plan");
+        }
         if (c.env.REQUIRE_APPROVAL_COMMENT === "true" && !reason)
           fail(422, "An approval comment is required.");
         if (

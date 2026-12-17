@@ -29,12 +29,14 @@ interface Activation {
   projectId: string;
 }
 
+// Bootstrap installs the gateway. It must never rely on that Worker, even
+// when a stale activation exists while the core runs a newer release.
 function activation(env: Env, workspaceId: string, phase: Phase) {
   return primary(env)
     .prepare(
       `SELECT g.digest, g.epoch, w.project_id AS projectId
      FROM gateway_grants g JOIN workspaces w ON w.id=g.workspace_id
-     WHERE w.delete_token IS NULL AND g.workspace_id=? AND g.phase=? AND g.digest IS NOT NULL`,
+     WHERE w.bootstrap=0 AND w.delete_token IS NULL AND g.workspace_id=? AND g.phase=? AND g.digest IS NOT NULL`,
     )
     .bind(workspaceId, phase)
     .first<Activation>();
@@ -43,7 +45,8 @@ function activation(env: Env, workspaceId: string, phase: Phase) {
 export async function gatewayRevision(env: Env, workspaceId: string) {
   const rows = await primary(env)
     .prepare(
-      "SELECT epoch FROM gateway_grants WHERE workspace_id=? AND digest IS NOT NULL ORDER BY phase",
+      `SELECT g.epoch FROM gateway_grants g JOIN workspaces w ON w.id=g.workspace_id
+       WHERE w.bootstrap=0 AND g.workspace_id=? AND g.digest IS NOT NULL ORDER BY g.phase`,
     )
     .bind(workspaceId)
     .all<{ epoch: string }>();
@@ -103,7 +106,7 @@ export async function enable(env: Env, workspaceId: string, phase: Phase, digest
   const reserved = await db
     .prepare(
       `INSERT INTO gateway_grants(workspace_id,phase,epoch)
-       SELECT id,?,? FROM workspaces WHERE delete_token IS NULL AND id=? AND project_id=?
+       SELECT id,?,? FROM workspaces WHERE bootstrap=0 AND delete_token IS NULL AND id=? AND project_id=?
      ON CONFLICT(workspace_id,phase) DO UPDATE SET epoch=excluded.epoch WHERE digest IS NULL`,
     )
     .bind(phase, epoch, workspaceId, grant.projectId)
@@ -121,7 +124,7 @@ export async function enable(env: Env, workspaceId: string, phase: Phase, digest
   const enabled = await primary(env)
     .prepare(
       `UPDATE gateway_grants SET digest=? WHERE workspace_id=? AND phase=? AND epoch=?
-      AND EXISTS(SELECT 1 FROM workspaces WHERE delete_token IS NULL AND id=? AND project_id=?)`,
+      AND EXISTS(SELECT 1 FROM workspaces WHERE bootstrap=0 AND delete_token IS NULL AND id=? AND project_id=?)`,
     )
     .bind(digest, workspaceId, phase, epoch, workspaceId, grant.projectId)
     .run();

@@ -3,6 +3,7 @@ import { getObject, putObject } from "../artifacts";
 import { audit } from "../events";
 import { requirePermission } from "../identity";
 import { ApiError, fail, id, json, workspace, type App, type Row } from "../platform";
+import { claimUpgradeConfig, currentUpgrade, upgradeForRequest } from "../state/gate";
 import { signedUrl, verifySigned } from "../signed";
 import { deadline, writeConfiguration, acceptConfiguration } from "./configuration-store";
 import {
@@ -123,26 +124,48 @@ export function registerConfiguration(app: App) {
     const info = await remoteWorkspace(c.env, ws);
     if (speculative && (info.bootstrap || !info.speculativeEnabled || provisional))
       fail(422, "Speculative configuration not permitted");
-    const cvId = id("cv") + "-" + ws;
-    const store = workspace(c.env, ws);
-    const cv: Configuration = {
-      id: cvId,
-      ordinal: await store.reserveConfiguration(),
-      workspaceId: ws,
-      creator: c.var.principal.id,
-      createdAt: new Date().toISOString(),
-      speculative,
-      provisional,
-      autoQueue,
-      configKey: "config/" + ws + "/" + cvId + ".tar.gz",
-    };
-    await writeConfiguration(c.env, cv);
+    const upgrade = await upgradeForRequest(c);
+    if (
+      upgrade &&
+      (!info.bootstrap ||
+        ws !== upgrade.workspaceId ||
+        autoQueue ||
+        !provisional ||
+        !upgrade.configDigest)
+    )
+      fail(422, "Upgrade requires a provisional bootstrap archive without automatic queueing");
+
+    // The immutable reservation must exist before we pin its ID. A lost response
+    // can then reissue the owner's signed URL without changing the digest or TTL.
+    let cv: Configuration;
+    if (upgrade?.configurationId) {
+      cv = await configuration(c.env, upgrade.configurationId);
+      if (cv.upgradeId !== upgrade.id || cv.workspaceId !== ws || cv.creator !== upgrade.ownerId)
+        fail(409, "Configuration belongs to another upgrade");
+    } else {
+      const cvId = id("cv") + "-" + ws;
+      cv = {
+        id: cvId,
+        ordinal: await workspace(c.env, ws).reserveConfiguration(),
+        workspaceId: ws,
+        creator: c.var.principal.id,
+        createdAt: new Date().toISOString(),
+        speculative,
+        provisional,
+        autoQueue,
+        configKey: "config/" + ws + "/" + cvId + ".tar.gz",
+        upgradeId: upgrade?.id,
+      };
+      await writeConfiguration(c.env, cv);
+    }
+    if (upgrade) await claimUpgradeConfig(c.env, upgrade, cv.id);
     await indexReference(c.env, ws, {
       collection: "configurations",
       id: cv.id,
       ordinaryOrdinal: speculative || provisional ? null : cv.ordinal,
     });
-    // The signed upload URL belongs to this creation response alone.
+    if (cv.digest) return json(configurationResource(cv), 201);
+    // Only creation responses expose upload URLs.
     const remaining = deadline(cv) - Math.floor(Date.now() / 1000);
     if (remaining <= 0) fail(410, "Configuration upload expired");
     const url = await signedUrl(
@@ -188,13 +211,28 @@ export function registerConfiguration(app: App) {
     if (signed.id !== cv.creator) fail(403, "Not the configuration owner");
     const permission = cv.speculative ? "plan" : "queue";
     await authorize(c.env, signed, permission, cv.workspaceId);
+    const bytes = await archive(c.req.raw);
+    const digest = await sha256(bytes);
     const check = async () => {
       const actor = await verifySigned(c);
       await authorize(c.env, actor, permission, cv.workspaceId);
+      const upgrade = await currentUpgrade(c.env);
+      if (cv.upgradeId || upgrade) {
+        if (
+          !upgrade ||
+          upgrade.phase !== "configuring" ||
+          upgrade.id !== cv.upgradeId ||
+          actor.kind !== "user" ||
+          !actor.owner ||
+          actor.id !== upgrade.ownerId ||
+          upgrade.workspaceId !== cv.workspaceId ||
+          upgrade.configurationId !== cv.id ||
+          upgrade.configDigest !== digest
+        )
+          fail(409, "Upload does not match the active upgrade");
+      }
       return actor;
     };
-    const bytes = await archive(c.req.raw);
-    const digest = await sha256(bytes);
     await check();
     if (cv.digest && cv.digest !== digest) fail(409, "Configuration is immutable");
     if (!cv.digest) {

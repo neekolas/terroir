@@ -1,4 +1,5 @@
 import { initialRun } from "@terroir/domain";
+import { claimUpgradeRun, type Upgrade } from "../state/gate";
 import { sweepConfigurations } from "./configuration-store";
 import { sealSecret } from "../artifacts";
 import { fail, id, run, workspace, type Env, type Principal, type Row } from "../platform";
@@ -156,14 +157,29 @@ export async function startRun(
   attrs: Row,
   runId = id("run"),
   automation?: Automation,
+  upgrade?: Upgrade,
 ) {
   const record = await prepareRun(env, ws, creator, config, attrs, runId, automation);
+  if (upgrade) {
+    if (
+      !record.bootstrap ||
+      record.workspaceId !== upgrade.workspaceId ||
+      record.creator.id !== upgrade.ownerId ||
+      record.config.upgradeId !== upgrade.id ||
+      record.config.id !== upgrade.configurationId ||
+      record.config.digest !== upgrade.configDigest
+    )
+      fail(409, "Run does not match the pinned bootstrap configuration");
+    await claimUpgradeRun(env, upgrade, runId);
+    record.upgradeId = upgrade.id;
+  }
   const actor = run(env, runId);
   if (!(await actor.start(record))) {
     const old = await actor.snapshot();
     if (
       !old ||
       old.workspaceId !== ws ||
+      old.upgradeId !== upgrade?.id ||
       old.creator.id !== creator.id ||
       old.config.id !== config.id
     )

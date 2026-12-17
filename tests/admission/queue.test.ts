@@ -704,3 +704,54 @@ test.each(["before", "after"])(
     }
   },
 );
+
+// Owner: execution. Reopening admission or losing an upgrade pin between
+// the workspace grant and the Workflow dispatch cannot revive the old run.
+test("only the pinned bootstrap plan and apply cross the maintenance barrier", async () => {
+  using db = new DatabaseSync(":memory:");
+  const { env, open } = workspaceHost(db);
+  env.TERROIR_VERSION = "0.0.2";
+  const scope = {
+    workspaceId: "ws-1",
+    ownerId: "owner",
+    configurationId: "cv-1",
+    digest: await sha256("config"),
+    upgradeId: "upgrade-1",
+  };
+  const run = id("run");
+  const plan = id("receipt") + "-" + Date.now();
+  const apply = id("receipt") + "-" + Date.now();
+  const upgrade = {
+    phase: "configuring",
+    revision: 1,
+    release: env.TERROIR_VERSION,
+    id: scope.upgradeId,
+    runId: run,
+    configurationId: scope.configurationId,
+    workspaceId: scope.workspaceId,
+    ownerId: scope.ownerId,
+    configDigest: scope.digest,
+  };
+  db.prepare("UPDATE deployment_gate SET enabled=1, revision=1, active_upgrade=?").run(
+    JSON.stringify(upgrade),
+  );
+  const q = open();
+  assert.equal((await q.admit(id("run"), "plan", plan, false, scope)).state, "closed");
+  assert.equal(
+    (await q.admit(run, "plan", plan, false, { ...scope, digest: await sha256("other") })).state,
+    "closed",
+  );
+  assert.equal((await q.admit(run, "plan", plan, false, scope)).state, "granted");
+  assert.equal(
+    (await q.dispatch(run, "plan", plan, null, "token", 0, 60, true, scope)).state,
+    "dispatched",
+  );
+  assert(q.transfer(run, plan, apply));
+  assert.equal((await q.admit(run, "apply", apply, false, scope)).state, "granted");
+  db.exec("UPDATE deployment_gate SET enabled=0,revision=2,active_upgrade=NULL");
+  assert.equal(
+    (await open().dispatch(run, "apply", apply, null, "token", 0, 60, true, scope)).state,
+    "rejected",
+  );
+  assert.equal(q.livePhase(run, "apply", apply), false);
+});

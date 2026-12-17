@@ -153,6 +153,10 @@ export async function phaseData(env: Env, r: RunRecord, p: Principal, phase: Pha
       status,
       "has-changes": !!result?.hasChanges,
       "log-read-url": log,
+      "plan-sha256":
+        r.upgradeId && p.kind === "user" && p.owner && phase === "plan"
+          ? result?.savedPlan?.planDigest
+          : undefined,
       "logs-incomplete": !!result?.logsIncomplete,
       "timing-ms": result?.timing,
       "resource-additions": result?.resourceAdditions ?? 0,
