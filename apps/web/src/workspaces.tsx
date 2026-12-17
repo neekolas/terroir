@@ -240,7 +240,7 @@ export function Workspaces({ project }: { project?: string }) {
     ...(session.principal.owner
       ? {
           "Awaiting approval": (w: (typeof rows)[number]) =>
-            w.attributes["current-run-status"] === "planned",
+            ["planned", "planned_and_saved"].includes(String(w.attributes["current-run-status"])),
         }
       : { Local: (w: (typeof rows)[number]) => w.attributes["execution-mode"] === "local" }),
     Drifted: (w) => w.attributes["drift-status"] === "drifted",
@@ -248,7 +248,7 @@ export function Workspaces({ project }: { project?: string }) {
     "Auto-apply": (w) => !!w.attributes["auto-apply"],
   };
   const shown = rows
-    .filter(filters[filter])
+    .filter(filters[filter] ?? filters["All workspaces"])
     .filter((w) =>
       matches(
         search,
@@ -258,14 +258,18 @@ export function Workspaces({ project }: { project?: string }) {
         w.attributes["tag-names"],
         rel(w, "current-run"),
       ),
-    );
+    )
+    .sort((a, b) => a.attributes.name.localeCompare(b.attributes.name));
   return (
     <>
       <Head
         title={current?.attributes.name ?? "Workspaces"}
         description={
           current?.attributes.description ||
-          session.organization + " · " + projects.length + " projects"
+          session.organization +
+            " · " +
+            projects.length +
+            (projects.length === 1 ? " project" : " projects")
         }
       >
         {organization?.attributes.permissions?.["can-create-project"] &&

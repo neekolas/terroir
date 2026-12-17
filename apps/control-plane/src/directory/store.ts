@@ -175,14 +175,15 @@ export async function deleteWorkspace(c: Ctx, row: Entry, safe: boolean) {
     );
   } else if (Boolean(row.safe_delete) !== safe) fail(409, "Retry the original deletion method.");
   const actor = workspace(c.env, row.id);
-  if (!(await actor.beginDelete(safe, token))) {
+  const conflict = await actor.beginDelete(safe, token);
+  if (conflict) {
     await db
       .prepare(
         "UPDATE workspaces SET delete_token=NULL,safe_delete=NULL WHERE id=? AND delete_token=?",
       )
       .bind(row.id, token)
       .run();
-    fail(409, "Workspace has resources, active operations or a lock.");
+    fail(409, conflict);
   }
   // A lost response may already have committed. Keep the fence on any
   // ambiguous outcome. Repeating DELETE resumes with the same token.

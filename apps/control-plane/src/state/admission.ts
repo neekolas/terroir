@@ -116,15 +116,16 @@ export class Admission extends Records {
   }
   beginDelete(safe: boolean, token: string) {
     return this.tx(() => {
-      if (this.kv.get("state:deletion") === token) return true;
+      if (this.kv.get("state:deletion") === token) return null;
+      if (this.holder) return "Workspace is locked.";
       if (
         this.busy() ||
-        (safe && this.current?.resourceCount) ||
         this.sql.exec("SELECT 1 FROM admission WHERE state!='closed' LIMIT 1").toArray().length
       )
-        return false;
+        return "Workspace is being processed.";
+      if (safe && this.current?.resourceCount) return "Workspace still has resources.";
       this.kv.put("state:deletion", token);
-      return true;
+      return null;
     });
   }
   abortDelete(token: string) {
