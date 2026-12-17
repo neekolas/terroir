@@ -112,8 +112,8 @@ The [credential adapter](../../apps/control-plane/src/identity/credentials.ts) r
 | Prefix | Principal and allowed use | Expiry and invalidation |
 | --- | --- | --- |
 | `tfc_u_` | User. Inherits active role, direct teams and valid group grants. | Personal tokens default to the 90-day maximum. CLI login issues a 90-day token. Deletion or member removal revokes access. |
-| `tfc_t_` | One team. Uses that team’s flags and grants independently of the person who created it. | Optional expiry. Named tokens coexist. Replacing the unnamed singleton, deleting a token or deleting the team revokes the corresponding bearer. |
-| `tfc_o_` | Organization automation. Administrative access to ordinary resources and team management. Excludes owner, audit and token administration privileges. | Optional expiry. One singleton. Replacement or deletion revokes the previous token. |
+| `tfc_t_` | One team. Uses that team’s flags and grants independently of the person who created it. | Defaults to two calendar years. Named tokens coexist. Replacing the unnamed singleton, deleting a token or deleting the team revokes the corresponding bearer. |
+| `tfc_o_` | Organization automation. Administrative access to ordinary resources and team management. Excludes owner, audit and token administration privileges. | Defaults to two calendar years. One singleton. Replacement or deletion revokes the previous token. |
 | `tfc_ci_` | Verified workflow job. Restricted to allowed v2 operations in one workspace. | 60–900 seconds. New proof required for a new bearer. A disabled, superseded or deleted trust rule invalidates the grant. |
 | `tfc_boot_` | Local installation. Initial provisioning with the `owner` capability but no `plan`, `queue`, `apply` or `tokens` capability. | Two hours maximum. A recorded revocation permanently blocks that hash. Expiration alone does not establish cutover. |
 | `tfc_mgmt_` | One post-cutover bootstrap phase. Provider reads for plan and allowlisted administration for apply. | Phase timeout plus five minutes at most. Requires a live receipt and is deleted at phase end. |
@@ -127,6 +127,12 @@ For database tokens, the wire value is `<prefix><id suffix>.<secret>`. The serve
 - Only a browser session can create a personal token through the user endpoint, for its own user. CLI authorization is a separate consent flow. A user can list and revoke their own tokens. An owner can also delete another user’s token by ID.
 - Creating or revoking team and organization credentials requires `tokens`. An owner’s browser has it. A personal owner token needs `manage-tokens=true` at creation. Owner CLI login includes it after consent. An approved bootstrap apply explicitly receives it in its capability set. There is no separate per-run switch. The provider can persist the generated secrets in Terraform state.
 - A singleton replacement deletes the old row and inserts the new one in one batch. On a lost response, inspect the inventory and rotate deliberately. Repeating a creation can invalidate a working credential.
+
+For new [team](https://developer.hashicorp.com/terraform/cloud-docs/api-docs/team-tokens) and [organization](https://developer.hashicorp.com/terraform/cloud-docs/api-docs/organization-tokens) tokens, omitting `expired-at` or sending `null` selects the two-year default. The [issuance query](../../apps/control-plane/src/identity/lifecycle.ts) uses the UTC creation time. February 29 advances to March 1 in a non-leap year. Explicit timestamps must be future RFC 3339 instants. Terroir stores whole seconds. An expired token stays visible for cleanup and fails authentication. Rotate older credentials with no expiry to adopt the default.
+
+The provider replaces tokens to change expiry. It uses `/api/v2/teams/:id/authentication-token` and `/api/v2/organizations/:org/authentication-token` for singletons. Named team tokens use the plural `authentication-tokens` collection for creation and `/api/v2/authentication-tokens/:id` for read and deletion. The latter also accepts personal token IDs. Duplicate team descriptions fail without replacing either token. Audit-trail token selectors are unsupported.
+
+For user-issued credentials, `relationships.created-by.data` identifies the issuing user. Bootstrap management records the issuing run privately and returns a null creator relationship. Older service tokens with no creator record also return null. A bootstrap plan can read team and organization token metadata for provider refresh.
 
 ### 5.3 Signed transfers
 

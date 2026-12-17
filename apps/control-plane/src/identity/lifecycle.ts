@@ -33,16 +33,20 @@ export const liveToken =
   "SELECT * FROM api_tokens WHERE id=? AND (expires IS NULL OR expires>unixepoch())";
 export const activeUserQuery =
   "SELECT * FROM users WHERE id=? AND disabled=0 AND subject IS NOT NULL";
-const issueBearer =
-  "INSERT INTO api_tokens(id,hash,kind,subject,expires,description,metadata) SELECT ?,?,?,?,?,?,?";
+const issueBearer = (expiry = "?") =>
+  `INSERT INTO api_tokens(id,hash,kind,subject,expires,description,metadata) SELECT ?,?,?,?,${expiry},?,?`;
+// Use the same UTC clock as created. SQLite, like Go's AddDate, rolls Feb 29
+// forward to March 1 if the target year has no leap day.
+const issueTeamOrOrg = issueBearer("coalesce(?,unixepoch('now','+2 years'))");
 export const issueToken = {
-  service: issueBearer + " RETURNING *",
-  team: issueBearer + " WHERE EXISTS (SELECT 1 FROM teams WHERE id=?) RETURNING *",
-  user: issueBearer + ` WHERE EXISTS (${activeUserQuery}) RETURNING *`,
+  service: issueBearer() + " RETURNING *",
+  organization: issueTeamOrOrg + " RETURNING *",
+  team: issueTeamOrOrg + " WHERE EXISTS (SELECT 1 FROM teams WHERE id=?) RETURNING *",
+  user: issueBearer() + ` WHERE EXISTS (${activeUserQuery}) RETURNING *`,
   // Redeem and consume in one transaction. Only the first contender can mint,
   // even if several readers have already verified the same challenge.
   oauth:
-    issueBearer +
+    issueBearer() +
     ` WHERE EXISTS (${activeUserQuery})
     AND EXISTS (SELECT 1 FROM oauth_authorization_codes
       WHERE hash=? AND user_id=? AND expires>unixepoch()) RETURNING *`,

@@ -1,3 +1,4 @@
+import { mediaType } from "@terroir/tfe-protocol";
 import { fail, json, type App, type Ctx, type Principal } from "../platform";
 import { body, checkOrg, list, now, object, string } from "./common";
 import { newToken, revalidate, type Token } from "./credentials";
@@ -16,65 +17,104 @@ export function userResource(p: Principal) {
     },
   };
 }
+type TokenKind = "team" | "organization" | "user";
+type TokenInfo = Omit<Token, "hash">;
+const inventory = `SELECT a.id,a.kind,a.subject,a.created,a.last_used,a.expires,a.description,a.metadata
+  FROM api_tokens a`;
+// The team uniqueness index treats NULL and '' as equal. Reserve a value
+// rejected by string() so go-tfe's explicit "" can coexist with the singleton.
+const emptyTeamDescription = "\n";
+
 const date = (timestamp: number | null) =>
-  timestamp ? new Date(timestamp * 1000).toISOString() : null;
-function resource(t: Token, raw?: string) {
+  timestamp === null ? null : new Date(timestamp * 1000).toISOString();
+function resource(t: TokenInfo, raw?: string) {
+  const creator = t.kind === "user" ? t.subject : JSON.parse(t.metadata).createdBy;
   return {
     type: "authentication-tokens",
     id: t.id,
     attributes: {
-      description: t.description,
+      description: t.description === emptyTeamDescription ? "" : t.description,
       "created-at": date(t.created),
       "last-used-at": date(t.last_used),
       "expired-at": date(t.expires),
       token: raw,
     },
-    relationships: t.kind === "team" ? { team: { data: { type: "teams", id: t.subject } } } : {},
+    relationships: {
+      "created-by": { data: creator ? { type: "users", id: creator } : null },
+      team: t.kind === "team" ? { data: { type: "teams", id: t.subject } } : undefined,
+    },
   };
 }
-async function authorize(c: Ctx, kind: string, subject: string) {
-  const p = c.var.principal;
+async function authorize(c: Ctx, kind: Token["kind"], subject: string) {
   if (kind === "user") {
-    if (!(await revalidate(c.env, p))) fail(403, "Session is no longer active");
+    const p = await revalidate(c.env, c.var.principal);
+    if (!p) fail(403, "Session is no longer active");
     if (p.kind === "user" && p.id === subject && (!p.tokenId || c.req.method !== "POST")) return;
     if (p.kind === "user" && p.owner && c.req.method === "DELETE") return;
     fail(403, "Manage your own tokens from a browser session");
   }
   if (!["team", "organization"].includes(kind)) fail(403, "Token is not user-managed");
-  if (c.req.method === "GET" && p.kind === "management") return;
+  if (c.var.principal.kind === "management" && ["GET", "HEAD"].includes(c.req.method))
+    return requirePermission(c, "read");
   await requirePermission(c, "tokens");
 }
-async function create(
-  c: Ctx,
-  kind: "user" | "team" | "organization",
-  subject: string,
-  single: boolean,
-  text: string,
-) {
-  let data;
-  try {
-    data = text ? JSON.parse(text) : {};
-  } catch {
-    fail(400, "Invalid JSON");
-  }
-  const attrs = object(object(object(data).data ?? {}).attributes ?? {});
-  const description = single ? null : string(attrs.description);
-  const expiry = attrs["expired-at"]
-    ? Math.floor(Date.parse(string(attrs["expired-at"])) / 1000)
-    : kind === "user"
-      ? now() + 90 * 86400
-      : null;
+
+function expiration(kind: TokenKind, value: unknown) {
+  const current = now();
+  const personalLimit = current + 90 * 86400;
+  // The service-token default is evaluated at insertion, alongside created.
+  if (value === undefined || value === null) return kind === "user" ? personalLimit : null;
+  const text = string(value, 64);
+  const day =
+    /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(
+      text,
+    )?.[1];
+  const expiry = Math.floor(Date.parse(text) / 1000);
+  // Date.parse accepts local dates and normalizes invalid days into the next month.
   if (
-    expiry !== null &&
-    (!Number.isSafeInteger(expiry) ||
-      expiry <= now() ||
-      (kind === "user" && expiry > now() + 90 * 86400))
+    !day ||
+    !Number.isSafeInteger(expiry) ||
+    new Date(day).toISOString().slice(0, 10) !== day ||
+    expiry <= current ||
+    (kind === "user" && expiry > personalLimit)
   )
     fail(422, "Invalid expiration date");
+  return expiry;
+}
+
+async function create(c: Ctx, kind: TokenKind, subject: string, single: boolean, text: string) {
+  const data = text ? object(object(JSON.parse(text)).data) : {};
+  // go-tfe v1 sends an empty type. v2 sends the plural even for a singleton.
+  if (
+    data.type !== undefined &&
+    data.type !== "" &&
+    data.type !== "authentication-tokens" &&
+    !(single && data.type === "authentication-token")
+  )
+    fail(422, "Invalid token type");
+  const attrs = data.attributes === undefined ? {} : object(data.attributes);
+  let description = null;
+  if (single) {
+    if (attrs.description != null && attrs.description !== "")
+      fail(422, "Use the team token collection for named tokens");
+  } else if (kind === "team") {
+    description = attrs.description === "" ? emptyTeamDescription : string(attrs.description);
+  } else if (attrs.description != null) description = string(attrs.description);
+  const expiry = expiration(kind, attrs["expired-at"]);
+  const actor = c.var.principal;
+  const manage = attrs["manage-tokens"] === true;
+  if (manage && !(kind === "user" && actor.owner)) fail(403, "Token management scope denied");
   const session = c.var.db;
-  const issued = await newToken(session, kind, subject, expiry, description, {
-    tokens: kind === "user" && c.var.principal.owner && attrs["manage-tokens"] === true,
-  });
+  const issued = await newToken(
+    session,
+    kind,
+    subject,
+    expiry,
+    description,
+    actor.kind === "management"
+      ? { createdByRun: actor.id }
+      : { createdBy: actor.id, tokens: manage },
+  );
   const statements = single
     ? [
         session
@@ -87,8 +127,20 @@ async function create(
   try {
     records = await session.batch<Token>(statements);
   } catch (e) {
-    if (String(e).includes("UNIQUE constraint failed"))
-      fail(422, "Token description already exists");
+    if (kind === "team" && String(e).includes("named_team_tokens"))
+      return c.json(
+        {
+          errors: [
+            {
+              status: "422",
+              title: "invalid attributes",
+              detail: "Validation failed: Description has already been taken",
+            },
+          ],
+        },
+        422,
+        { "Content-Type": mediaType },
+      );
     throw e;
   }
   const created = records.at(-1)!.results[0];
@@ -97,9 +149,14 @@ async function create(
   response.headers.set("Cache-Control", "no-store");
   return response;
 }
-async function tokenEndpoint(c: Ctx, kind: "user" | "team" | "organization", single: boolean) {
+async function tokenEndpoint(c: Ctx, kind: TokenKind, single: boolean) {
   const subject = c.req.param("subject") ?? c.env.ORG_NAME;
-  if (kind === "organization") checkOrg(c);
+  if (kind === "organization") {
+    checkOrg(c);
+    // An unsupported audit-trails request must never rotate the org credential.
+    if (c.req.queries("token")?.some((token) => token !== "organization"))
+      fail(422, "Unsupported organization token type");
+  }
   const text = c.req.method === "POST" ? await body(c) : "";
   await authorize(c, kind, subject);
   if (
@@ -110,10 +167,11 @@ async function tokenEndpoint(c: Ctx, kind: "user" | "team" | "organization", sin
   if (c.req.method === "POST") return create(c, kind, subject, single, text);
   const { results } = await c.var.db
     .prepare(
-      "SELECT * FROM api_tokens WHERE kind=? AND subject=? AND (?=0 OR description IS NULL) ORDER BY created DESC,id",
+      inventory +
+        " WHERE kind=? AND subject=? AND (?=0 OR description IS NULL) ORDER BY created DESC,id",
     )
     .bind(kind, subject, Number(single))
-    .all<Token>();
+    .all<TokenInfo>();
   if (!single)
     return list(
       c,
@@ -122,14 +180,24 @@ async function tokenEndpoint(c: Ctx, kind: "user" | "team" | "organization", sin
   if (!results.length) fail(404, "Token not found");
   return tokenDetail(c, results[0]);
 }
-async function tokenDetail(c: Ctx, t: Token) {
-  await authorize(c, t.kind, t.subject);
+async function tokenDetail(c: Ctx, t: TokenInfo) {
   if (c.req.method === "DELETE") {
-    await c.var.db.prepare("DELETE FROM api_tokens WHERE id=?").bind(t.id).run();
+    // A replacement between lookup and deletion must survive.
+    const deleted = await c.var.db
+      .prepare("DELETE FROM api_tokens WHERE id=? RETURNING id")
+      .bind(t.id)
+      .first();
+    if (!deleted) fail(404, "Token not found");
     return c.body(null, 204);
   }
   return json(resource(t));
 }
+const teamSort = new Map([
+  ["team-name", "t.name COLLATE NOCASE"],
+  ["created-by", "json_extract(a.metadata,'$.createdBy')"],
+  ["expired-at", "a.expires"],
+  ["last-used-at", "a.last_used"],
+]);
 export function registerTokens(app: App) {
   app.get("/api/v2/account/details", (c) => json(userResource(c.var.principal)));
   for (const [path, kind, single] of [
@@ -144,11 +212,15 @@ export function registerTokens(app: App) {
   app.get("/api/v2/organizations/:org/team-tokens", async (c) => {
     checkOrg(c);
     await authorize(c, "team", "");
+    const sort = c.req.query("sort") ?? "team-name";
+    const column = teamSort.get(sort.replace(/^-/, ""));
+    if (!column) fail(400, "Invalid team token sort");
+    const order = sort.startsWith("-") ? "DESC" : "ASC";
     const { results } = await c.var.db
-      .prepare(`SELECT a.* FROM api_tokens a JOIN teams t ON t.id=a.subject
-   WHERE a.kind='team' AND instr(lower(t.name),lower(?))>0 ORDER BY t.name,a.id`)
+      .prepare(`${inventory} JOIN teams t ON t.id=a.subject
+   WHERE a.kind='team' AND instr(lower(t.name),lower(?))>0 ORDER BY ${column} ${order},a.id`)
       .bind(c.req.query("q") ?? "")
-      .all<Token>();
+      .all<TokenInfo>();
     return list(
       c,
       results.map((t) => resource(t)),
@@ -156,10 +228,11 @@ export function registerTokens(app: App) {
   });
   app.on(["GET", "DELETE"], "/api/v2/authentication-tokens/:id", async (c) => {
     const token = await c.var.db
-      .prepare("SELECT * FROM api_tokens WHERE id=?")
+      .prepare(inventory + " WHERE id=? AND kind IN ('team','user')")
       .bind(c.req.param("id"))
-      .first<Token>();
+      .first<TokenInfo>();
     if (!token) fail(404, "Token not found");
+    await authorize(c, token.kind, token.subject);
     return tokenDetail(c, token);
   });
   for (const path of ["/api/v1/admin/bootstrap/revoke", "/api/internal/bootstrap/revoke"]) {

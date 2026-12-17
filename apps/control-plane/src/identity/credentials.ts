@@ -69,7 +69,10 @@ export async function newToken(
     insert = session.prepare(issueToken.oauth).bind(...values, subject, codeHash, subject);
   else if (kind === "user" || kind === "team")
     insert = session.prepare(issueToken[kind]).bind(...values, subject);
-  else insert = session.prepare(issueToken.service).bind(...values);
+  else
+    insert = session
+      .prepare(kind === "organization" ? issueToken.organization : issueToken.service)
+      .bind(...values);
   return { tokenId, token, insert };
 }
 // The directory is authoritative for delegated roles. Access authenticates
