@@ -351,7 +351,7 @@ nav > small {
   margin: 0 10px 5px;
 }
 nav a,
-.commands a {
+.commands button {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -362,8 +362,8 @@ nav a,
   border-radius: 6px;
 }
 nav a:hover,
-.commands a:hover,
-.commands a.active {
+.commands button:hover,
+.commands button[aria-selected="true"] {
   background: var(--hover);
   color: var(--fg);
 }
@@ -708,10 +708,51 @@ body:has(dialog[open]) {
 dialog .search {
   width: 100%;
 }
+dialog[open]:has(> .palette) {
+  display: flex;
+  flex-direction: column;
+  margin-block: 9dvh auto;
+  max-height: 86dvh;
+}
+.palette {
+  min-height: 0;
+}
+.palette .search {
+  flex-shrink: 0;
+}
+.palette [role="status"] {
+  font-size: 12px;
+  color: var(--muted);
+}
 .commands {
-  max-height: 52vh;
+  max-height: 52dvh;
   overflow: auto;
+  overscroll-behavior: contain;
   gap: 2px;
+}
+.commands button {
+  flex-shrink: 0;
+  justify-content: space-between;
+  min-height: 44px;
+  border-color: transparent;
+  text-align: left;
+}
+.commands button[aria-selected="true"] {
+  border-color: var(--border);
+}
+.commands button span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.commands button span span {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+.commands small {
+  flex-shrink: 0;
 }
 .console {
   background: #08080a;
