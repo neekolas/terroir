@@ -102,7 +102,7 @@ export class WorkspaceDO extends Admission {
   // tfe_workspace_run treats one particular error as successful destruction.
   // Decide on a single actor turn, including pending and historical evidence.
   async canSkipEmptyDestroy(ws: string) {
-    // Older reservations can have only a manifest, archive or key envelope.
+    // An interrupted reservation can leave a manifest, archive or key envelope.
     // Check R2 first. A concurrent reservation marks the index before any
     // upload, so the final actor turn also covers races with this listing.
     const prior = await this.env.ARTIFACTS_BUCKET.list({ prefix: `config/${ws}/`, limit: 1 });
@@ -117,7 +117,6 @@ export class WorkspaceDO extends Admission {
         ![...this.kv.list({ prefix: "pending:", limit: 1 })].length &&
         !this.hasRecord("index:configurations") &&
         !this.hasRecord("index:runs") &&
-        ![...this.kv.list({ prefix: "record:cv-", limit: 1 })].length &&
         !this.hasRecord("configuration-publications") &&
         !this.hasRecord("latest-configuration") &&
         !this.hasRecord("committed-configuration"),

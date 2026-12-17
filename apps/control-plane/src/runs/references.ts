@@ -5,56 +5,28 @@ import type { Versioned } from "../records";
 type Collection = "runs" | "configurations";
 interface Page {
   ids: string[];
-  older?: string;
   total: number;
 }
 const capacity = 200;
 
-// The caller owns the intent. Zero is new, a positive ordinal is an attempt
-// with an unknown outcome, and absent means an older caller with no intent.
+// Zero is new. A positive ordinal is an attempt with an unknown outcome.
+// A concurrent alarm can finish the same append during any await.
 interface Cursor {
-  get position(): number | "done" | undefined;
+  get position(): number | "done";
   set position(ordinal: number);
 }
 
 function pageKey(ws: string, collection: Collection, end: number) {
   return "history/" + ws + "/" + collection + "/through-" + end;
 }
-async function lookup(env: Env, key: string) {
-  const bytes = await getObject(env, env.ARTIFACTS_BUCKET, key);
-  if (!bytes) return null;
-  return JSON.parse(new TextDecoder().decode(bytes)) as Page;
-}
-
-async function archived(env: Env, key: string) {
-  return (await lookup(env, key)) ?? fail(503, "History page unavailable");
-}
-
-async function contains(
-  env: Env,
-  ws: string,
-  collection: Collection,
-  page: Page,
-  ref: string,
-  position: number | undefined,
-) {
-  if (page.ids.includes(ref)) return true;
-  if (position !== undefined) {
-    if (!position || position > page.total - page.ids.length) return false;
-    const end = Math.ceil(position / capacity) * capacity;
-    const proof = await lookup(env, pageKey(ws, collection, end));
-    if (proof) {
-      if (proof.total !== end || proof.ids.length !== capacity) fail(503, "Invalid history page");
-      return proof.ids[end - position] === ref;
-    }
-  }
-  // Legacy attempts have no ordinal. During rollout an older writer may also
-  // have archived a known ordinal under a random key. Follow committed links.
-  while (page.older) {
-    page = await archived(env, page.older);
-    if (page.ids.includes(ref)) return true;
-  }
-  return false;
+// Only full pages are archived. Positions are one-based and IDs are newest first.
+async function archived(env: Env, ws: string, collection: Collection, position: number) {
+  const end = Math.ceil(position / capacity) * capacity;
+  const bytes = await getObject(env, env.ARTIFACTS_BUCKET, pageKey(ws, collection, end));
+  if (!bytes) fail(503, "History page unavailable");
+  const page: Page = JSON.parse(new TextDecoder().decode(bytes));
+  if (page.total !== end || page.ids.length !== capacity) fail(503, "Invalid history page");
+  return page;
 }
 
 export async function indexReference(
@@ -62,48 +34,53 @@ export async function indexReference(
   ws: string,
   collection: Collection,
   ref: string,
-  cursor?: Cursor,
+  cursor: Cursor,
 ) {
   const store = workspace(env, ws);
   const key = "index:" + collection;
   for (let attempt = 0; attempt < 12; attempt++) {
-    const position = cursor?.position;
+    const position = cursor.position;
     if (position === "done") return;
     const old: Versioned<Page> = await store.readRecord(key);
     const page = old.value ?? { ids: [], total: 0 };
-    if (await contains(env, ws, collection, page, ref, position)) return;
-    let older = page.older;
+    if (page.ids.includes(ref)) return;
+    if (position > 0 && position <= page.total - page.ids.length) {
+      const prior = await archived(env, ws, collection, position);
+      if (prior.ids[prior.total - position] === ref) return;
+    }
     if (page.ids.length === capacity) {
       // Only archive a full, already committed page. Competing writers copy
       // the same bytes to the same immutable key, never their proposed entry.
-      older = pageKey(ws, collection, page.total);
       await putObject(
         env,
         env.ARTIFACTS_BUCKET,
-        older,
+        pageKey(ws, collection, page.total),
         new TextEncoder().encode(JSON.stringify(page)),
       );
     }
     // A concurrent alarm can change our intent during any await. Persist the
     // proposed slot first. The CAS publishes both its occupant and the count.
-    if (cursor?.position !== position) continue;
+    if (cursor.position !== position) continue;
     const total = page.total + 1;
-    if (cursor) cursor.position = total;
+    cursor.position = total;
     const ids = page.ids.length === capacity ? [ref] : [ref, ...page.ids];
-    if (await store.compareAndSet(key, old.version, { ids, older, total })) return;
+    if (await store.compareAndSet(key, old.version, { ids, total })) return;
   }
   fail(503, "Concurrent workspace changes. Retry the request.");
 }
 
 // Capture one head so a concurrent append cannot shift offsets mid-scan.
-// The older links always point to immutable pages.
-export async function* referencePages(env: Env, ws: string, collection: Collection) {
+// Jump directly to the archive containing the requested position.
+export async function* referencePages(env: Env, ws: string, collection: Collection, offset = 0) {
   const index: Versioned<Page> = await workspace(env, ws).readRecord("index:" + collection);
-  let page = index.value;
-  while (page) {
-    yield page;
-    if (!page.older) return;
-    page = await archived(env, page.older);
+  if (!index.value) return;
+  const { ids, total } = index.value;
+  yield { ids: ids.slice(offset), total };
+  let position = total - Math.max(offset, ids.length);
+  while (position > 0) {
+    const page = await archived(env, ws, collection, position);
+    yield { ids: page.ids.slice(page.total - position), total };
+    position = page.total - capacity;
   }
 }
 
@@ -116,12 +93,10 @@ export async function references(
 ) {
   let total = 0;
   const ids: string[] = [];
-  for await (const page of referencePages(env, ws, collection)) {
-    total ||= page.total;
-    if (offset >= page.total) break;
-    ids.push(...page.ids.slice(offset, offset + limit - ids.length));
+  for await (const page of referencePages(env, ws, collection, offset)) {
+    total = page.total;
+    ids.push(...page.ids.slice(0, limit - ids.length));
     if (ids.length === limit) break;
-    offset = Math.max(0, offset - page.ids.length);
   }
   return { ids, total };
 }

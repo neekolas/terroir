@@ -39,10 +39,8 @@ async function stored(env: Env, ws: string, id: string) {
     env.ARTIFACTS_BUCKET,
     complete ? uploaded : key + ".pending.json",
   );
-  // Older workspaces may still have the original per-version record.
-  const cv: Configuration | null = bytes
-    ? JSON.parse(new TextDecoder().decode(bytes))
-    : (await read<Configuration>(workspace(env, ws), id)).value;
+  if (!bytes) fail(404, "Configuration not found");
+  const cv: Configuration = JSON.parse(new TextDecoder().decode(bytes));
   if (!cv || cv.workspaceId !== ws || cv.id !== id || cv.configKey !== key)
     fail(404, "Configuration not found");
   return cv;

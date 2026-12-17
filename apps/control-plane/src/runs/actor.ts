@@ -141,8 +141,6 @@ export class RunDO extends DurableObject<Env> {
   }
   async start(record: RunRecord) {
     if (this.snapshot()) return false;
-    // Zero distinguishes a fresh run from an interrupted pre-upgrade append.
-    this.ctx.storage.kv.put("index-attempt", 0);
     this.save(record);
     await this.wake(30_000);
     // Establish FIFO order before acknowledging creation. The alarm repeats
@@ -159,17 +157,17 @@ export class RunDO extends DurableObject<Env> {
   }
   private async ensureIndex(r: RunRecord) {
     const kv = this.ctx.storage.kv;
-    if (kv.get("indexed")) return;
-    await indexReference(this.env, r.workspaceId, "runs", r.id, {
-      get position(): number | "done" | undefined {
-        return kv.get("indexed") ? "done" : kv.get<number>("index-attempt");
+    const cursor = {
+      get position(): number | "done" {
+        return kv.get<number | "done">("index-attempt") ?? 0;
       },
       set position(ordinal: number) {
         kv.put("index-attempt", ordinal);
       },
-    });
-    kv.put("indexed", true);
-    kv.delete("index-attempt");
+    };
+    if (cursor.position === "done") return;
+    await indexReference(this.env, r.workspaceId, "runs", r.id, cursor);
+    kv.put("index-attempt", "done");
   }
   async confirm(actor: Principal, reason?: string, manageTokens = false) {
     const r = this.current();

@@ -228,7 +228,7 @@ test("a deferred apply keeps its approval across restart and resumes under the s
   assert.equal(await q.dispatch(run, "plan", plan, null, "proof", 0), "dispatched");
   assert.equal(q.transfer(run, plan, apply), true);
   const { ctx, work } = host(db);
-  ctx.storage.kv.put("indexed", true);
+  ctx.storage.kv.put("index-attempt", "done");
   ctx.storage.kv.put("run", {
     id: run,
     workspaceId: "ws-test",
