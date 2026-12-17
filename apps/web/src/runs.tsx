@@ -310,6 +310,11 @@ export function RunDetail({ workspace, id }: { workspace: Resource; id: string }
         const source = current === "plan" ? plan : apply;
         const incomplete = source?.attributes["logs-incomplete"] ?? a["logs-incomplete"] ?? false;
         const canApply = a.permissions?.["can-apply"];
+        const deadline = a["decision-deadline"];
+        const expired = deadline && Date.parse(deadline) <= Date.now();
+        const drift = a["drifted-resources"];
+        const driftCount = a["drifted-resource-count"];
+        const commentRequired = a["approval-required-comment"] === true;
         const recovery = a.recovery;
         return (
           <>
@@ -354,19 +359,29 @@ export function RunDetail({ workspace, id }: { workspace: Resource; id: string }
                       <p>This plan can no longer be applied.</p>
                     </Action>
                   )}
-                  {canApply && actions?.["is-confirmable"] && (
+                  {canApply && !expired && actions?.["is-confirmable"] && (
                     <Action
                       label="Confirm & apply"
                       primary
                       title={"Apply changes to " + workspace.attributes.name + "?"}
                       confirm={a["is-destroy"] ? workspace.attributes.name : undefined}
-                      submit={() => api(base + "apply", "POST", {})}
+                      submit={(form) =>
+                        api(base + "apply", "POST", { comment: text(form, "comment") })
+                      }
                     >
                       <code>{id}</code>
                       {plan && <Summary plan={plan} />}
                       <p>
                         Review this plan before approving. Applying changes can destroy resources.
                       </p>
+                      {deadline && <p>Decide by {when(deadline)}.</p>}
+                      <Field
+                        label={commentRequired ? "Approval comment" : "Approval comment (optional)"}
+                        name="comment"
+                        optional={!commentRequired}
+                        maxLength={2048}
+                        pattern=".*\S.*"
+                      />
                     </Action>
                   )}
                 </>
@@ -376,11 +391,42 @@ export function RunDetail({ workspace, id }: { workspace: Resource; id: string }
                 <div>
                   <code>{id}</code>
                   <p>Created {when(a["created-at"])}</p>
+                  {deadline && (
+                    <p className={expired ? "bad" : undefined}>
+                      {expired ? "Decision expired" : "Decide by"} {when(deadline)}
+                    </p>
+                  )}
                 </div>
                 {plan && <Summary plan={plan} />}
               </div>
             </Panel>
             {recovery && <Recovery workspace={workspace} run={run} recovery={recovery} />}
+            {driftCount !== undefined && driftCount > 0 && (
+              <Panel title={"Resource drift · " + driftCount}>
+                {drift?.length ? (
+                  <>
+                    <Table headers={["Address", "Type", "Changes"]}>
+                      {drift.map((resource) => (
+                        <tr key={resource.address}>
+                          <td>
+                            <code>{resource.address}</code>
+                          </td>
+                          <td>{resource.type}</td>
+                          <td>{resource.actions.join(", ")}</td>
+                        </tr>
+                      ))}
+                    </Table>
+                    {drift.length < driftCount && (
+                      <p className="pad">
+                        Showing {drift.length} of {driftCount} resources.
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  <p className="pad">Details unavailable.</p>
+                )}
+              </Panel>
+            )}
             <Panel
               title={
                 <>

@@ -404,7 +404,7 @@ export function LockButton({ item, force = false }: { item: Resource; force?: bo
           resources.
         </p>
       )}
-      {a.locked ? <p>Release the current lock on {a.name}.</p> : <Reason />}
+      {a.locked && !force ? <p>Release the current lock on {a.name}.</p> : <Reason />}
     </Action>
   );
 }
