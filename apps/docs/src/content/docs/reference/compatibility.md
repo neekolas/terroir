@@ -39,10 +39,12 @@ The upstream checks kept the original assertions. Adapted cases changed fixture 
 | Suite | Original setup passed / selected | Adapted setup passed / selected |
 | --- | ---: | ---: |
 | go-tfe | 1 / 2 | 110 / 111 |
-| Terraform provider for TFE | 1 / 1 | 104 / 104 |
+| Terraform provider for TFE | 1 / 1 | 136 / 137 |
 | Terraform cloud E2E | — | 25 / 27 |
 
 The SDK has one upstream skip and one failed assertion. The failed case expects a sensitive historical value in plaintext. Terroir returns `null` in output lists, following the [current API](https://developer.hashicorp.com/terraform/cloud-docs/api-docs/state-version-outputs). An authorized caller can still retrieve a sensitive value individually.
+
+One [provider assertion](https://github.com/hashicorp/terraform-provider-tfe/blob/v0.84.0/internal/provider/resource_tfe_workspace_test.go#L2081) expects new workspaces to share state with the entire organization. Terroir uses the [current private default](https://developer.hashicorp.com/terraform/cloud-docs/api-docs/workspaces#create-a-workspace). [Approve output consumers explicitly](/workspaces/variables/#share-outputs-from-core-network-with-api-dev).
 
 Two Terraform scenarios timed out waiting for an older tag migration prompt and plaintext variable overrides. Separate CLI checks verified the migrated state and final values. A tags-to-name case also failed once at workspace creation and passed on seven subsequent runs. Its initial failure remains unexplained.
 
