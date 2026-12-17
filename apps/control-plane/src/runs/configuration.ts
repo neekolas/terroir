@@ -148,7 +148,8 @@ export function registerConfiguration(app: App) {
       configKey: "config/" + ws + "/" + cvId + ".tar.gz",
     };
     await writeConfiguration(c.env, cv);
-    await indexReference(c.env, ws, "configurations", cvId);
+    // This POST just reserved a fresh ID. A subsequent POST gets a new ID.
+    await indexReference(c.env, ws, "configurations", cvId, { position: 0 });
     return json(await configurationResource(c.env, cv, c.var.principal), 201);
   });
   app.get(path, async (c) => {

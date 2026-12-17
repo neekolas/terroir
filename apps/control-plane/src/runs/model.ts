@@ -3,8 +3,7 @@ export { waiting, terminal } from "@terroir/domain";
 import { triggerAuthorization } from "../automation/lifecycle";
 import type { Versioned } from "../records";
 import type { Phase, PhaseOptions, PhaseResult } from "@terroir/runner-port";
-import { fail, id, run, workspace, type Env, type Principal, type Row } from "../platform";
-import { getObject, putObject } from "../artifacts";
+import { fail, run, workspace, type Env, type Principal, type Row } from "../platform";
 import { getWorkspace } from "../directory";
 import { can, canContinue } from "../identity";
 
@@ -191,62 +190,7 @@ export async function recordExpiry(env: Env, runId: string, receiptId: string, e
   return run(env, runId).recordExpiry(receiptId, expiresAt);
 }
 
-// Paginate immutable references separately from live records. A concurrent append
-// may leave an orphan segment but cannot publish an incomplete page.
-type Collection = "runs" | "configurations";
-interface Page {
-  ids: string[];
-  older?: string;
-  total: number;
-}
-export async function indexReference(env: Env, ws: string, collection: Collection, ref: string) {
-  const store = workspace(env, ws);
-  const key = "index:" + collection;
-  for (let attempt = 0; attempt < 12; attempt++) {
-    const old = await read<Page>(store, key);
-    const page = old.value ?? { ids: [], total: 0 };
-    if (page.ids.includes(ref)) return;
-    if (page.ids.length >= 200) {
-      const older = "history/" + ws + "/" + collection + "/" + id("page");
-      await putObject(
-        env,
-        env.ARTIFACTS_BUCKET,
-        older,
-        new TextEncoder().encode(JSON.stringify(page)),
-      );
-      page.older = older;
-      page.ids = [];
-    }
-    page.ids.unshift(ref);
-    page.total++;
-    if (await store.compareAndSet(key, old.version, page)) return;
-  }
-  fail(503, "Concurrent workspace changes. Retry the request.");
-}
-export async function references(
-  env: Env,
-  ws: string,
-  collection: Collection,
-  offset: number,
-  limit: number,
-) {
-  let page = (await read<Page>(workspace(env, ws), "index:" + collection)).value;
-  const total = page?.total ?? 0;
-  const ids: string[] = [];
-  while (page && ids.length < limit && offset < page.total) {
-    ids.push(...page.ids.slice(offset, offset + limit - ids.length));
-    offset = Math.max(0, offset - page.ids.length);
-    if (!page.older || ids.length === limit) break;
-    const bytes = await getObject(env, env.ARTIFACTS_BUCKET, page.older);
-    if (!bytes) fail(503, "History page unavailable");
-    page = JSON.parse(new TextDecoder().decode(bytes)) as Page;
-  }
-  return { ids, total };
-}
-export async function latestRunId(env: Env, ws: string): Promise<string | null> {
-  return (await references(env, ws, "runs", 0, 1)).ids[0] ?? null;
-}
-
+export { indexReference, latestRunId, references } from "./references";
 export { configuration } from "./configuration-store";
 
 export function bool(attrs: Row, key: string, fallback = false) {
