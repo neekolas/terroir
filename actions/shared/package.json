@@ -1,0 +1,16 @@
+{
+  "name": "@terroir/actions-shared",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.ts",
+    "check": "tsc -p .. && node build.ts --check"
+  },
+  "dependencies": {
+    "ignore": "7.0.8"
+  },
+  "devDependencies": {
+    "rolldown": "1.5.1",
+    "yaml": "2.9.1"
+  }
+}

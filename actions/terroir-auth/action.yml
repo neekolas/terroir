@@ -1,0 +1,39 @@
+name: Terroir Auth
+description: Obtain a short-lived workspace token using GitHub OIDC.
+inputs:
+  hostname:
+    description: Terroir hostname without scheme
+    required: true
+  organization:
+    description: Terroir organization name
+    required: true
+  workspace:
+    description: Target workspace name
+    required: true
+  permission:
+    description: Requested read, plan, queue or apply capability
+    default: "plan"
+  token-ttl:
+    description: Requested lifetime in seconds, from 60 through 900
+    default: "900"
+  export-tf-token:
+    description: Set TF_TOKEN for this hostname in subsequent job steps
+    default: "true"
+  cf-access-client-id:
+    description: Optional Cloudflare Access service token ID
+  cf-access-client-secret:
+    description: Optional Cloudflare Access service token secret
+outputs:
+  token:
+    description: Masked Terroir bearer token
+  token-id:
+    description: Audit token ID
+  expires-at:
+    description: UTC expiration timestamp
+  d1-bookmark:
+    description: Session bookmark returned by Terroir
+  tf-token-env-var:
+    description: Name of the exported Terraform token variable when enabled
+runs:
+  using: node24
+  main: dist/index.mjs

@@ -1,0 +1,82 @@
+name: Terroir Run
+description: Upload the triggering commit and run Terraform remotely with GitHub OIDC.
+inputs:
+  hostname:
+    description: Terroir hostname without scheme
+    required: true
+  organization:
+    description: Terroir organization name
+    required: true
+  workspace:
+    description: Target workspace name
+    required: true
+  working-directory:
+    description: Configuration directory relative to checkout
+    default: "."
+  mode:
+    description: speculative-plan, plan, apply or destroy
+    default: speculative-plan
+  auto-approve:
+    description: Confirm a protected main apply or destroy after planning
+    default: "false"
+  timeout-seconds:
+    description: Stop following after this many seconds and report incomplete
+    default: "1200"
+  comment-pr:
+    description: Publish counts and link on a same-repository pull request
+    default: "false"
+  comment-mode:
+    description: upsert, append or none
+    default: upsert
+  check-run:
+    description: Publish a completed GitHub Check Run
+    default: "false"
+  step-summary:
+    description: Write the job summary
+    default: "true"
+  var-file:
+    description: Committed .tfvars or .tfvars.json files relative to Terraform root, one per line
+  vars:
+    description: Run variables as KEY=VALUE, one per line
+  targets:
+    description: Resource addresses to target, one per line
+  replace:
+    description: Resource addresses to replace, one per line
+  message:
+    description: Run message prefix
+  token-ttl:
+    description: Requested lifetime in seconds, from 60 through 900
+    default: "900"
+  github-token:
+    description: Job token for optional comments and checks
+    default: "${{ github.token }}"
+  cf-access-client-id:
+    description: Optional Cloudflare Access service token ID
+  cf-access-client-secret:
+    description: Optional Cloudflare Access service token secret
+outputs:
+  run-id:
+    description: Created run ID
+  run-url:
+    description: Terroir run link
+  status:
+    description: Final observed run status or incomplete
+  has-changes:
+    description: Whether the plan detected changes
+  add-count:
+    description: Planned additions
+  change-count:
+    description: Planned changes
+  replace-count:
+    description: Planned replacements
+  destroy-count:
+    description: Planned deletions
+  plan-summary-markdown:
+    description: Counts, status and run link
+  outputs-json:
+    description: Current workspace outputs after apply, with sensitive values set to null
+runs:
+  using: node24
+  main: dist/index.mjs
+  post: dist/post.mjs
+  post-if: cancelled()
