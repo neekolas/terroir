@@ -42,6 +42,7 @@ Use a temporary home so the demo login stays separate from your normal Terraform
   demo_home=$(mktemp -d) || exit 1
   trap 'rm -rf -- "$demo_home"' EXIT
   export HOME="$demo_home"
+  mkdir -m 700 "$HOME/.terraform.d" || exit 1
   unset TF_CLI_CONFIG_FILE TF_WORKSPACE TF_DATA_DIR
   terraform login 127.0.0.1:PORT &&
     terraform init &&

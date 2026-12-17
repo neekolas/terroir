@@ -115,7 +115,7 @@ app.use("*", async (c, next) => {
     });
   }
   c.header("Cache-Control", "no-store");
-  c.header("Referrer-Policy", "no-referrer");
+  if (!c.res.headers.has("Referrer-Policy")) c.header("Referrer-Policy", "no-referrer");
   c.header("X-Content-Type-Options", "nosniff");
 });
 app.get("/api/internal/session", async (c) => {

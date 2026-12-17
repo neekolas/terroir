@@ -77,6 +77,10 @@ async function consent(c: Ctx) {
       {
         headers: {
           ...headers,
+          // no-referrer on the form makes Chromium send Origin: null for
+          // the consent POST. Send only the origin, never the PKCE query.
+          // The callback redirect retains no-referrer.
+          "Referrer-Policy": "strict-origin",
           "Content-Type": "text/html; charset=utf-8",
           "Content-Security-Policy":
             "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",

@@ -67,10 +67,14 @@ export function State({ item }: { item: Resource }) {
               rows.map((row) => (
                 <div className="line stack" key={row.id}>
                   <p>
-                    Serial #{row.attributes.serial} · {row.attributes["failure-reason"]}
+                    {row.attributes["diagnostic-only"]
+                      ? "Unverified backup"
+                      : "Serial #" + row.attributes.serial}{" "}
+                    · {row.attributes["failure-reason"]}
                   </p>
                   <code>
-                    {row.attributes.lineage} · {row.attributes["receipt-id"]}
+                    {row.attributes.lineage && row.attributes.lineage + " · "}
+                    {row.attributes["receipt-id"]}
                   </code>
                   {versions.data && (
                     <Tools version={row} item={item} head={versions.data[0]} staged edit={edit} />
@@ -251,11 +255,13 @@ function Tools({
       {staged && version.attributes.adoptable === false ? (
         <p>
           Adoption is unavailable.{" "}
-          {version.attributes["output-projection-too-large"] === true
-            ? "The outputs exceed the workspace limit. Download the checkpoint and review the outputs before repairing state."
-            : version.attributes.lineage
-              ? "Check the interrupted run and verify the executor has stopped."
-              : "This checkpoint has no lineage. Download it and reconcile the recorded resources with your cloud inventory."}
+          {version.attributes["diagnostic-only"] === true
+            ? "Terroir could not validate this file. Download it and check its contents against your infrastructure before repairing state."
+            : version.attributes["output-projection-too-large"] === true
+              ? "The outputs exceed the workspace limit. Download the checkpoint and review the outputs before repairing state."
+              : version.attributes.lineage
+                ? "Check the interrupted run and verify the executor has stopped."
+                : "This checkpoint has no lineage. Download it and reconcile the recorded resources with your cloud inventory."}
         </p>
       ) : (
         edit &&
