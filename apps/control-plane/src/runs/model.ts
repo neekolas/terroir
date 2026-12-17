@@ -49,6 +49,7 @@ export interface RunRecord extends RunState {
   createdAt: string;
   creator: Principal;
   admissionGeneration: number;
+  pendingPlanEvent?: true;
   decisions?: {
     actor: Principal;
     action: "confirmed" | "cancel" | "force-cancel" | "discard";
