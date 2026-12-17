@@ -1,3 +1,4 @@
+import { workspacePreset } from "@terroir/rbac";
 import { fail, id, json, type App, type Ctx, type Row } from "../platform";
 import { requirePermission } from "./authorization";
 import { list, object, payload, string } from "./common";
@@ -16,11 +17,17 @@ export function relationship(type: string, id: string) {
 function related(data: Row, key: string) {
   return string(object(object(object(data.relationships)[key]).data).id);
 }
+function expanded(g: Grant, target: Target): Row {
+  const grant = object(JSON.parse(g.attributes));
+  if (target === "workspace" && grant.access !== "custom")
+    return { ...grant, ...workspacePreset(grant.access) };
+  return grant;
+}
 function resource(g: Grant, target: Target) {
   return {
     id: g.id,
     type: "team-" + target + "s",
-    attributes: JSON.parse(g.attributes),
+    attributes: expanded(g, target),
     relationships: {
       team: relationship("teams", g.team_id),
       [target]: relationship(target + "s", g[(target + "_id") as "project_id" | "workspace_id"]!),
@@ -31,7 +38,17 @@ function choice(value: unknown, allowed: string[]) {
   if (typeof value !== "string" || !allowed.includes(value)) fail(422, "Invalid permission");
   return value;
 }
-function attributes(input: Row, target: Target) {
+function attributes(patch: Row, target: Target, current: Grant | null) {
+  // hashicorp/tfe sends only changed fields, including an empty object for an
+  // unchanged permission block. Preserve both nested siblings and explicit false.
+  const previous = current ? expanded(current, target) : {};
+  const input = { ...previous, ...patch };
+  function block(name: string) {
+    return {
+      ...object(previous[name] ?? {}),
+      ...(patch[name] === undefined ? {} : object(patch[name])),
+    };
+  }
   const access = choice(input.access, [
     "read",
     "write",
@@ -44,7 +61,7 @@ function attributes(input: Row, target: Target) {
       access,
       ...(target === "workspace" ? { "override-project": input["override-project"] === true } : {}),
     };
-  const rights = target === "project" ? object(input["workspace-access"]) : input;
+  const rights = target === "project" ? block("workspace-access") : input;
   const runs = choice(rights.runs ?? "read", ["read", "plan", "apply"]);
   const state = choice(rights["state-versions"] ?? "none", [
     "none",
@@ -57,7 +74,7 @@ function attributes(input: Row, target: Target) {
     runs,
     "state-versions": state,
     variables,
-    "sentinel-mocks": rights["sentinel-mocks"] ?? "none",
+    "sentinel-mocks": choice(rights["sentinel-mocks"] ?? "none", ["none", "read"]),
     "run-tasks": rights["run-tasks"] === true,
     "policy-overrides": rights["policy-overrides"] === true,
   };
@@ -68,7 +85,7 @@ function attributes(input: Row, target: Target) {
       "workspace-locking": rights["workspace-locking"] === true,
       "override-project": rights["override-project"] === true,
     };
-  const project = object(input["project-access"]);
+  const project = block("project-access");
   return {
     access,
     "workspace-access": {
@@ -81,7 +98,7 @@ function attributes(input: Row, target: Target) {
     "project-access": {
       settings: choice(project.settings ?? "read", ["read", "update", "delete"]),
       teams: choice(project.teams ?? "none", ["none", "read", "manage"]),
-      "variable-sets": project["variable-sets"] ?? "none",
+      "variable-sets": choice(project["variable-sets"] ?? "none", ["none", "read", "write"]),
     },
   };
 }
@@ -104,7 +121,7 @@ async function handle(c: Ctx, target: Target) {
   if (!(method === "GET" && c.var.principal.kind === "management")) {
     await requirePermission(
       c,
-      "manage-access",
+      method === "GET" ? "read-access" : "manage-access",
       target === "workspace" ? destination : undefined,
       target === "project" ? destination : undefined,
     );
@@ -125,15 +142,12 @@ async function handle(c: Ctx, target: Target) {
     return c.body(null, 204);
   }
   const teamId = current?.team_id ?? related(data, "team");
-  const props = attributes(
-    { ...(current && JSON.parse(current.attributes)), ...object(data.attributes) },
-    target,
-  );
+  const props = attributes(object(data.attributes), target, current);
   const serialized = JSON.stringify(props);
   const statement = current
     ? session
-        .prepare("UPDATE team_grants SET attributes=? WHERE id=? RETURNING *")
-        .bind(serialized, current.id)
+        .prepare("UPDATE team_grants SET attributes=? WHERE id=? AND attributes=? RETURNING *")
+        .bind(serialized, current.id, current.attributes)
     : session
         .prepare(
           "INSERT INTO team_grants(id,team_id," +
@@ -145,10 +159,13 @@ async function handle(c: Ctx, target: Target) {
   try {
     result = await statement.first<Grant>();
   } catch (error) {
-    if (String(error).includes("constraint failed")) fail(422, "Unknown team or duplicate grant");
+    if (String(error).includes("UNIQUE constraint failed"))
+      fail(422, "Team has already been assigned to this " + target);
+    if (String(error).includes("FOREIGN KEY constraint failed"))
+      fail(422, "Unknown team or target");
     throw error;
   }
-  if (!result) fail(404, "Grant not found");
+  if (!result) fail(409, "Grant changed. Reload and try again.");
   return json(resource(result, target), current ? 200 : 201);
 }
 export function registerGrants(app: App) {

@@ -99,7 +99,8 @@ function effective(
     return workspaceId && shared.has(workspaceId) ? new Set(["outputs"]) : new Set();
   }
   if (p.kind === "management") {
-    if (p.scope === "plan") return new Set(["read", "variables:read", "settings"]);
+    if (p.scope === "plan")
+      return new Set(["read", "variables:read", "variable-sets:read", "settings"]);
     return new Set([
       "read",
       "variables:read",
@@ -107,6 +108,12 @@ function effective(
       "owner",
       "settings",
       "tokens",
+      "read-access",
+      "delete-project",
+      "delete-workspace",
+      "move-workspaces",
+      "variable-sets:read",
+      "variable-sets:write",
       "manage-access",
       "admin",
       "create-workspaces",

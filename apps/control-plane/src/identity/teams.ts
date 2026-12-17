@@ -13,10 +13,11 @@ interface Member {
   id: string;
   email: string;
   subject: string | null;
-  owner: number;
 }
 async function guard(c: Ctx) {
   if (c.req.method === "GET" && c.var.principal.kind === "management") return;
+  // Only the configured owner or a provisioning grant may administer the
+  // organization directory. Project and workspace admins manage scoped grants.
   await requirePermission(c, "owner");
 }
 const links = (type: string, ids: string[]) => ({ data: ids.map((id) => ({ id, type })) });
@@ -54,11 +55,14 @@ function teamResource(t: Team, userIds: string[]) {
 async function directory(c: Ctx) {
   const session = c.var.db;
   const [members, teams, relations] = await session.batch<Row>([
-    session.prepare("SELECT id,email,owner,subject FROM users WHERE disabled=0 ORDER BY email"),
+    session.prepare("SELECT id,email,subject FROM users WHERE disabled=0 ORDER BY email"),
     session.prepare("SELECT * FROM teams ORDER BY name"),
-    session.prepare(`SELECT team_id,user_id FROM team_memberships UNION
-   SELECT t.id,u.id FROM users u JOIN json_each(u.groups_json) ug JOIN teams t JOIN json_each(t.groups_json) tg
-   WHERE u.disabled=0 AND u.groups_expiry>unixepoch() AND tg.value=ug.value`),
+    session.prepare(`SELECT team_id,user_id,max(direct) AS direct,max(inherited) AS inherited FROM (
+      SELECT team_id,user_id,1 AS direct,0 AS inherited FROM team_memberships UNION ALL
+      SELECT t.id,u.id,0,1 FROM users u JOIN json_each(u.groups_json) ug
+        JOIN teams t JOIN json_each(t.groups_json) tg ON tg.value=ug.value
+      WHERE u.disabled=0 AND u.groups_expiry>unixepoch()
+    ) GROUP BY team_id,user_id`),
   ]);
   const users = members.results as unknown as Member[];
   const groups = teams.results as unknown as Team[];
@@ -66,7 +70,13 @@ async function directory(c: Ctx) {
     relations.results.filter((r) => r.team_id === teamId).map((r) => String(r.user_id));
   const userTeams = (userId: string) =>
     relations.results.filter((r) => r.user_id === userId).map((r) => String(r.team_id));
-  return { users, groups, teamUsers, userTeams };
+  function source(teamId: string, userId: string) {
+    const link = relations.results.find((r) => r.team_id === teamId && r.user_id === userId);
+    if (!link) return null;
+    if (!link.direct) return "group";
+    return link.inherited ? "both" : "direct";
+  }
+  return { users, groups, teamUsers, userTeams, source };
 }
 async function teams(c: Ctx) {
   await guard(c);
@@ -162,7 +172,7 @@ async function members(c: Ctx) {
     );
   }
   if (c.req.method === "DELETE") {
-    if (!current || current.owner || current.email === c.env.OWNER_EMAIL.toLowerCase())
+    if (!current || current.email === c.env.OWNER_EMAIL.toLowerCase())
       fail(403, "Cannot remove the owner");
     await session.batch([
       session.prepare("UPDATE users SET disabled=1,groups_json='[]' WHERE id=?").bind(current.id),
@@ -199,14 +209,20 @@ async function members(c: Ctx) {
 async function relationships(c: Ctx) {
   await guard(c);
   const teamId = c.req.param("teamId")!;
-  const { users, groups, teamUsers, userTeams } = await directory(c);
+  const { users, groups, teamUsers, userTeams, source } = await directory(c);
   if (!groups.some((t) => t.id === teamId)) fail(404, "Team not found");
   const org = c.req.param("kind") === "organization-memberships";
   if (c.req.method === "GET") {
     const selected = users.filter((m) => teamUsers(teamId).includes(m.id));
     return list(
       c,
-      selected.map((m) => (org ? membership(c, m, userTeams(m.id)) : user(m))),
+      selected.map((m) => {
+        const entry = org ? membership(c, m, userTeams(m.id)) : user(m);
+        return {
+          ...entry,
+          attributes: { ...entry.attributes, "membership-source": source(teamId, m.id) },
+        };
+      }),
     );
   }
   const requested = identifiers((await payload(c)).data);
@@ -214,6 +230,11 @@ async function relationships(c: Ctx) {
   const writes = requested.map((key) => {
     const member = users.find((m) => m.id === key || (!org && m.email === key));
     if (!member) fail(422, "Member not found");
+    if (c.req.method === "DELETE" && source(teamId, member.id) === "group")
+      fail(
+        422,
+        "Membership comes from an identity provider group. Change the group or its team binding.",
+      );
     return session
       .prepare(
         c.req.method === "DELETE"

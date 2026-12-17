@@ -12,6 +12,12 @@ export type Capability =
   | "variables:read"
   | "settings"
   | "admin"
+  | "read-access"
+  | "delete-project"
+  | "delete-workspace"
+  | "move-workspaces"
+  | "variable-sets:read"
+  | "variable-sets:write"
   | "manage-access"
   | "create-workspaces"
   | "owner"
@@ -32,6 +38,12 @@ export const admin: Capability[] = [
   "variables:read",
   "settings",
   "admin",
+  "read-access",
+  "delete-project",
+  "delete-workspace",
+  "move-workspaces",
+  "variable-sets:read",
+  "variable-sets:write",
   "manage-access",
   "create-workspaces",
 ];
@@ -45,28 +57,43 @@ export function ciPermissions(scope: string): Capability[] {
   return permitted;
 }
 
+// The provider reads granular permissions even for fixed presets. Use the same
+// mapping on both the JSON:API representation and the authorization path.
+export function workspacePreset(access: unknown) {
+  const write = access === "write" || access === "maintain" || access === "admin";
+  return {
+    runs: write ? "apply" : access === "plan" ? "plan" : "read",
+    variables: write ? "write" : "read",
+    "state-versions": write ? "write" : "read",
+    "sentinel-mocks": write ? "read" : "none",
+    "workspace-locking": write,
+    "run-tasks": access === "admin",
+    "policy-overrides": false,
+  };
+}
+
 export function grantPermissions(grant: Attributes, projectOnly: boolean): Capability[] {
   const access = grant.access;
   if (access === "admin") return admin;
   const result: Capability[] = ["read"];
+  const inherited = grant["workspace-access"] as Attributes | undefined;
+  if (inherited?.move === true) result.push("move-workspaces");
   if (projectOnly) {
     const rights = grant["project-access"] as Attributes | undefined;
     if (access === "maintain" || rights?.settings === "update" || rights?.settings === "delete")
       result.push("settings");
-    if (
-      access === "maintain" ||
-      (grant["workspace-access"] as Attributes | undefined)?.create === true
-    )
-      result.push("create-workspaces");
+    if (rights?.settings === "delete") result.push("delete-project");
+    if (access === "maintain" || inherited?.create === true) result.push("create-workspaces");
+    if (rights?.teams === "read" || rights?.teams === "manage") result.push("read-access");
+    const sets = rights?.["variable-sets"];
+    if (sets === "read" || sets === "write") result.push("variable-sets:read");
+    if (sets === "write") result.push("variable-sets:write");
     if (rights?.teams === "manage") result.push("manage-access");
     return result;
   }
-  const custom = access === "custom";
-  const w = (grant["workspace-access"] ?? grant) as Attributes;
-  const write = access === "write" || access === "maintain";
-  const runs = custom ? w.runs : write ? "apply" : access;
-  const variables = custom ? w.variables : write ? "write" : "read";
-  const state = custom ? w["state-versions"] : write ? "write" : "read";
+  if (inherited?.delete === true) result.push("delete-workspace");
+  const w: Attributes = access === "custom" ? (inherited ?? grant) : workspacePreset(access);
+  const { runs, variables, "state-versions": state } = w;
   if (runs === "read" || runs === "plan" || runs === "apply") result.push("runs:read");
   if (runs === "plan" || runs === "apply") result.push("plan");
   if (runs === "apply") result.push("queue", "apply");
@@ -75,7 +102,7 @@ export function grantPermissions(grant: Attributes, projectOnly: boolean): Capab
   if (state === "read" || state === "write" || state === "read-outputs") result.push("outputs");
   if (state === "read" || state === "write") result.push("state:read");
   if (state === "write") result.push("state:write");
-  if (write || w["workspace-locking"] === true || w.locking === true) result.push("lock");
+  if (w["workspace-locking"] === true || w.locking === true) result.push("lock");
   if (access === "maintain") result.push("settings");
   return result;
 }
@@ -87,8 +114,14 @@ export interface Team {
 }
 export function resolve(teams: Team[], workspace?: string, project?: string): Set<Capability> {
   const permitted = new Set<Capability>();
-  function add(grant?: Attributes) {
-    if (grant) for (const action of grantPermissions(grant, !workspace)) permitted.add(action);
+  function add(grant?: Attributes, fromProject = false) {
+    if (!grant) return;
+    for (const action of grantPermissions(grant, !workspace)) {
+      // Moving a workspace changes its inherited permissions. A grant attached
+      // only to that workspace cannot authorize leaving its project.
+      if (action === "move-workspaces" && workspace && !fromProject) continue;
+      permitted.add(action);
+    }
   }
   for (const team of teams) {
     const flags = team.attributes["organization-access"] as Attributes | undefined;
@@ -96,7 +129,7 @@ export function resolve(teams: Team[], workspace?: string, project?: string): Se
     if (flags?.["manage-" + scope] === true) add({ access: "admin" });
     else if (flags?.["read-" + scope] === true) add({ access: "read" });
     const local = workspace ? team.workspaces.get(workspace) : undefined;
-    if (project && local?.["override-project"] !== true) add(team.projects.get(project));
+    if (project && local?.["override-project"] !== true) add(team.projects.get(project), true);
     add(local);
   }
   return permitted;
