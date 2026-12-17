@@ -1,0 +1,183 @@
+import type { Phase } from "@terroir/runner-port";
+import { workspaceResource } from "../directory";
+import { organization } from "../directory/resources";
+import { permissions } from "../identity";
+import { workspace, fail, json, type Ctx, type Env, type Principal, type Row } from "../platform";
+import { signedUrl } from "../signed";
+import { configurationResource } from "./configuration";
+import { authorize, getRun, terminal, waiting, type RunRecord } from "./model";
+
+const ref = (type: string, id: string) => ({ type, id });
+export const phaseId = (r: RunRecord, phase: Phase) =>
+  (phase === "plan" ? "plan-" : "apply-") + r.id.slice(4);
+export function toRunId(phase: Phase, identifier: string) {
+  if (!identifier.startsWith(phase + "-")) fail(404, "Unknown phase");
+  return "run-" + identifier.slice(phase.length + 1);
+}
+
+export async function resource(
+  env: Env,
+  r: RunRecord,
+  p: Principal,
+  allowed?: Awaited<ReturnType<typeof permissions>>,
+) {
+  const rights = allowed ?? (await permissions(env, p, r.workspaceId));
+  if (!rights.has("runs:read")) fail(403, "Cannot read run");
+  const canApprove =
+    rights.has(r.bootstrap ? "owner" : "apply") && (!r.bootstrap || p.kind === "user");
+  const canCancel =
+    rights.has(r.planOnly ? "plan" : "queue") && (p.kind !== "ci" || p.id === r.creator.id);
+  const pending = waiting(r) && !r.stop;
+  const recovery =
+    r.recovery && !r.recovery.retryId ? await workspace(env, r.workspaceId).recovery() : null;
+  const cancelable = !terminal(r) && !r.stop && !r[r.phase].result;
+  const force = !terminal(r) && !r[r.phase].result && (!r.stop || r.stop === "canceled");
+  return {
+    ...ref("runs", r.id),
+    attributes: {
+      "auto-apply": r.autoApply,
+      "allow-empty-apply": r.options.allowEmptyApply,
+      "created-at": r.createdAt,
+      "has-changes": !!r.plan.result?.hasChanges,
+      "is-destroy": r.options.isDestroy,
+      message: r.message,
+      "minimal-refresh": r.options.minimalRefresh,
+      "plan-only": r.planOnly,
+      refresh: r.options.refresh,
+      "refresh-only": r.options.refreshOnly,
+      "save-plan": r.savePlan,
+      "target-addrs": r.options.targetAddrs,
+      "replace-addrs": r.options.replaceAddrs,
+      "terraform-version": r.terraformVersion,
+      source: "tfe-api",
+      status: r.status,
+      "status-timestamps": r.timestamps,
+      "trigger-reason": r.automation ?? "manual",
+      error: r.error,
+      recovery:
+        recovery?.receiptId === r.recovery?.receiptId && recovery
+          ? { ...r.recovery, ...recovery }
+          : (r.recovery ?? null),
+      permissions: {
+        "can-apply": canApprove,
+        "can-cancel": canCancel,
+        "can-discard": canApprove,
+        "can-force-cancel": rights.has("admin"),
+        "can-force-execute": false,
+      },
+      actions: {
+        "is-cancelable": cancelable,
+        "is-force-cancelable": force,
+        "is-discardable": pending,
+        "is-confirmable": pending,
+      },
+    },
+    relationships: {
+      workspace: { data: ref("workspaces", r.workspaceId) },
+      "configuration-version": { data: ref("configuration-versions", r.config.id) },
+      plan: { data: ref("plans", phaseId(r, "plan")) },
+      apply: { data: r.planOnly ? null : ref("applies", phaseId(r, "apply")) },
+      "created-by": { data: r.creator.kind === "user" ? ref("users", r.creator.id) : null },
+      "confirmed-by": {
+        data: r.confirmedBy?.kind === "user" ? ref("users", r.confirmedBy.id) : null,
+      },
+      "policy-checks": { data: [] },
+      "task-stages": { data: [] },
+      "run-events": { data: [] },
+    },
+  };
+}
+export async function runResource(env: Env, id: string, p: Principal): Promise<Row> {
+  return resource(env, await getRun(env, id), p);
+}
+
+export async function phaseData(env: Env, r: RunRecord, p: Principal, phase: Phase) {
+  const receipt = r[phase];
+  const result = receipt.result;
+  const status = receipt.finishedAt
+    ? "finished"
+    : terminal(r)
+      ? r.status === "errored"
+        ? "errored"
+        : "canceled"
+      : receipt.started
+        ? "running"
+        : "pending";
+  const log =
+    p.kind !== "ci" && !r.expired
+      ? await signedUrl(env, "GET", "/logs/" + r.id + "/" + phase, p, 10800)
+      : undefined;
+  return {
+    ...ref(phase === "plan" ? "plans" : "applies", phaseId(r, phase)),
+    attributes: {
+      status,
+      "has-changes": !!result?.hasChanges,
+      "log-read-url": log,
+      "resource-additions": result?.resourceAdditions ?? 0,
+      "resource-changes": result?.resourceChanges ?? 0,
+      "resource-destructions": result?.resourceDestructions ?? 0,
+      "resource-replacements": result?.resourceReplacements ?? 0,
+      "resource-imports": result?.resourceImports ?? 0,
+      "status-timestamps": {
+        "started-at": receipt.started ? new Date(receipt.started).toISOString() : undefined,
+        "finished-at": receipt.finishedAt,
+      },
+    },
+  };
+}
+export async function phaseResource(
+  env: Env,
+  id: string,
+  p: Principal,
+  phase: Phase,
+): Promise<Row> {
+  const r = await getRun(env, id);
+  await authorize(env, p, "runs:read", r.workspaceId);
+  return phaseData(env, r, p, phase);
+}
+
+export async function present(
+  c: Ctx,
+  items: RunRecord | RunRecord[],
+  status = 200,
+  meta: Row = {},
+) {
+  const include = new Set(
+    new URL(c.req.url).searchParams
+      .getAll("include")
+      .flatMap((v) => v.replaceAll("_", "-").split(",")),
+  );
+  const wants = (field: string) =>
+    [...include].some((key) => key === field || key.startsWith(field + "."));
+  const included = new Map<string, Row>();
+  const allowed = new Map<string, ReturnType<typeof permissions>>();
+  const p = c.var.principal;
+  const list = Array.isArray(items) ? items : [items];
+  const data = await Promise.all(
+    list.map(async (r) => {
+      if (!allowed.has(r.workspaceId))
+        allowed.set(r.workspaceId, permissions(c.env, p, r.workspaceId));
+      const root = await resource(c.env, r, p, await allowed.get(r.workspaceId));
+      if (wants("created-by") && r.creator.kind === "user")
+        included.set(r.creator.id, {
+          type: "users",
+          id: r.creator.id,
+          attributes: { username: r.creator.name },
+        });
+      if (wants("workspace.organization") && !included.has("org"))
+        included.set("org", await organization(c));
+      if (wants("workspace") && !included.has(r.workspaceId))
+        included.set(r.workspaceId, await workspaceResource(c.env, r.workspaceId, p));
+      if (wants("configuration-version"))
+        included.set(r.config.id, await configurationResource(c.env, r.config, p));
+      for (const phase of ["plan", "apply"] as const)
+        if (include.has(phase) && (phase === "plan" || !r.planOnly))
+          included.set(phaseId(r, phase), await phaseData(c.env, r, p, phase));
+      return root;
+    }),
+  );
+  return json(Array.isArray(items) ? data : data[0], status, {
+    ...meta,
+    included: [...included.values()],
+  });
+}

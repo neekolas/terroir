@@ -1,0 +1,58 @@
+import { gatewayRevision } from "../gateway";
+import type { Phase } from "@terroir/runner-port";
+import { getWorkspace } from "../directory";
+import { canContinue } from "../identity";
+import { workspace, type Env } from "../platform";
+import { variableRevision } from "../variables";
+import { read, type RunRecord, type Pins } from "./model";
+
+export async function checkPins(env: Env, r: RunRecord, phase: Phase): Promise<Pins | null> {
+  const ws = await getWorkspace(env, r.workspaceId);
+  if (
+    !ws ||
+    ws.executionMode !== "remote" ||
+    ws.bootstrap !== r.bootstrap ||
+    ws.terraformVersion !== r.terraformVersion ||
+    ws.workingDirectory !== r.workingDirectory ||
+    (r.options.isDestroy && !ws.allowDestroyPlan)
+  )
+    return null;
+  if (r.planOnly && !r.automation && !ws.speculativeEnabled) return null;
+  if (r.bootstrap && (r.automation || r.autoApply || r.planOnly)) return null;
+  if (phase === "apply") {
+    if (!r.automation || !r.autoApply) {
+      if (
+        !r.confirmedBy ||
+        !(await canContinue(env, r.confirmedBy, r.bootstrap ? "owner" : "apply", ws.id))
+      )
+        return null;
+    }
+  } else if (
+    !r.automation &&
+    !(await canContinue(env, r.creator, r.planOnly ? "plan" : "queue", ws.id))
+  )
+    return null;
+  const store = workspace(env, ws.id);
+  if (r.automation && (await read<string>(store, "committed-configuration")).value !== r.config.id)
+    return null;
+  const head = await store.head();
+  const pins = {
+    gateway: await gatewayRevision(env, ws.id),
+    head: head ? { id: head.id, lineage: head.lineage, serial: head.serial } : null,
+    variables: await variableRevision(env, ws.id),
+  };
+  if (phase === "apply") {
+    const old = r.pins;
+    if (
+      !old ||
+      pins.gateway !== old.gateway ||
+      pins.variables !== old.variables ||
+      pins.head?.id !== old.head?.id ||
+      pins.head?.serial !== old.head?.serial ||
+      pins.head?.lineage !== old.head?.lineage ||
+      !r.plan.result?.savedPlan
+    )
+      return null;
+  }
+  return pins;
+}

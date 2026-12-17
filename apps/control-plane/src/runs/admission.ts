@@ -1,0 +1,197 @@
+import { sealSecret } from "../artifacts";
+import { can } from "../identity";
+import { fail, id, run, workspace, type Env, type Principal, type Row } from "../platform";
+import {
+  read,
+  authorize,
+  bool,
+  configuration,
+  references,
+  remoteWorkspace,
+  sha256,
+  type Configuration,
+  type RunRecord,
+} from "./model";
+
+function addresses(attrs: Row, key: string) {
+  const values = attrs[key] ?? [];
+  if (
+    !Array.isArray(values) ||
+    values.length > 256 ||
+    values.some(
+      (v) => typeof v !== "string" || v.length === 0 || v.length > 2048 || v.includes("\0"),
+    )
+  )
+    fail(422, "Invalid " + key);
+  return values as string[];
+}
+
+export async function startRun(
+  env: Env,
+  ws: string,
+  creator: Principal,
+  config: Configuration,
+  attrs: Row,
+  runId = id("run"),
+  automation?: RunRecord["automation"],
+) {
+  const info = await remoteWorkspace(env, ws);
+  if (!config.digest || config.workspaceId !== ws)
+    fail(422, "Configuration is unavailable for this workspace");
+  const planOnly = config.speculative || bool(attrs, "plan-only");
+  const savePlan = bool(attrs, "save-plan");
+  const autoApply = bool(
+    attrs,
+    "auto-apply",
+    !planOnly && !savePlan && !info.bootstrap && info.autoApply,
+  );
+  const options = {
+    isDestroy: bool(attrs, "is-destroy"),
+    refresh: bool(attrs, "refresh", true),
+    refreshOnly: bool(attrs, "refresh-only"),
+    minimalRefresh: bool(attrs, "minimal-refresh"),
+    allowEmptyApply: bool(attrs, "allow-empty-apply"),
+    targetAddrs: addresses(attrs, "target-addrs"),
+    replaceAddrs: addresses(attrs, "replace-addrs"),
+  };
+  if (
+    (options.isDestroy &&
+      (!info.allowDestroyPlan || (creator.kind === "ci" && creator.scope !== "apply"))) ||
+    (planOnly && !automation && !info.speculativeEnabled) ||
+    (info.bootstrap && (autoApply || planOnly || automation))
+  )
+    fail(403, "Workspace policy does not allow this run");
+  if (
+    (planOnly && (savePlan || autoApply || options.allowEmptyApply)) ||
+    (savePlan && autoApply) ||
+    (options.refreshOnly && (!options.refresh || options.isDestroy || options.minimalRefresh)) ||
+    (options.minimalRefresh && !options.refresh) ||
+    (options.replaceAddrs.length && (options.isDestroy || options.refreshOnly)) ||
+    (attrs["terraform-version"] && attrs["terraform-version"] !== info.terraformVersion) ||
+    bool(attrs, "allow-config-generation") ||
+    addresses(attrs, "invoke-action-addrs").length
+  )
+    fail(422, "Unsupported combination of run options");
+  if (!automation) {
+    if (creator.kind === "ci" && planOnly && !config.speculative)
+      fail(403, "A CI plan requires a speculative configuration");
+    await authorize(env, creator, config.speculative || planOnly ? "plan" : "queue", ws);
+    if (creator.kind === "ci" && creator.id !== config.creator)
+      fail(403, "CI configuration belongs to another job");
+    if (autoApply) await authorize(env, creator, "apply", ws);
+  }
+  const message = attrs.message ?? "Queued via API";
+  const variables = attrs.variables ?? [];
+  if (typeof message !== "string" || message.length > 4096) fail(422, "Invalid run message");
+  if (
+    !Array.isArray(variables) ||
+    variables.length > 256 ||
+    variables.some(
+      (v) =>
+        typeof v?.key !== "string" ||
+        !/^[A-Za-z_][\w-]*$/.test(v.key) ||
+        typeof v.value !== "string",
+    ) ||
+    JSON.stringify(variables).length > 32768
+  )
+    fail(422, "Invalid run variables");
+  const createdAt = new Date().toISOString();
+  const record: RunRecord = {
+    id: runId,
+    workspaceId: ws,
+    creator,
+    createdAt,
+    automation,
+    config,
+    bootstrap: info.bootstrap,
+    message,
+    planOnly,
+    savePlan,
+    autoApply,
+    options,
+    terraformVersion: info.terraformVersion,
+    workingDirectory: info.workingDirectory,
+    sealedVariables: variables.length
+      ? await sealSecret(env, runId, JSON.stringify(variables))
+      : undefined,
+    status: "pending",
+    timestamps: { "pending-at": createdAt },
+    phase: "plan",
+    plan: { id: id("receipt") },
+    apply: { id: id("receipt") },
+  };
+  const actor = run(env, runId);
+  if (!(await actor.start(record))) {
+    const old = await actor.snapshot();
+    if (
+      !old ||
+      old.workspaceId !== ws ||
+      old.creator.id !== creator.id ||
+      old.config.id !== config.id
+    )
+      fail(409, "Duplicate run key");
+    return old;
+  }
+  return record;
+}
+
+export async function defaultConfiguration(env: Env, ws: string, committedOnly = false) {
+  const store = workspace(env, ws);
+  const committed = (await read<string>(store, "committed-configuration")).value;
+  const selected = committedOnly
+    ? committed
+    : ((await read<string>(store, "latest-configuration")).value ?? committed);
+  if (!selected) fail(422, "No configuration is available for this workspace");
+  return configuration(env, selected);
+}
+
+export async function startSystemRun(
+  env: Env,
+  ws: string,
+  kind: NonNullable<RunRecord["automation"]>,
+  key: string,
+  autoApply: boolean,
+) {
+  const runId = "run-" + (await sha256(JSON.stringify([ws, kind, key])));
+  if (await run(env, runId).snapshot()) return runId;
+  const config = await defaultConfiguration(env, ws, true);
+  const actor: Principal = {
+    kind: "organization",
+    id: "system-" + kind,
+    name: "Terroir",
+    owner: false,
+  };
+  const drift = kind === "drift";
+  await startRun(
+    env,
+    ws,
+    actor,
+    config,
+    {
+      message:
+        kind === "trigger"
+          ? "Triggered by upstream state"
+          : drift
+            ? "Drift check"
+            : "Scheduled run",
+      "plan-only": drift,
+      "refresh-only": drift,
+      "auto-apply": !drift && autoApply,
+    },
+    runId,
+    kind,
+  );
+  return runId;
+}
+
+export async function sweepRuns(env: Env, ws: string) {
+  const refs = await references(env, ws, "runs", 0, 20);
+  await Promise.all(refs.ids.map((ref) => run(env, ref).reconcile()));
+}
+
+export async function mayCancel(env: Env, r: RunRecord, actor: Principal) {
+  return (
+    (actor.kind !== "ci" || actor.id === r.creator.id) &&
+    (await can(env, actor, r.planOnly ? "plan" : "queue", r.workspaceId))
+  );
+}
