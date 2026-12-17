@@ -263,8 +263,16 @@ function WorkspaceAlias({ pathname }: { pathname: string }) {
   );
 }
 
-function Shell({ session, status }: { session: Session; status: string }) {
+type Sync = ReturnType<typeof useSync>;
+function Shell({ session, sync }: { session: Session; sync: Sync }) {
   const directory = useDirectory(session);
+  const { state, send } = sync;
+  const status =
+    state.phase === "live" ? "Live" : state.phase === "snapshot" ? "Syncing" : "Reconnecting";
+  useEffect(() => {
+    if (!directory.loading && state.phase === "snapshot")
+      send({ type: "ready", generation: state.generation });
+  }, [send, state, directory.loading]);
   const { workspaces, projects } = directory;
   const { principal } = session;
   const [light, toggle] = useState(() => localStorage.getItem("theme") === "light");
@@ -436,24 +444,35 @@ function Shell({ session, status }: { session: Session; status: string }) {
     </Directory>
   );
 }
-function App() {
-  const status = useSync();
+function SessionView({ sync }: { sync: Sync }) {
   const session = useRead<Session>("/session");
-  return status === "Access changed" ? (
-    <Empty title="Access changed">
-      <a href="/">Reload and sign in</a>
-    </Empty>
-  ) : (
+  return (
     <Data result={session}>
       {(user) => (
         <Shell
           session={user}
-          status={status}
+          sync={sync}
           key={[user.principal.id, user.principal.owner, user.principal.orgRole].join(":")}
         />
       )}
     </Data>
   );
+}
+function App() {
+  const sync = useSync();
+  if (sync.state.phase === "denied")
+    return (
+      <Empty title="Access changed">
+        <a href="/">Reload and sign in</a>
+      </Empty>
+    );
+  if (sync.state.phase === "connecting")
+    return (
+      <p className="pad" role="status">
+        Connecting…
+      </p>
+    );
+  return <SessionView key={sync.state.generation} sync={sync} />;
 }
 const root = createRootRoute();
 const router = createRouter({
