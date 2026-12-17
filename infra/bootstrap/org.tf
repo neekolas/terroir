@@ -99,7 +99,8 @@ output "bootstrap_workspace_id" {
 output "gateway_manifest" {
   value = {
     version = 1
-    # Include only workspaces with cloud grants, e.g. module.api_prod.gateway_grants.
+    # With the small organization example, replace [] with
+    # flatten(values(module.workspaces)[*].gateway_grants)
     grants = []
   }
 }

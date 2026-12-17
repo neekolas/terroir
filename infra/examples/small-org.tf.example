@@ -10,28 +10,35 @@ resource "tfe_project" "apps" {
   description  = "Application environments"
 }
 
-module "core_network" {
-  source    = "./modules/terroir-workspace"
-  project   = tfe_project.network
-  name      = "core-network"
-  directory = "network"
+locals {
+  workspaces = {
+    "core-network" = {
+      project   = tfe_project.network
+      directory = "network"
+    }
+    "api-dev" = {
+      project   = tfe_project.apps
+      directory = "api/dev"
+    }
+    "api-prod" = {
+      project    = tfe_project.apps
+      directory  = "api/prod"
+      drift_cron = "0 6 * * *"
+      # Add github_oidc and cloud_grants here after configuring trust.
+    }
+  }
 }
 
-module "api_dev" {
-  source    = "./modules/terroir-workspace"
-  project   = tfe_project.apps
-  name      = "api-dev"
-  directory = "api/dev"
-}
+module "workspaces" {
+  source   = "./modules/terroir-workspace"
+  for_each = local.workspaces
 
-module "api_prod" {
-  source     = "./modules/terroir-workspace"
-  project    = tfe_project.apps
-  name       = "api-prod"
-  directory  = "api/prod"
-  drift_cron = "0 6 * * *"
-
-  # Add github_oidc here after protecting the workflow and environment.
+  name         = each.key
+  project      = each.value.project
+  directory    = try(each.value.directory, "")
+  drift_cron   = try(each.value.drift_cron, null)
+  github_oidc  = try(each.value.github_oidc, {})
+  cloud_grants = try(each.value.cloud_grants, {})
 }
 
 resource "tfe_team" "developers" {
@@ -42,13 +49,13 @@ resource "tfe_team" "developers" {
 
 resource "tfe_team_access" "development" {
   team_id      = tfe_team.developers.id
-  workspace_id = module.api_dev.id
+  workspace_id = module.workspaces["api-dev"].id
   access       = "write"
 }
 
 resource "tfe_team_access" "production" {
   team_id      = tfe_team.developers.id
-  workspace_id = module.api_prod.id
+  workspace_id = module.workspaces["api-prod"].id
   access       = "read"
 }
 

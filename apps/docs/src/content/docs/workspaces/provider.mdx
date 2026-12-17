@@ -10,7 +10,7 @@ The [generated root](/start/organization/) configures `hashicorp/tfe` 0.84.0 and
 
 ## Create a workspace
 
-Assume the `apps` project already exists as `tfe_project.apps`. Add a workspace to the same root. The local module gets the organization and project ID from that reference.
+For several workspaces, use [one module with `for_each`](/start/organization/#the-rest-of-the-resources). For a standalone workspace, assume the `apps` project already exists as `tfe_project.apps`. Add a workspace to the same root. The local module gets the organization and project ID from that reference.
 
 ```hcl
 module "billing" {
@@ -61,7 +61,7 @@ resource "tfe_team_access" "billing" {
 }
 
 resource "tfe_run_trigger" "billing" {
-  sourceable_id = module.core_network.id
+  sourceable_id = module.workspaces["core-network"].id
   workspace_id  = module.billing.id
 }
 ```

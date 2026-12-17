@@ -22,7 +22,7 @@ Use the private gateway's deployed Worker ID. The issuer is `https://oidc.cloudf
 
 ## 2. Bind a workspace and phase
 
-Inspect `terraform output -json api_prod_grants` in the IAM root. Place only the approved entries inside the [workspace module](/workspaces/provider/) in the platform root. The following example supplies a read-only AWS role for planning and no apply credentials. Substitute the actual role ARN.
+Inspect `terraform output -json api_prod_grants` in the IAM root. Place only the approved entries in the `"api-prod"` entry of `local.workspaces` in the [organization example](/start/organization/). The following example supplies a read-only AWS role for planning and no apply credentials. Substitute the actual role ARN.
 
 ```hcl
 cloud_grants = {
@@ -34,7 +34,13 @@ cloud_grants = {
 
 For Google Cloud the phase entry uses `gcp = { provider = "...", serviceAccount = "..." }`. Use the full provider resource name starting with `projects/` and the service account email. For both providers, set both fields inside the same phase. Never include credentials or token values in the manifest.
 
-In `org.tf` set `grants = module.api_prod.gateway_grants` in the existing `gateway_manifest` output. Use `concat` for multiple workspaces. Have an owner review and approve the platform change. Inspect the output for workspace ID, project ID, audience, phase and target. Changes to Terraform state alone do not change the deployed grant.
+In `org.tf`, replace `grants = []` in the existing `gateway_manifest` output. The workspace module uses `for_each`, so `values` collects instances in key order and `flatten` combines their grant lists. Workspaces without grants contribute no entries.
+
+```hcl
+grants = flatten(values(module.workspaces)[*].gateway_grants)
+```
+
+Have an owner review and approve the platform change. Inspect the output for workspace ID, project ID, audience, phase and target. Changes to Terraform state alone do not change the deployed grant.
 
 ## 3. Deploy, verify and enable
 

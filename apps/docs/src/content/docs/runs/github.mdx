@@ -22,7 +22,7 @@ gh api repos/acme/infra --jq '{repository_id:.id,owner_id:.owner.id}'
 
 ## Add trust to the workspace
 
-Add this argument inside `module "api_prod"` in the [organization example](/start/organization/). Use decimal strings for both IDs. Use the direct workflow filename under `.github/workflows/`. Terroir builds the full workflow reference from the repository, filename and ref.
+Add this argument inside the `"api-prod"` entry of `local.workspaces` in the [organization example](/start/organization/). Use decimal strings for both IDs. Use the direct workflow filename under `.github/workflows/`. Terroir builds the full workflow reference from the repository, filename and ref.
 
 <Code code={rule} lang="hcl" />
 

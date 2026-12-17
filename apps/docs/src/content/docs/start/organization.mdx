@@ -37,6 +37,8 @@ cp -n infra/examples/small-org.tf.example "$platform/apps.tf"
 
 <Code code={sample} lang="hcl" title="apps.tf" />
 
+Use `for_each` over `local.workspaces` for multiple workspaces. Add each workspace under a stable key. The example uses the workspace name as the key. Configure GitHub trust and cloud grants on the individual entries.
+
 Terraform follows references. The project and team take `tfe_organization.this.name`. Each workspace takes its whole project as `project`. The grants connect `tfe_team.developers.id` to the relevant workspace IDs. Splitting this file into `projects.tf`, `teams.tf` and `workspaces.tf` leaves the references intact.
 
 :::caution[Review what read access means]

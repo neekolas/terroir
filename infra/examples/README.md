@@ -12,22 +12,24 @@ Keep the generated `org.tf` in place. The installer activates it when it runs `o
 
 ## Follow the references
 
-| Declaration                  | Example use                                                                                 |
-| ---------------------------- | ------------------------------------------------------------------------------------------- |
-| `tfe_organization.this.name` | Set `organization` on `tfe_project.apps` and `tfe_team.developers`.                         |
-| `tfe_project.apps`           | Pass the whole project to [each workspace](../bootstrap/modules/terroir-workspace/main.tf). |
-| `tfe_project.apps.id`        | Attach `tfe_variable_set.region` with `tfe_project_variable_set`.                           |
-| `module.api_prod.id`         | Grant the team read access with `tfe_team_access` or identify a run trigger destination.    |
-| `tfe_team.developers.id`     | Use the same team for multiple grants. Membership is independent of the grants.             |
+| Declaration                        | Example use                                                                                 |
+| ---------------------------------- | ------------------------------------------------------------------------------------------- |
+| `tfe_organization.this.name`       | Set `organization` on `tfe_project.apps` and `tfe_team.developers`.                         |
+| `tfe_project.apps`                 | Pass the whole project to [each workspace](../bootstrap/modules/terroir-workspace/main.tf). |
+| `tfe_project.apps.id`              | Attach `tfe_variable_set.region` with `tfe_project_variable_set`.                           |
+| `module.workspaces["api-prod"].id` | Grant the team read access with `tfe_team_access` or identify a run trigger destination.    |
+| `tfe_team.developers.id`           | Use the same team for multiple grants. Membership is independent of the grants.             |
+
+For multiple workspaces, use a configuration object keyed by stable workspace names. The example passes `local.workspaces` to `for_each`. Add `github_oidc` and `cloud_grants` to individual entries. Keep the reserved bootstrap workspace separate.
 
 Each workspace defaults to Terraform 1.17.3, remote execution, manual approval and private state. Set `directory` relative to the uploaded repository, or omit it for a root-level configuration. The production workspace checks for drift daily at 06:00 UTC.
 
 ## Share outputs by reference
 
-To let `api-dev` read the current outputs of `core-network`, set this argument inside `module "core_network"` in the example.
+To let `api-dev` read the current outputs of `core-network`, add this argument to `module "workspaces"`. Use a direct reference to the consumer. Looking up a computed key in the same module collection can cause a dependency cycle.
 
 ```hcl
-remote_state_consumer_ids = [module.api_dev.id]
+remote_state_consumer_ids = each.key == "core-network" ? [module.workspaces["api-dev"].id] : []
 ```
 
 List every approved consumer. Terraform reconciles the entire set on apply and removes grants added only in the browser. Omitting the argument restores the empty set. Both organization-wide and project-wide sharing stay off. The grant includes **sensitive outputs**. A regular `tfe_outputs` data source can copy them into downstream state.
@@ -36,8 +38,8 @@ To also plan production after the network workspace commits a change, add a sepa
 
 ```hcl
 resource "tfe_run_trigger" "network_to_production" {
-  sourceable_id = module.core_network.id
-  workspace_id  = module.api_prod.id
+  sourceable_id = module.workspaces["core-network"].id
+  workspace_id  = module.workspaces["api-prod"].id
 }
 ```
 
@@ -45,7 +47,7 @@ resource "tfe_run_trigger" "network_to_production" {
 
 After [verifying self-management](../bootstrap/README.md#verify-self-management), protect the repository, workflow and environment using the [Actions checklist](../../actions/README.md). Read the immutable IDs with `gh api repos/acme/infra --jq '{repository_id:.id,owner_id:.owner.id}'`. Use decimal strings for both IDs.
 
-Place [github-rule.tf.example](github-rule.tf.example) **inside `module "api_prod"`**. Set your repository, IDs, workflow filename, ref, environment and allowed events. The example permits a production push to main to queue a plan. The job exits after posting the link. A person approves the apply in Terroir.
+Place [github-rule.tf.example](github-rule.tf.example) inside the **`"api-prod"` entry of `local.workspaces`**. Set your repository, IDs, workflow filename, ref, environment and allowed events. The example permits a production push to main to queue a plan. The job exits after posting the link. A person approves the apply in Terroir.
 
 Use a separate rule with `permission = "plan"`, `events = ["pull_request"]` and `ref = "refs/pull/*/merge"` for trusted PRs only. Select a specific protected environment if required. Anyone who can supply plan code can read the workspace inputs. The repository ID alone cannot establish the contributor's identity. Keep PRs disabled for bootstrap.
 
@@ -74,7 +76,7 @@ Copy the example to `main.tf` in its own root. Copy the corresponding [AWS](../b
 
 AWS accepts [one provider per issuer URL in each account](https://docs.aws.amazon.com/IAM/latest/APIReference/API_CreateOpenIDConnectProvider.html). If one already exists, keep its Terraform owner. Extend that resource's client IDs and pass its ARN to each module. Preserve every existing audience still in use. The limit is 100 client IDs per issuer and 255 characters per ID. [Google Cloud](https://cloud.google.com/iam/docs/reference/rest/v1/projects.locations.workloadIdentityPools.providers#Oidc) allows 256 characters per audience.
 
-After the reviewed IAM apply, inspect `terraform output -json api_prod_grants`. Copy only the approved destinations into the platform root. For example, inside `module "api_prod"`, grant only a read-only AWS plan role.
+After the reviewed IAM apply, inspect `terraform output -json api_prod_grants`. Copy only the approved destinations into the platform root. For example, inside the `"api-prod"` entry of `local.workspaces`, grant only a read-only AWS plan role.
 
 ```hcl
 cloud_grants = {
@@ -82,4 +84,10 @@ cloud_grants = {
 }
 ```
 
-In the existing `gateway_manifest` output in `org.tf`, set `grants = module.api_prod.gateway_grants`. For several workspaces, use `concat(module.api_dev.gateway_grants, module.api_prod.gateway_grants)`. Include only approved phases. Follow the [gateway deployment and verification steps](../bootstrap/README.md#deploy-a-release-or-gateway-change) before enabling any grant.
+In the existing `gateway_manifest` output in `org.tf`, replace `grants = []` with the following expression.
+
+```hcl
+grants = flatten(values(module.workspaces)[*].gateway_grants)
+```
+
+`values` orders the instances by workspace key. Each returns a list of grants, empty by default. `flatten` combines them into one list. Review each configured phase. Follow the [gateway deployment and verification steps](../bootstrap/README.md#deploy-a-release-or-gateway-change) before enabling any grant.

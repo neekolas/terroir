@@ -44,8 +44,8 @@ With read access on `core-network` and settings access on `api-dev`, open **api-
 
 ```hcl
 resource "tfe_run_trigger" "network_to_dev" {
-  sourceable_id = module.core_network.id
-  workspace_id  = module.api_dev.id
+  sourceable_id = module.workspaces["core-network"].id
+  workspace_id  = module.workspaces["api-dev"].id
 }
 ```
 
