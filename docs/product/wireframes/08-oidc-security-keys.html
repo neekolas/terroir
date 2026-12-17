@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OIDC, Keys &amp; Tokens — acme-infra · tfclone</title>
+  <title>OIDC — acme-infra</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="./shared.css" />
   <script src="./shared.js"></script>
@@ -20,142 +20,112 @@
         <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div>
             <div class="flex items-center gap-2.5">
-              <h1 class="text-[19px] font-semibold tracking-tight text-primary">OIDC, Encryption &amp; API Tokens</h1>
+              <h1 class="text-[19px] font-semibold tracking-tight text-primary">OIDC</h1>
               <span class="badge badge-green">
                 <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-                Zero-static-secret posture
+                Issuer Active
               </span>
             </div>
             <p class="text-[12.5px] text-secondary mt-1">
-              Manage short-lived workload identity JWT issuers, Cloudflare Secrets Store envelope KEK rotation, and scoped API credentials.
+              Issue short-lived signed workload identity tokens to Terraform runs so workspaces can authenticate to cloud and API providers without static secrets.
             </p>
           </div>
           <div class="flex items-center gap-2">
-            <button onclick="openOidcModal()" class="btn-secondary">
+            <button onclick="openJwksModal()" class="btn-secondary">
+              View JWKS
+            </button>
+            <button onclick="openOidcModal()" class="btn-primary">
               <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 3v10M3 8h10" stroke-linecap="round"/></svg>
               Add OIDC Provider
             </button>
-            <button onclick="openTokenModal()" class="btn-primary">
-              <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 3v10M3 8h10" stroke-linecap="round"/></svg>
-              Create Team Token
-            </button>
-          </div>
-        </div>
-
-        <!-- Sub-tabs Bar -->
-        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-subtle pb-0">
-          <div class="flex items-center gap-1 -mb-px" role="tablist">
-            <button data-tab="all" onclick="setActiveTab('all')" class="tab-btn px-3 py-2 text-[12.5px] font-medium border-b-2 border-emerald-500 text-primary transition-colors cursor-pointer">
-              All Security
-            </button>
-            <button data-tab="oidc" onclick="setActiveTab('oidc')" class="tab-btn px-3 py-2 text-[12.5px] font-medium border-b-2 border-transparent text-secondary hover:text-primary transition-colors cursor-pointer flex items-center gap-1.5">
-              <span>OIDC Workload Identity</span>
-              <span id="oidc-count-badge" class="badge badge-neutral !py-0 !px-1.5 !text-[10px] font-mono tabular-nums">4</span>
-            </button>
-            <button data-tab="keys" onclick="setActiveTab('keys')" class="tab-btn px-3 py-2 text-[12.5px] font-medium border-b-2 border-transparent text-secondary hover:text-primary transition-colors cursor-pointer flex items-center gap-1.5">
-              <span>Secrets Store &amp; Key Rotation</span>
-              <span id="active-kek-tab-badge" class="badge badge-green !py-0 !px-1.5 !text-[10px] font-mono">KEK_V2</span>
-            </button>
-            <button data-tab="tokens" onclick="setActiveTab('tokens')" class="tab-btn px-3 py-2 text-[12.5px] font-medium border-b-2 border-transparent text-secondary hover:text-primary transition-colors cursor-pointer flex items-center gap-1.5">
-              <span>API Tokens &amp; Audit</span>
-              <span id="token-count-badge" class="badge badge-neutral !py-0 !px-1.5 !text-[10px] font-mono tabular-nums">4</span>
-            </button>
-          </div>
-          <div class="pb-2 text-[11.5px] text-muted font-mono hidden md:flex items-center gap-2">
-            <span>Control plane:</span>
-            <span class="text-primary">tf.acme.internal</span>
           </div>
         </div>
 
         <!-- ================================================================ -->
-        <!-- SECTION 1: OIDC WORKLOAD IDENTITY                                -->
+        <!-- SECTION 1: OIDC ISSUER ENDPOINTS                                 -->
         <!-- ================================================================ -->
-        <section id="sec-oidc" data-section="oidc" class="space-y-4">
-          <div class="flex items-center justify-between">
+        <section class="rounded-lg bg-surface border border-subtle overflow-hidden">
+          <div class="px-4 py-3 border-b border-subtle flex flex-wrap items-center justify-between gap-3 bg-elevated/40">
+            <div class="flex items-center gap-2.5">
+              <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+              <span class="text-[13px] font-semibold text-primary">OIDC Issuer</span>
+              <span class="badge badge-neutral font-mono text-[10.5px]">RS256</span>
+            </div>
+            <button onclick="openJwksModal()" class="btn-secondary !py-1 !px-2.5 !text-[11.5px]">
+              View JWKS
+            </button>
+          </div>
+
+          <div class="p-4 grid grid-cols-1 lg:grid-cols-3 gap-3">
             <div>
-              <h2 class="text-[14.5px] font-semibold text-primary">OIDC Workload Identity</h2>
-              <p class="text-[12px] text-secondary mt-0.5">
-                Short-lived RS256 JWTs minted per run phase and injected into ephemeral Terraform runner containers.
-              </p>
+              <div class="text-[11px] font-medium uppercase tracking-wider text-muted mb-1">Issuer URL</div>
+              <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-md bg-canvas border border-subtle">
+                <code class="text-[12px] text-primary font-mono truncate">https://tf.acme.internal</code>
+                <button onclick="copyText('https://tf.acme.internal', 'Issuer URL copied')" class="btn-secondary !py-0.5 !px-2 !text-[11px] shrink-0">Copy</button>
+              </div>
+            </div>
+            <div>
+              <div class="text-[11px] font-medium uppercase tracking-wider text-muted mb-1">Discovery URL</div>
+              <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-md bg-canvas border border-subtle">
+                <code class="text-[12px] text-primary font-mono truncate">/.well-known/openid-configuration</code>
+                <button onclick="copyText('https://tf.acme.internal/.well-known/openid-configuration', 'Discovery URL copied')" class="btn-secondary !py-0.5 !px-2 !text-[11px] shrink-0">Copy</button>
+              </div>
+            </div>
+            <div>
+              <div class="text-[11px] font-medium uppercase tracking-wider text-muted mb-1">JWKS URL</div>
+              <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-md bg-canvas border border-subtle">
+                <code class="text-[12px] text-primary font-mono truncate">/.well-known/jwks.json</code>
+                <button onclick="copyText('https://tf.acme.internal/.well-known/jwks.json', 'JWKS URL copied')" class="btn-secondary !py-0.5 !px-2 !text-[11px] shrink-0">Copy</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================================================================ -->
+        <!-- SECTION 2: OIDC PROVIDERS                                        -->
+        <!-- ================================================================ -->
+        <section class="space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-2">
+              <h2 class="text-[14.5px] font-semibold text-primary">OIDC Providers</h2>
+              <span id="oidc-count-badge" class="badge badge-neutral font-mono tabular-nums">4</span>
             </div>
             <button onclick="openOidcModal()" class="btn-secondary !text-[12px]">
-              + Add Custom OIDC Provider
+              + Add OIDC Provider
             </button>
           </div>
 
-          <!-- Live OIDC Issuer Endpoints Card -->
-          <div class="rounded-lg bg-surface border border-subtle overflow-hidden">
-            <div class="px-4 py-3 border-b border-subtle flex flex-wrap items-center justify-between gap-3 bg-elevated/40">
-              <div class="flex items-center gap-2.5">
-                <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
-                <span class="text-[12.5px] font-medium text-primary">Live OIDC Issuer &amp; Signing Authority</span>
-                <span class="badge badge-neutral font-mono text-[10.5px]">RS256</span>
-                <span class="badge badge-green font-mono text-[10.5px]">kid: tf-oidc-2026-q4</span>
-              </div>
-              <div class="flex items-center gap-2">
-                <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-surface border border-subtle text-[11px]" title="Cloudflare Workers Federated Credentials control plane binding">
-                  <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-                  <span class="text-secondary">Control plane:</span>
-                  <code class="text-primary font-mono">bindings.federatedCredential</code>
-                  <span class="text-emerald-400 font-medium">Active</span>
-                </div>
-                <button onclick="toggleJwksPreview()" class="btn-secondary !py-1 !px-2.5 !text-[11.5px]">
-                  Inspect JWKS
-                </button>
-              </div>
-            </div>
+          <!-- Clear 2-line explainer of what configuring a provider does -->
+          <div class="rounded-lg bg-surface border border-subtle px-4 py-3 text-[12px] text-secondary leading-relaxed">
+            Configuring a provider tells the runner to mint a short-lived signed OIDC token for matching workspaces and inject it as an environment variable (e.g., <code class="font-mono text-primary">TFC_WORKLOAD_IDENTITY_TOKEN_AWS</code>) during each plan and apply. Your cloud provider's IAM trust policy verifies this token against your Issuer URL — no external cloud resources are modified here.
+          </div>
 
-            <div class="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-subtle)]">
-              <!-- Endpoints -->
-              <div class="lg:col-span-7 p-4 space-y-3">
-                <div>
-                  <div class="text-[11px] font-medium uppercase tracking-wider text-muted mb-1">OpenID Configuration Discovery</div>
-                  <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-md bg-canvas border border-subtle">
-                    <code class="text-[12px] text-primary font-mono truncate">https://tf.acme.internal/.well-known/openid-configuration</code>
-                    <button onclick="copyText('https://tf.acme.internal/.well-known/openid-configuration', 'Discovery URL copied')" class="btn-secondary !py-0.5 !px-2 !text-[11px] shrink-0">Copy</button>
-                  </div>
-                </div>
-                <div>
-                  <div class="text-[11px] font-medium uppercase tracking-wider text-muted mb-1">Public JSON Web Key Set (JWKS)</div>
-                  <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-md bg-canvas border border-subtle">
-                    <code class="text-[12px] text-primary font-mono truncate">https://tf.acme.internal/.well-known/jwks.json</code>
-                    <button onclick="copyText('https://tf.acme.internal/.well-known/jwks.json', 'JWKS URL copied')" class="btn-secondary !py-0.5 !px-2 !text-[11px] shrink-0">Copy</button>
-                  </div>
-                </div>
-              </div>
+          <!-- Provider Cards Grid -->
+          <div id="oidc-provider-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+            <!-- Rendered by JS -->
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
 
-              <!-- Key custody details -->
-              <div class="lg:col-span-5 p-4 grid grid-cols-2 gap-3 text-[12px]">
-                <div class="p-2.5 rounded-md bg-elevated/50 border border-subtle">
-                  <div class="text-[10.5px] uppercase tracking-wider text-muted">Active Signing Key</div>
-                  <div class="font-mono text-primary font-medium mt-1">tf-oidc-2026-q4</div>
-                  <div class="text-[11px] text-secondary mt-0.5">RSA-2048 · RS256</div>
-                </div>
-                <div class="p-2.5 rounded-md bg-elevated/50 border border-subtle">
-                  <div class="text-[10.5px] uppercase tracking-wider text-muted">Private Key Custody</div>
-                  <div class="font-mono text-primary font-medium mt-1">D1 Envelope</div>
-                  <div class="text-[11px] text-secondary mt-0.5">Wrapped under <span id="oidc-kek-ref" class="font-mono text-emerald-400">KEK_V2</span></div>
-                </div>
-                <div class="p-2.5 rounded-md bg-elevated/50 border border-subtle">
-                  <div class="text-[10.5px] uppercase tracking-wider text-muted">Token Mint Rate (24h)</div>
-                  <div class="font-mono text-primary font-medium mt-1 tabular-nums">184 JWTs</div>
-                  <div class="text-[11px] text-secondary mt-0.5">Avg TTL: 60m · 0 errors</div>
-                </div>
-                <div class="p-2.5 rounded-md bg-elevated/50 border border-subtle">
-                  <div class="text-[10.5px] uppercase tracking-wider text-muted">Next Key Rotation</div>
-                  <div class="font-mono text-primary font-medium mt-1 tabular-nums">2027-01-26</div>
-                  <div class="text-[11px] text-secondary mt-0.5">Dual-key JWKS overlap: 7d</div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Collapsible JWKS Preview -->
-            <div id="jwks-preview" class="hidden border-t border-subtle bg-terminal px-4 py-3">
-              <div class="flex items-center justify-between mb-2">
-                <span class="text-[11px] font-mono text-zinc-400">GET https://tf.acme.internal/.well-known/jwks.json · 200 OK · Cache-Control: public, max-age=300</span>
-                <button onclick="toggleJwksPreview()" class="text-[11px] text-zinc-400 hover:text-zinc-200 cursor-pointer">Close</button>
-              </div>
-              <pre class="text-[11.5px] leading-relaxed text-zinc-300 font-mono overflow-x-auto">{
+  <!-- ====================================================================== -->
+  <!-- MODAL 1: VIEW JWKS                                                     -->
+  <!-- ====================================================================== -->
+  <div id="jwks-modal" class="modal-backdrop wireframe-modal" onclick="closeJwksModal()">
+    <div class="w-full max-w-[640px] mx-4 rounded-xl bg-surface border border-strong shadow-2xl overflow-hidden" onclick="event.stopPropagation()">
+      <div class="px-5 py-3.5 border-b border-subtle flex items-center justify-between bg-elevated/40">
+        <div>
+          <h3 class="text-[14px] font-semibold text-primary">Public JSON Web Key Set (JWKS)</h3>
+          <p class="text-[11.5px] font-mono text-secondary mt-0.5">https://tf.acme.internal/.well-known/jwks.json</p>
+        </div>
+        <div class="flex items-center gap-2">
+          <button onclick="copyJwksJson()" class="btn-secondary !px-2.5 !py-1 !text-[11px]">Copy JSON</button>
+          <button onclick="closeJwksModal()" class="btn-secondary !px-2 !py-1 !text-[11px]">ESC</button>
+        </div>
+      </div>
+      <div class="p-4 bg-terminal">
+        <pre id="jwks-json-content" class="text-[11.5px] leading-relaxed text-zinc-200 font-mono overflow-x-auto m-0">{
   "keys": [
     {
       "kty": "RSA",
@@ -167,258 +137,53 @@
     }
   ]
 }</pre>
-            </div>
-          </div>
-
-          <!-- Provider Templates Grid -->
-          <div id="oidc-provider-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
-            <!-- Rendered by JS -->
-          </div>
-        </section>
-
-        <!-- ================================================================ -->
-        <!-- SECTION 2: SECRETS STORE KEK & ZERO-DOWNTIME ROTATION            -->
-        <!-- ================================================================ -->
-        <section id="sec-keys" data-section="keys" class="space-y-4 pt-2">
-          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <h2 class="text-[14.5px] font-semibold text-primary">Secrets Store KEK &amp; Zero-Downtime Rotation</h2>
-              <p class="text-[12px] text-secondary mt-0.5">
-                Envelope encryption uses a unique 32-byte DEK per state object or sensitive variable, wrapped by an org KEK stored in Cloudflare Secrets Store.
-              </p>
-            </div>
-            <div class="flex items-center gap-2">
-              <button id="btn-reset-rotation" onclick="resetRotationSim()" class="btn-secondary hidden">
-                Reset Demo
-              </button>
-              <button id="btn-rotate-kek" onclick="startKekRotation()" class="btn-accent">
-                <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M13.5 8a5.5 5.5 0 1 1-1.3-3.55M13.5 2.5v2.75h-2.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                Rotate to KEK_V3
-              </button>
-            </div>
-          </div>
-
-          <!-- Envelope Coverage Counters -->
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div class="p-4 rounded-lg bg-surface border border-subtle flex items-center justify-between">
-              <div>
-                <div class="text-[11px] font-medium uppercase tracking-wider text-muted">R2 State Versions</div>
-                <div class="text-[22px] font-semibold font-mono tabular-nums text-primary mt-0.5">412</div>
-                <div class="text-[11.5px] text-secondary mt-0.5">AES-256-GCM · per-serial 32B DEK</div>
-              </div>
-              <span id="cov-badge-r2" class="badge badge-green font-mono">KEK_V2</span>
-            </div>
-            <div class="p-4 rounded-lg bg-surface border border-subtle flex items-center justify-between">
-              <div>
-                <div class="text-[11px] font-medium uppercase tracking-wider text-muted">D1 Sensitive Variables</div>
-                <div class="text-[22px] font-semibold font-mono tabular-nums text-primary mt-0.5">89</div>
-                <div class="text-[11.5px] text-secondary mt-0.5">Workspace &amp; Variable Set secrets</div>
-              </div>
-              <span id="cov-badge-d1" class="badge badge-green font-mono">KEK_V2</span>
-            </div>
-            <div class="p-4 rounded-lg bg-surface border border-subtle flex items-center justify-between">
-              <div>
-                <div class="text-[11px] font-medium uppercase tracking-wider text-muted">OIDC Signing Key</div>
-                <div class="text-[22px] font-semibold font-mono tabular-nums text-primary mt-0.5">1</div>
-                <div class="text-[11.5px] text-secondary mt-0.5">kid: tf-oidc-2026-q4 private PEM</div>
-              </div>
-              <span id="cov-badge-oidc" class="badge badge-green font-mono">KEK_V2</span>
-            </div>
-          </div>
-
-          <!-- Interactive Workflow Rotation Simulator Panel (hidden until triggered) -->
-          <div id="rotation-panel" class="hidden rounded-lg bg-surface border border-emerald-500/40 overflow-hidden">
-            <div class="px-4 py-3 border-b border-subtle bg-elevated/60 flex flex-wrap items-center justify-between gap-2">
-              <div class="flex items-center gap-2.5">
-                <span id="rot-status-dot" class="w-2 h-2 rounded-full bg-emerald-400 pulse-dot"></span>
-                <span class="text-[12.5px] font-semibold text-primary">Cloudflare Workflow: <code class="font-mono">kek-rotation-v2-to-v3</code></span>
-                <span id="rot-status-badge" class="badge badge-blue font-mono">Running</span>
-              </div>
-              <div class="flex items-center gap-3 text-[11.5px] font-mono text-secondary tabular-nums">
-                <span>Zero downtime · Active runs unlocked</span>
-                <span id="rot-dek-counter" class="text-primary font-semibold">0 / 502 DEKs</span>
-              </div>
-            </div>
-            <div class="p-4 space-y-3">
-              <!-- Progress bar -->
-              <div>
-                <div class="flex items-center justify-between text-[11.5px] mb-1.5">
-                  <span id="rot-current-label" class="text-secondary">Initializing Cloudflare Secrets Store slot KEK_V3...</span>
-                  <span id="rot-pct" class="font-mono tabular-nums text-primary font-medium">0%</span>
-                </div>
-                <div class="h-2 w-full rounded-full bg-elevated overflow-hidden border border-subtle">
-                  <div id="rot-bar" class="h-full bg-emerald-500 transition-all duration-300" style="width: 0%"></div>
-                </div>
-              </div>
-
-              <!-- Step checklist -->
-              <div id="rot-steps" class="grid grid-cols-1 md:grid-cols-5 gap-2 pt-1 text-[11.5px]">
-                <div data-step="0" class="rot-step p-2.5 rounded-md bg-elevated/40 border border-subtle">
-                  <div class="flex items-center justify-between font-mono text-[10.5px] text-muted">
-                    <span>STEP 1</span>
-                    <span class="step-state">Queued</span>
-                  </div>
-                  <div class="text-primary font-medium mt-1">Register KEK_V3</div>
-                  <div class="text-[11px] text-secondary mt-0.5">Secrets Store slot</div>
-                </div>
-                <div data-step="1" class="rot-step p-2.5 rounded-md bg-elevated/40 border border-subtle">
-                  <div class="flex items-center justify-between font-mono text-[10.5px] text-muted">
-                    <span>STEP 2</span>
-                    <span class="step-state">Queued</span>
-                  </div>
-                  <div class="text-primary font-medium mt-1">Re-wrap D1 Vars</div>
-                  <div class="text-[11px] text-secondary mt-0.5">89 sensitive DEKs</div>
-                </div>
-                <div data-step="2" class="rot-step p-2.5 rounded-md bg-elevated/40 border border-subtle">
-                  <div class="flex items-center justify-between font-mono text-[10.5px] text-muted">
-                    <span>STEP 3</span>
-                    <span class="step-state">Queued</span>
-                  </div>
-                  <div class="text-primary font-medium mt-1">Re-wrap OIDC Key</div>
-                  <div class="text-[11px] text-secondary mt-0.5">1 signing PEM DEK</div>
-                </div>
-                <div data-step="3" class="rot-step p-2.5 rounded-md bg-elevated/40 border border-subtle">
-                  <div class="flex items-center justify-between font-mono text-[10.5px] text-muted">
-                    <span>STEP 4</span>
-                    <span class="step-state">Queued</span>
-                  </div>
-                  <div class="text-primary font-medium mt-1">Re-wrap R2 Meta</div>
-                  <div class="text-[11px] text-secondary mt-0.5">412 state DEKs</div>
-                </div>
-                <div data-step="4" class="rot-step p-2.5 rounded-md bg-elevated/40 border border-subtle">
-                  <div class="flex items-center justify-between font-mono text-[10.5px] text-muted">
-                    <span>STEP 5</span>
-                    <span class="step-state">Queued</span>
-                  </div>
-                  <div class="text-primary font-medium mt-1">Verify &amp; Audit</div>
-                  <div class="text-[11px] text-secondary mt-0.5">0 writes on KEK_V2</div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Keyring Table -->
-          <div class="rounded-lg bg-surface border border-subtle overflow-hidden">
-            <div class="px-4 py-2.5 border-b border-subtle flex items-center justify-between bg-elevated/40">
-              <span class="text-[12px] font-medium text-primary">Organization Keyring (Cloudflare Secrets Store)</span>
-              <span class="text-[11px] text-muted font-mono">Algorithm: AES-256-KW (DEK wrap) + AES-256-GCM (ciphertext)</span>
-            </div>
-            <div class="overflow-x-auto">
-              <table class="w-full text-left border-collapse">
-                <thead>
-                  <tr class="border-b border-subtle text-[11px] font-medium uppercase tracking-wider text-muted">
-                    <th class="py-2.5 px-4">Key Slot</th>
-                    <th class="py-2.5 px-4">Lifecycle State</th>
-                    <th class="py-2.5 px-4">Capabilities</th>
-                    <th class="py-2.5 px-4">Backed By</th>
-                    <th class="py-2.5 px-4 text-right">Wrapped DEKs</th>
-                    <th class="py-2.5 px-4">Created</th>
-                    <th class="py-2.5 px-4 text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody id="keyring-tbody" class="divide-y divide-[var(--border-subtle)] text-[12.5px]">
-                  <!-- Rendered by JS -->
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </section>
-
-        <!-- ================================================================ -->
-        <!-- SECTION 3: API TOKENS & AUDIT                                    -->
-        <!-- ================================================================ -->
-        <section id="sec-tokens" data-section="tokens" class="space-y-4 pt-2">
-          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <h2 class="text-[14.5px] font-semibold text-primary">API Tokens &amp; Security Audit</h2>
-              <p class="text-[12px] text-secondary mt-0.5">
-                Prefix-indexed bearer tokens (<code class="font-mono text-primary">tfc_u_</code>, <code class="font-mono text-primary">tfc_t_</code>, <code class="font-mono text-primary">tfc_o_</code>). Raw values are shown once; only SHA-256 digests are persisted in D1.
-              </p>
-            </div>
-            <div class="flex items-center gap-2">
-              <div class="inline-flex rounded-md border border-subtle bg-surface p-0.5 text-[11.5px]" id="token-filter-group">
-                <button data-filter="all" onclick="filterTokens('all')" class="tok-filter px-2.5 py-1 rounded bg-elevated text-primary font-medium cursor-pointer">All</button>
-                <button data-filter="User" onclick="filterTokens('User')" class="tok-filter px-2.5 py-1 rounded text-secondary hover:text-primary cursor-pointer">User</button>
-                <button data-filter="Team" onclick="filterTokens('Team')" class="tok-filter px-2.5 py-1 rounded text-secondary hover:text-primary cursor-pointer">Team</button>
-                <button data-filter="Organization" onclick="filterTokens('Organization')" class="tok-filter px-2.5 py-1 rounded text-secondary hover:text-primary cursor-pointer">Org</button>
-              </div>
-              <button onclick="openTokenModal()" class="btn-primary !text-[12px]">
-                + Create Team Token
-              </button>
-            </div>
-          </div>
-
-          <!-- API Tokens Table -->
-          <div class="rounded-lg bg-surface border border-subtle overflow-hidden">
-            <div class="overflow-x-auto">
-              <table class="w-full text-left border-collapse">
-                <thead>
-                  <tr class="border-b border-subtle text-[11px] font-medium uppercase tracking-wider text-muted bg-elevated/40">
-                    <th class="py-2.5 px-4">Token &amp; Prefix</th>
-                    <th class="py-2.5 px-4">Type</th>
-                    <th class="py-2.5 px-4">Creator</th>
-                    <th class="py-2.5 px-4">Scope</th>
-                    <th class="py-2.5 px-4">Last Used</th>
-                    <th class="py-2.5 px-4">Expires</th>
-                    <th class="py-2.5 px-4 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody id="tokens-tbody" class="divide-y divide-[var(--border-subtle)] text-[12.5px]">
-                  <!-- Rendered by JS -->
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          <!-- Compact Security Audit Trail -->
-          <div class="rounded-lg bg-surface border border-subtle overflow-hidden">
-            <div class="px-4 py-2.5 border-b border-subtle flex items-center justify-between bg-elevated/40">
-              <span class="text-[12px] font-medium text-primary">Recent Security &amp; Key Audit Events</span>
-              <span class="text-[11px] text-muted font-mono">Immutable D1 audit_events · 365d retention</span>
-            </div>
-            <div id="audit-feed" class="divide-y divide-[var(--border-subtle)] text-[12px]">
-              <!-- Rendered by JS -->
-            </div>
-          </div>
-        </section>
-      </main>
+      </div>
+      <div class="px-5 py-3 border-t border-subtle bg-elevated/40 flex items-center justify-between text-[11.5px] text-muted">
+        <span>Public verification keys served over HTTPS for cloud IAM trust policies.</span>
+        <button onclick="closeJwksModal()" class="btn-primary">Done</button>
+      </div>
     </div>
   </div>
 
   <!-- ====================================================================== -->
-  <!-- MODAL 1: ADD / CONFIGURE CUSTOM OIDC PROVIDER                          -->
+  <!-- MODAL 2: ADD / CONFIGURE OIDC PROVIDER                                 -->
   <!-- ====================================================================== -->
   <div id="oidc-modal" class="modal-backdrop wireframe-modal" onclick="closeOidcModal()">
-    <div class="w-full max-w-[760px] mx-4 rounded-xl bg-surface border border-strong shadow-2xl overflow-hidden" onclick="event.stopPropagation()">
+    <div class="w-full max-w-[780px] mx-4 rounded-xl bg-surface border border-strong shadow-2xl overflow-hidden" onclick="event.stopPropagation()">
       <div class="px-5 py-3.5 border-b border-subtle flex items-center justify-between bg-elevated/40">
         <div>
-          <h3 id="oidc-modal-title" class="text-[14px] font-semibold text-primary">Add Custom OIDC Provider</h3>
-          <p class="text-[11.5px] text-secondary mt-0.5">Configure workload identity token injection and verify the minted JWT claims.</p>
+          <h3 id="oidc-modal-title" class="text-[14px] font-semibold text-primary">Add OIDC Provider</h3>
+          <p class="text-[11.5px] text-secondary mt-0.5">Define the audience, token lifetime, and injected environment variable for matching runs.</p>
         </div>
         <button onclick="closeOidcModal()" class="btn-secondary !px-2 !py-1 !text-[11px]">ESC</button>
       </div>
 
-      <div class="grid grid-cols-1 md:grid-cols-12 divide-y md:divide-y-0 md:divide-x divide-[var(--border-subtle)] max-h-[75vh] overflow-y-auto">
+      <!-- 2-line explainer inside modal -->
+      <div class="px-5 py-3 border-b border-subtle bg-elevated/25 text-[11.5px] text-secondary leading-relaxed">
+        Configuring a provider tells the runner to mint a short-lived signed OIDC token for matching workspaces and inject it as an environment variable (e.g., <code class="font-mono text-primary">TFC_WORKLOAD_IDENTITY_TOKEN_AWS</code>) during each plan and apply. Your cloud provider's IAM trust policy verifies this token against your Issuer URL — no external cloud resources are modified here.
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-12 divide-y md:divide-y-0 md:divide-x divide-[var(--border-subtle)] max-h-[68vh] overflow-y-auto">
         <!-- Form -->
         <div class="md:col-span-6 p-5 space-y-3.5">
           <div>
-            <label class="block text-[11.5px] font-medium text-secondary mb-1">Provider Name</label>
+            <label for="oidc-name" class="block text-[11.5px] font-medium text-secondary mb-1">Provider Name</label>
             <input id="oidc-name" type="text" value="AWS STS" oninput="updateJwtPreview()" class="w-full px-3 py-1.5 rounded-md bg-canvas border border-strong text-[12.5px] text-primary outline-none focus:border-emerald-500" />
           </div>
           <div>
-            <label class="block text-[11.5px] font-medium text-secondary mb-1">Tag Suffix (Env Var)</label>
+            <label for="oidc-tag" class="block text-[11.5px] font-medium text-secondary mb-1">Environment Variable Tag</label>
             <div class="flex items-center rounded-md bg-canvas border border-strong overflow-hidden focus-within:border-emerald-500">
               <span class="px-2.5 py-1.5 text-[11px] font-mono text-muted bg-elevated border-r border-subtle shrink-0">TFC_WORKLOAD_IDENTITY_TOKEN_</span>
               <input id="oidc-tag" type="text" value="AWS" oninput="this.value=this.value.toUpperCase().replace(/[^A-Z0-9_]/g,''); updateJwtPreview()" class="w-full px-2.5 py-1.5 bg-transparent text-[12px] font-mono text-primary outline-none" />
             </div>
           </div>
           <div>
-            <label class="block text-[11.5px] font-medium text-secondary mb-1">Audience (<code class="font-mono">aud</code>)</label>
+            <label for="oidc-aud" class="block text-[11.5px] font-medium text-secondary mb-1">Audience (<code class="font-mono">aud</code>)</label>
             <input id="oidc-aud" type="text" value="sts.amazonaws.com" oninput="updateJwtPreview()" class="w-full px-3 py-1.5 rounded-md bg-canvas border border-strong text-[12px] font-mono text-primary outline-none focus:border-emerald-500" />
           </div>
           <div class="grid grid-cols-2 gap-3">
             <div>
-              <label class="block text-[11.5px] font-medium text-secondary mb-1">Token TTL</label>
+              <label for="oidc-ttl" class="block text-[11.5px] font-medium text-secondary mb-1">Token TTL</label>
               <select id="oidc-ttl" onchange="updateJwtPreview()" class="w-full px-2.5 py-1.5 rounded-md bg-canvas border border-strong text-[12.5px] text-primary outline-none">
                 <option value="900">15 minutes (900s)</option>
                 <option value="3600" selected>1 hour (3600s)</option>
@@ -427,7 +192,7 @@
               </select>
             </div>
             <div>
-              <label class="block text-[11.5px] font-medium text-secondary mb-1">Preview Run Phase</label>
+              <label for="oidc-phase" class="block text-[11.5px] font-medium text-secondary mb-1">Preview Run Phase</label>
               <select id="oidc-phase" onchange="updateJwtPreview()" class="w-full px-2.5 py-1.5 rounded-md bg-canvas border border-strong text-[12.5px] text-primary outline-none">
                 <option value="apply" selected>apply</option>
                 <option value="plan">plan</option>
@@ -435,32 +200,38 @@
             </div>
           </div>
           <div>
-            <label class="block text-[11.5px] font-medium text-secondary mb-1">Custom Claims (optional <code class="font-mono">key=value</code> per line)</label>
+            <label for="oidc-claims" class="block text-[11.5px] font-medium text-secondary mb-1">Custom Claims (optional <code class="font-mono">key=value</code> per line)</label>
             <textarea id="oidc-claims" rows="2" oninput="updateJwtPreview()" class="w-full px-3 py-1.5 rounded-md bg-canvas border border-strong text-[11.5px] font-mono text-primary outline-none focus:border-emerald-500">terraform_project_id=prj-corenet84
 vcs_branch=main</textarea>
           </div>
         </div>
 
-        <!-- Live Minted JWT Payload Preview -->
-        <div class="md:col-span-6 p-5 bg-terminal flex flex-col justify-between">
-          <div>
-            <div class="flex items-center justify-between mb-2">
-              <span class="text-[11px] font-mono uppercase tracking-wider text-emerald-400">Live Minted JWT Payload</span>
-              <span class="text-[10.5px] font-mono text-zinc-400">alg: RS256 · kid: tf-oidc-2026-q4</span>
+        <!-- Live Minted Token Claims Preview -->
+        <div class="md:col-span-6 p-5 bg-terminal flex flex-col justify-between space-y-3">
+          <div class="space-y-2.5">
+            <div class="flex items-center justify-between">
+              <span class="text-[11px] font-mono uppercase tracking-wider text-emerald-400">Minted Token Preview</span>
+              <span class="text-[10.5px] font-mono text-zinc-400">RS256</span>
             </div>
-            <div class="mb-2.5 px-2.5 py-1.5 rounded bg-zinc-900 border border-zinc-800 text-[11px] font-mono text-zinc-300 truncate">
-              env: <span id="jwt-env-preview" class="text-emerald-400">TFC_WORKLOAD_IDENTITY_TOKEN_AWS</span>
+
+            <div class="px-2.5 py-1.5 rounded bg-zinc-900 border border-zinc-800 text-[11px] font-mono text-zinc-300 truncate">
+              <span class="text-zinc-500">env:</span> <span id="jwt-env-preview" class="text-emerald-400">TFC_WORKLOAD_IDENTITY_TOKEN_AWS</span>
             </div>
-            <pre id="jwt-payload-preview" class="text-[11.5px] leading-relaxed font-mono text-zinc-200 overflow-x-auto p-3 rounded-lg bg-zinc-950 border border-zinc-800"></pre>
+
+            <div class="px-2.5 py-1.5 rounded bg-zinc-900 border border-zinc-800 text-[11px] font-mono text-zinc-300 break-all">
+              <span class="text-zinc-500">sub:</span> <span id="jwt-sub-preview" class="text-sky-400">organization:acme:project:core-networking:workspace:prod-us-east-1:run_phase:apply</span>
+            </div>
+
+            <pre id="jwt-payload-preview" class="text-[11.5px] leading-relaxed font-mono text-zinc-200 overflow-x-auto p-3 rounded-lg bg-zinc-950 border border-zinc-800 m-0"></pre>
           </div>
-          <div class="mt-3 pt-3 border-t border-zinc-800 text-[11px] text-zinc-400">
-            Subject (<code class="text-zinc-200">sub</code>) follows TFC-compatible scoping so IAM trust policies can restrict by org, project, workspace, and run phase.
+          <div class="pt-2.5 border-t border-zinc-800 text-[11px] text-zinc-400">
+            Use the <code class="text-zinc-200">sub</code> pattern above in your cloud provider's trust policy to restrict access by organization, project, workspace, and run phase.
           </div>
         </div>
       </div>
 
       <div class="px-5 py-3 border-t border-subtle bg-elevated/40 flex items-center justify-between">
-        <span class="text-[11.5px] text-muted">Available immediately to all workspaces via Variable Sets or Workspace OIDC settings.</span>
+        <span class="text-[11.5px] text-muted">Available immediately to workspaces via Variable Sets or Workspace OIDC settings.</span>
         <div class="flex items-center gap-2">
           <button onclick="closeOidcModal()" class="btn-secondary">Cancel</button>
           <button onclick="saveOidcProvider()" class="btn-accent">Save Provider</button>
@@ -469,120 +240,36 @@ vcs_branch=main</textarea>
     </div>
   </div>
 
-  <!-- ====================================================================== -->
-  <!-- MODAL 2: CREATE TEAM TOKEN (WITH ONE-TIME SECRET WARNING)              -->
-  <!-- ====================================================================== -->
-  <div id="token-modal" class="modal-backdrop wireframe-modal" onclick="closeTokenModal()">
-    <div class="w-full max-w-[480px] mx-4 rounded-xl bg-surface border border-strong shadow-2xl overflow-hidden" onclick="event.stopPropagation()">
-      <div class="px-5 py-3.5 border-b border-subtle flex items-center justify-between bg-elevated/40">
-        <h3 class="text-[14px] font-semibold text-primary">Create Team API Token</h3>
-        <button onclick="closeTokenModal()" class="btn-secondary !px-2 !py-1 !text-[11px]">ESC</button>
-      </div>
-
-      <!-- Step 1: Form -->
-      <div id="token-form-step" class="p-5 space-y-3.5">
-        <div>
-          <label class="block text-[11.5px] font-medium text-secondary mb-1">Team</label>
-          <select id="tok-team" class="w-full px-3 py-1.5 rounded-md bg-canvas border border-strong text-[12.5px] text-primary outline-none">
-            <option value="team:netops (Write on core-networking)">netops — Write on core-networking</option>
-            <option value="team:data-eng (Write on data-platform)">data-eng — Write on data-platform</option>
-            <option value="team:product-api (Plan on product-api)">product-api — Plan on product-api</option>
-            <option value="team:security-audit (Read all projects)">security-audit — Read all projects</option>
-          </select>
-        </div>
-        <div>
-          <label class="block text-[11.5px] font-medium text-secondary mb-1">Token Label</label>
-          <input id="tok-label" type="text" placeholder="e.g., ci-deploy-prod-edge" class="w-full px-3 py-1.5 rounded-md bg-canvas border border-strong text-[12.5px] text-primary outline-none focus:border-emerald-500" />
-        </div>
-        <div>
-          <label class="block text-[11.5px] font-medium text-secondary mb-1">Expiration</label>
-          <select id="tok-exp" class="w-full px-3 py-1.5 rounded-md bg-canvas border border-strong text-[12.5px] text-primary outline-none">
-            <option value="2027-01-15">30 days (2027-01-15)</option>
-            <option value="2027-03-16" selected>90 days (2027-03-16)</option>
-            <option value="2027-12-16">1 year (2027-12-16)</option>
-            <option value="Never">No expiration</option>
-          </select>
-        </div>
-        <div class="pt-2 flex items-center justify-end gap-2">
-          <button onclick="closeTokenModal()" class="btn-secondary">Cancel</button>
-          <button onclick="mintTeamToken()" class="btn-primary">Generate Token</button>
-        </div>
-      </div>
-
-      <!-- Step 2: One-time display -->
-      <div id="token-reveal-step" class="hidden p-5 space-y-4">
-        <div class="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[12px]">
-          <div class="font-semibold text-amber-400">Copy this token now — it will not be shown again</div>
-          <p class="text-secondary mt-1">
-            Only the prefix and SHA-256 digest are stored in D1. If lost, revoke this token and mint a new one.
-          </p>
-        </div>
-
-        <div>
-          <div class="text-[11px] font-medium uppercase tracking-wider text-muted mb-1">Generated Team Token</div>
-          <div class="flex items-center gap-2 p-2.5 rounded-md bg-terminal border border-strong">
-            <code id="minted-token-value" class="text-[12px] font-mono text-emerald-400 break-all flex-1"></code>
-            <button onclick="copyMintedToken()" class="btn-secondary !py-1 !px-2.5 !text-[11.5px] shrink-0">Copy</button>
-          </div>
-        </div>
-
-        <div class="text-[11.5px] text-secondary font-mono bg-elevated/50 border border-subtle rounded-md p-2.5">
-          SHA-256 stored: <span id="minted-token-hash" class="text-primary"></span>
-        </div>
-
-        <div class="flex items-center justify-end">
-          <button onclick="closeTokenModal()" class="btn-primary">Done</button>
-        </div>
-      </div>
-    </div>
-  </div>
-
   <script>
     initAppShell({
-      activeNav: 'security',
+      activeNav: 'oidc',
       breadcrumbs: [
         { label: 'acme-infra', href: './01-overview-workspaces.html' },
-        { label: 'Organization' },
-        { label: 'OIDC, Keys & Tokens' },
+        { label: 'Organization', href: './11-org-general.html' },
+        { label: 'OIDC' },
       ],
     });
-
-    // ------------------------------------------------------------------
-    // Tab switching
-    // ------------------------------------------------------------------
-    function setActiveTab(tab) {
-      document.querySelectorAll('.tab-btn').forEach((btn) => {
-        const active = btn.dataset.tab === tab;
-        btn.classList.toggle('border-emerald-500', active);
-        btn.classList.toggle('text-primary', active);
-        btn.classList.toggle('border-transparent', !active);
-        btn.classList.toggle('text-secondary', !active);
-      });
-      document.querySelectorAll('[data-section]').forEach((sec) => {
-        if (tab === 'all' || sec.dataset.section === tab) {
-          sec.classList.remove('hidden');
-        } else {
-          sec.classList.add('hidden');
-        }
-      });
-    }
-
-    // Honor hash like #tokens from 10-cli-login-device-auth.html
-    if (window.location.hash === '#tokens') setActiveTab('tokens');
-    else if (window.location.hash === '#keys') setActiveTab('keys');
-    else if (window.location.hash === '#oidc') setActiveTab('oidc');
 
     function copyText(text, msg) {
       navigator.clipboard?.writeText(text).catch(() => {});
       showToast(msg || 'Copied to clipboard', 'green');
     }
 
-    function toggleJwksPreview() {
-      document.getElementById('jwks-preview').classList.toggle('hidden');
+    function openJwksModal() {
+      document.getElementById('jwks-modal').classList.add('open');
+    }
+
+    function closeJwksModal() {
+      document.getElementById('jwks-modal').classList.remove('open');
+    }
+
+    function copyJwksJson() {
+      const json = document.getElementById('jwks-json-content').textContent;
+      copyText(json, 'JWKS JSON copied');
     }
 
     // ------------------------------------------------------------------
-    // OIDC Provider Templates
+    // OIDC Providers
     // ------------------------------------------------------------------
     const oidcProviders = [
       {
@@ -603,7 +290,7 @@ vcs_branch=main</textarea>
         ttl: 3600,
         workspaces: 3,
         kind: 'Cloud IAM',
-        hint: 'STS federation pool',
+        hint: 'Workload Identity Federation pool',
       },
       {
         id: 'anthropic',
@@ -612,7 +299,7 @@ vcs_branch=main</textarea>
         aud: 'https://api.anthropic.com/oidc/v1',
         ttl: 1800,
         workspaces: 2,
-        kind: 'Custom TF Provider',
+        kind: 'API Provider',
         hint: 'Org key & workspace provisioning',
       },
       {
@@ -622,8 +309,8 @@ vcs_branch=main</textarea>
         aud: 'https://api.openai.com/oidc/v1',
         ttl: 1800,
         workspaces: 1,
-        kind: 'Custom TF Provider',
-        hint: 'Project & service account TF provider',
+        kind: 'API Provider',
+        hint: 'Project & service account provider',
       },
     ];
 
@@ -650,7 +337,7 @@ vcs_branch=main</textarea>
           </div>
           <div class="pt-2.5 border-t border-subtle flex items-center justify-between text-[11px] text-muted">
             <span class="tabular-nums">${p.workspaces} workspace${p.workspaces === 1 ? '' : 's'}</span>
-            <span class="font-mono">TTL ${Math.round(p.ttl / 60)}m · Inspect →</span>
+            <span class="font-mono">TTL ${Math.round(p.ttl / 60)}m &middot; Configure &rarr;</span>
           </div>
         </div>
       `).join('');
@@ -662,7 +349,7 @@ vcs_branch=main</textarea>
           </span>
           <div>
             <div class="text-[12.5px] font-medium text-primary">Add Custom OIDC Provider</div>
-            <div class="text-[11px] text-muted mt-0.5">Configure tag, audience &amp; JWT claims</div>
+            <div class="text-[11px] text-muted mt-0.5">Configure env var tag, audience &amp; claims</div>
           </div>
         </button>
       `;
@@ -674,8 +361,8 @@ vcs_branch=main</textarea>
       const p = oidcProviders.find((x) => x.id === providerId);
       document.getElementById('oidc-modal-title').textContent = p
         ? `Configure OIDC Provider · ${p.name}`
-        : 'Add Custom OIDC Provider';
-      document.getElementById('oidc-name').value = p ? p.name : 'Datadog Terraform';
+        : 'Add OIDC Provider';
+      document.getElementById('oidc-name').value = p ? p.name : 'Datadog';
       document.getElementById('oidc-tag').value = p ? p.tag : 'DATADOG';
       document.getElementById('oidc-aud').value = p ? p.aud : 'https://api.datadoghq.com/oidc';
       document.getElementById('oidc-ttl').value = p && [900, 3600, 7200, 14400].includes(p.ttl) ? String(p.ttl) : '3600';
@@ -695,12 +382,14 @@ vcs_branch=main</textarea>
       const phase = document.getElementById('oidc-phase').value || 'apply';
       const customRaw = document.getElementById('oidc-claims').value || '';
 
+      const sub = `organization:acme:project:core-networking:workspace:prod-us-east-1:run_phase:${phase}`;
       document.getElementById('jwt-env-preview').textContent = `TFC_WORKLOAD_IDENTITY_TOKEN_${tag}`;
+      document.getElementById('jwt-sub-preview').textContent = sub;
 
       const iat = 1797460047;
       const payload = {
         iss: 'https://tf.acme.internal',
-        sub: `organization:acme:project:core-networking:workspace:prod-us-east-1:run_phase:${phase}`,
+        sub: sub,
         aud: aud,
         jti: 'jwt-9f3a8c-4b2e-91a0',
         iat: iat,
@@ -750,413 +439,10 @@ vcs_branch=main</textarea>
       }
       renderOidcProviders();
       closeOidcModal();
-      prependAudit(`oidc.provider.saved`, `nick@acme.internal`, `Configured ${name} (TFC_WORKLOAD_IDENTITY_TOKEN_${tag})`);
-      showToast(`Saved OIDC provider ${name} (${tag})`, 'green');
-    }
-
-    // ------------------------------------------------------------------
-    // Keyring & Zero-Downtime KEK Rotation Simulator
-    // ------------------------------------------------------------------
-    let keyringState = [
-      {
-        slot: 'KEK_V2',
-        status: 'Active',
-        tone: 'green',
-        caps: 'Encrypt + Decrypt',
-        source: 'Secrets Store slot',
-        count: 502,
-        breakdown: '412 R2 · 89 D1 · 1 OIDC',
-        created: '2026-09-01',
-        archivable: false,
-      },
-      {
-        slot: 'KEK_V1',
-        status: 'Retiring',
-        tone: 'amber',
-        caps: 'Decrypt Only',
-        source: 'Secrets Store slot',
-        count: 0,
-        breakdown: '0 objects remaining',
-        created: '2026-03-14',
-        archivable: true,
-      },
-    ];
-
-    function renderKeyring() {
-      const tbody = document.getElementById('keyring-tbody');
-      tbody.innerHTML = keyringState.map((k) => `
-        <tr class="row-hover">
-          <td class="py-3 px-4 font-mono font-semibold text-primary">${k.slot}</td>
-          <td class="py-3 px-4">
-            <span class="badge badge-${k.tone}">
-              <span class="w-1.5 h-1.5 rounded-full ${k.tone === 'green' ? 'bg-emerald-400' : k.tone === 'amber' ? 'bg-amber-400' : 'bg-zinc-400'}"></span>
-              ${k.status}
-            </span>
-          </td>
-          <td class="py-3 px-4 text-secondary">${k.caps}</td>
-          <td class="py-3 px-4 font-mono text-[11.5px] text-secondary">${k.source}</td>
-          <td class="py-3 px-4 text-right font-mono tabular-nums">
-            <div class="text-primary font-medium">${k.count}</div>
-            <div class="text-[10.5px] text-muted">${k.breakdown}</div>
-          </td>
-          <td class="py-3 px-4 font-mono text-[12px] text-secondary tabular-nums">${k.created}</td>
-          <td class="py-3 px-4 text-right">
-            ${k.status === 'Active'
-              ? '<span class="text-[11.5px] text-muted">Primary writer</span>'
-              : k.archivable
-                ? `<button onclick="archiveKek('${k.slot}')" class="btn-secondary !py-1 !px-2.5 !text-[11.5px]">Archive Slot</button>`
-                : '<span class="text-[11.5px] text-muted">Archived</span>'
-            }
-          </td>
-        </tr>
-      `).join('');
-    }
-
-    function archiveKek(slot) {
-      const item = keyringState.find((k) => k.slot === slot);
-      if (!item) return;
-      item.status = 'Archived';
-      item.tone = 'neutral';
-      item.caps = 'Disabled';
-      item.archivable = false;
-      renderKeyring();
-      prependAudit('kek.archived', 'nick@acme.internal', `Archived drained key slot ${slot} in Cloudflare Secrets Store`);
-      showToast(`${slot} archived (0 wrapped DEKs remained)`, 'neutral');
-    }
-
-    let rotationRunning = false;
-    function startKekRotation() {
-      if (rotationRunning) return;
-      rotationRunning = true;
-
-      const btn = document.getElementById('btn-rotate-kek');
-      btn.disabled = true;
-      btn.classList.add('opacity-50', 'cursor-not-allowed');
-
-      const panel = document.getElementById('rotation-panel');
-      panel.classList.remove('hidden');
-
-      const steps = [
-        { pct: 15, deks: 0, label: 'Provisioning KEK_V3 in Cloudflare Secrets Store & marking KEK_V2 Decrypt Only...' },
-        { pct: 38, deks: 89, label: 'Re-wrapping 89 D1 sensitive variable 32-byte DEKs (KEK_V2 → KEK_V3)...' },
-        { pct: 52, deks: 90, label: 'Re-wrapping OIDC RS256 signing key DEK (kid: tf-oidc-2026-q4)...' },
-        { pct: 88, deks: 502, label: 'Re-wrapping 412 R2 state version DEK envelopes (metadata-only, zero ciphertext rewrite)...' },
-        { pct: 100, deks: 502, label: 'Verified 0 active write references on KEK_V2. Rotation complete with zero downtime.' },
-      ];
-
-      const stepEls = document.querySelectorAll('#rot-steps .rot-step');
-      stepEls.forEach((el) => {
-        el.classList.remove('border-emerald-500/40', 'bg-emerald-500/5');
-        el.querySelector('.step-state').textContent = 'Queued';
-        el.querySelector('.step-state').className = 'step-state text-muted';
-      });
-
-      document.getElementById('rot-status-badge').textContent = 'Running';
-      document.getElementById('rot-status-badge').className = 'badge badge-blue font-mono';
-      document.getElementById('rot-status-dot').className = 'w-2 h-2 rounded-full bg-emerald-400 pulse-dot';
-
-      let idx = 0;
-      function runNext() {
-        if (idx >= steps.length) {
-          finishRotation();
-          return;
-        }
-        const s = steps[idx];
-        const el = stepEls[idx];
-        el.classList.add('border-emerald-500/40', 'bg-emerald-500/5');
-        el.querySelector('.step-state').textContent = 'Running';
-        el.querySelector('.step-state').className = 'step-state text-sky-400';
-
-        document.getElementById('rot-current-label').textContent = s.label;
-        document.getElementById('rot-bar').style.width = `${s.pct}%`;
-        document.getElementById('rot-pct').textContent = `${s.pct}%`;
-        document.getElementById('rot-dek-counter').textContent = `${s.deks} / 502 DEKs`;
-
-        setTimeout(() => {
-          el.querySelector('.step-state').textContent = 'Done';
-          el.querySelector('.step-state').className = 'step-state text-emerald-400';
-          idx++;
-          runNext();
-        }, 620);
-      }
-
-      runNext();
-    }
-
-    function finishRotation() {
-      rotationRunning = false;
-      document.getElementById('rot-status-badge').textContent = 'Completed';
-      document.getElementById('rot-status-badge').className = 'badge badge-green font-mono';
-      document.getElementById('rot-status-dot').className = 'w-2 h-2 rounded-full bg-emerald-400';
-
-      keyringState = [
-        {
-          slot: 'KEK_V3',
-          status: 'Active',
-          tone: 'green',
-          caps: 'Encrypt + Decrypt',
-          source: 'Secrets Store slot',
-          count: 502,
-          breakdown: '412 R2 · 89 D1 · 1 OIDC',
-          created: '2026-12-16',
-          archivable: false,
-        },
-        {
-          slot: 'KEK_V2',
-          status: 'Retiring',
-          tone: 'amber',
-          caps: 'Decrypt Only',
-          source: 'Secrets Store slot',
-          count: 0,
-          breakdown: '0 objects remaining',
-          created: '2026-09-01',
-          archivable: true,
-        },
-        ...keyringState.filter((k) => k.slot === 'KEK_V1'),
-      ];
-      renderKeyring();
-
-      ['cov-badge-r2', 'cov-badge-d1', 'cov-badge-oidc', 'active-kek-tab-badge'].forEach((id) => {
-        document.getElementById(id).textContent = 'KEK_V3';
-      });
-      document.getElementById('oidc-kek-ref').textContent = 'KEK_V3';
-      document.getElementById('btn-rotate-kek').textContent = 'Rotated to KEK_V3';
-      document.getElementById('btn-reset-rotation').classList.remove('hidden');
-
-      prependAudit('kek.rotation.completed', 'workflow:kek-rotation', 'Re-wrapped 502 DEKs from KEK_V2 to KEK_V3 (0ms downtime)');
-      showToast('KEK_V3 rotation complete — 502 DEKs re-wrapped with zero downtime', 'green');
-    }
-
-    function resetRotationSim() {
-      keyringState = [
-        {
-          slot: 'KEK_V2',
-          status: 'Active',
-          tone: 'green',
-          caps: 'Encrypt + Decrypt',
-          source: 'Secrets Store slot',
-          count: 502,
-          breakdown: '412 R2 · 89 D1 · 1 OIDC',
-          created: '2026-09-01',
-          archivable: false,
-        },
-        {
-          slot: 'KEK_V1',
-          status: 'Retiring',
-          tone: 'amber',
-          caps: 'Decrypt Only',
-          source: 'Secrets Store slot',
-          count: 0,
-          breakdown: '0 objects remaining',
-          created: '2026-03-14',
-          archivable: true,
-        },
-      ];
-      renderKeyring();
-      ['cov-badge-r2', 'cov-badge-d1', 'cov-badge-oidc', 'active-kek-tab-badge'].forEach((id) => {
-        document.getElementById(id).textContent = 'KEK_V2';
-      });
-      document.getElementById('oidc-kek-ref').textContent = 'KEK_V2';
-      document.getElementById('rotation-panel').classList.add('hidden');
-      const btn = document.getElementById('btn-rotate-kek');
-      btn.disabled = false;
-      btn.classList.remove('opacity-50', 'cursor-not-allowed');
-      btn.innerHTML = '<svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M13.5 8a5.5 5.5 0 1 1-1.3-3.55M13.5 2.5v2.75h-2.75" stroke-linecap="round" stroke-linejoin="round"/></svg> Rotate to KEK_V3';
-      document.getElementById('btn-reset-rotation').classList.add('hidden');
-      showToast('Simulation reset to KEK_V2', 'neutral');
-    }
-
-    // ------------------------------------------------------------------
-    // API Tokens Table & Create Team Token Modal
-    // ------------------------------------------------------------------
-    let tokenFilter = 'all';
-    const apiTokens = [
-      {
-        id: 'tok-1',
-        label: 'nick-mbp-m4 (terraform login)',
-        prefix: 'tfc_u_9a4e81...',
-        digest: 'sha256:4f8c...91d2',
-        type: 'User',
-        creator: 'nick@acme.internal',
-        scope: 'User RBAC (Org Owner)',
-        lastUsed: '2m ago',
-        expires: '2027-03-16',
-        revoked: false,
-      },
-      {
-        id: 'tok-2',
-        label: 'github-actions-network',
-        prefix: 'tfc_t_3f1c04...',
-        digest: 'sha256:9b21...e0a4',
-        type: 'Team',
-        creator: 'sara@acme.internal',
-        scope: 'team:netops (Write on core-networking)',
-        lastUsed: '14m ago',
-        expires: '2027-01-15',
-        revoked: false,
-      },
-      {
-        id: 'tok-3',
-        label: 'ci-data-pipelines',
-        prefix: 'tfc_t_8d02fa...',
-        digest: 'sha256:c17a...04f9',
-        type: 'Team',
-        creator: 'dev@acme.internal',
-        scope: 'team:data-eng (Plan on data-platform)',
-        lastUsed: '3h ago',
-        expires: '2027-06-01',
-        revoked: false,
-      },
-      {
-        id: 'tok-4',
-        label: 'org-bootstrap-automation',
-        prefix: 'tfc_o_7b2d6e...',
-        digest: 'sha256:1e90...bb3c',
-        type: 'Organization',
-        creator: 'nick@acme.internal',
-        scope: 'Organization Admin (runs + state)',
-        lastUsed: '4d ago',
-        expires: 'Never',
-        revoked: false,
-      },
-    ];
-
-    function filterTokens(f) {
-      tokenFilter = f;
-      document.querySelectorAll('.tok-filter').forEach((b) => {
-        const active = b.dataset.filter === f;
-        b.classList.toggle('bg-elevated', active);
-        b.classList.toggle('text-primary', active);
-        b.classList.toggle('font-medium', active);
-        b.classList.toggle('text-secondary', !active);
-      });
-      renderTokens();
-    }
-
-    function renderTokens() {
-      const tbody = document.getElementById('tokens-tbody');
-      const activeCount = apiTokens.filter((t) => !t.revoked).length;
-      document.getElementById('token-count-badge').textContent = activeCount;
-
-      const list = apiTokens.filter((t) => tokenFilter === 'all' || t.type === tokenFilter);
-      tbody.innerHTML = list.map((t) => {
-        const typeTone = t.type === 'Organization' ? 'amber' : t.type === 'Team' ? 'blue' : 'neutral';
-        return `
-          <tr class="row-hover ${t.revoked ? 'opacity-50' : ''}">
-            <td class="py-3 px-4">
-              <div class="font-medium text-primary ${t.revoked ? 'line-through' : ''}">${t.label}</div>
-              <div class="flex items-center gap-2 mt-0.5 font-mono text-[11px]">
-                <span class="text-secondary">${t.prefix}</span>
-                <span class="text-muted">${t.digest}</span>
-              </div>
-            </td>
-            <td class="py-3 px-4"><span class="badge badge-${typeTone}">${t.type}</span></td>
-            <td class="py-3 px-4 text-secondary">${t.creator}</td>
-            <td class="py-3 px-4 text-secondary text-[12px]">${t.scope}</td>
-            <td class="py-3 px-4 font-mono text-[12px] text-secondary tabular-nums">${t.lastUsed}</td>
-            <td class="py-3 px-4 font-mono text-[12px] text-secondary tabular-nums">${t.expires}</td>
-            <td class="py-3 px-4 text-right">
-              ${t.revoked
-                ? '<span class="badge badge-red">Revoked</span>'
-                : `<button onclick="revokeToken('${t.id}')" class="btn-danger !py-1 !px-2.5 !text-[11.5px]">Revoke</button>`
-              }
-            </td>
-          </tr>
-        `;
-      }).join('');
-    }
-
-    function revokeToken(id) {
-      const tok = apiTokens.find((t) => t.id === id);
-      if (!tok) return;
-      tok.revoked = true;
-      renderTokens();
-      prependAudit('token.revoked', 'nick@acme.internal', `Revoked ${tok.type.toLowerCase()} token ${tok.prefix} (${tok.label})`);
-      showToast(`Revoked token ${tok.prefix}`, 'amber');
-    }
-
-    let lastMintedRaw = '';
-    function openTokenModal() {
-      document.getElementById('token-form-step').classList.remove('hidden');
-      document.getElementById('token-reveal-step').classList.add('hidden');
-      document.getElementById('tok-label').value = '';
-      document.getElementById('token-modal').classList.add('open');
-      setTimeout(() => document.getElementById('tok-label').focus(), 20);
-    }
-
-    function closeTokenModal() {
-      document.getElementById('token-modal').classList.remove('open');
-    }
-
-    function mintTeamToken() {
-      const label = document.getElementById('tok-label').value.trim() || 'ci-team-automation';
-      const scope = document.getElementById('tok-team').value;
-      const expires = document.getElementById('tok-exp').value;
-
-      const rand = () => Math.random().toString(16).slice(2, 10);
-      const raw = `tfc_t_${rand()}${rand()}${rand()}${rand()}`;
-      const prefix = `${raw.slice(0, 12)}...`;
-      const hash = `sha256:${rand().slice(0, 4)}...${rand().slice(0, 4)}`;
-      lastMintedRaw = raw;
-
-      document.getElementById('minted-token-value').textContent = raw;
-      document.getElementById('minted-token-hash').textContent = hash;
-      document.getElementById('token-form-step').classList.add('hidden');
-      document.getElementById('token-reveal-step').classList.remove('hidden');
-
-      apiTokens.unshift({
-        id: 'tok-' + Date.now(),
-        label,
-        prefix,
-        digest: hash,
-        type: 'Team',
-        creator: 'nick@acme.internal',
-        scope,
-        lastUsed: 'Never',
-        expires,
-        revoked: false,
-      });
-      renderTokens();
-      prependAudit('token.created', 'nick@acme.internal', `Minted Team token ${prefix} (${label})`);
-    }
-
-    function copyMintedToken() {
-      copyText(lastMintedRaw, 'Team token copied — store securely');
-    }
-
-    // ------------------------------------------------------------------
-    // Audit Feed
-    // ------------------------------------------------------------------
-    const auditEvents = [
-      { ts: '2m ago', action: 'oidc.jwt.minted', actor: 'run-9f3a8c (prod-us-east-1)', detail: 'Minted RS256 token for aud=sts.amazonaws.com (kid: tf-oidc-2026-q4, phase: apply)' },
-      { ts: '18m ago', action: 'cli.pkce.authorized', actor: 'nick@acme.internal', detail: 'Issued User token tfc_u_9a4e81... via Cloudflare Access SSO (device: nick-mbp-m4)' },
-      { ts: '3h ago', action: 'kek.envelope.verified', actor: 'system:cron-integrity', detail: 'Verified 502 DEK wrappers across D1 and R2 under active KEK_V2 (0 integrity errors)' },
-    ];
-
-    function prependAudit(action, actor, detail) {
-      auditEvents.unshift({ ts: 'just now', action, actor, detail });
-      renderAudit();
-    }
-
-    function renderAudit() {
-      document.getElementById('audit-feed').innerHTML = auditEvents.slice(0, 6).map((e) => `
-        <div class="px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 row-hover">
-          <div class="flex items-center gap-2.5 min-w-0">
-            <span class="badge badge-neutral font-mono !text-[10.5px] shrink-0">${e.action}</span>
-            <span class="text-primary truncate">${e.detail}</span>
-          </div>
-          <div class="flex items-center gap-3 text-[11px] font-mono text-muted shrink-0 tabular-nums">
-            <span>${e.actor}</span>
-            <span>${e.ts}</span>
-          </div>
-        </div>
-      `).join('');
+      showToast(`Saved OIDC provider ${name} (TFC_WORKLOAD_IDENTITY_TOKEN_${tag})`, 'green');
     }
 
     renderOidcProviders();
-    renderKeyring();
-    renderTokens();
-    renderAudit();
   </script>
 </body>
 </html>

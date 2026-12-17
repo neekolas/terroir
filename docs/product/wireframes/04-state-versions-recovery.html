@@ -55,16 +55,6 @@
     html.light .diff-line-add { color: #15803d; background-color: rgba(34, 197, 94, 0.10); }
     html.light .diff-line-del { color: #b91c1c; background-color: rgba(239, 68, 68, 0.09); }
     html.light .diff-line-chg { color: #b45309; background-color: rgba(245, 158, 11, 0.10); }
-    .drawer-backdrop {
-      position: fixed;
-      inset: 0;
-      background: rgba(0, 0, 0, 0.55);
-      backdrop-filter: blur(3px);
-      z-index: 65;
-      display: none;
-      justify-content: flex-end;
-    }
-    .drawer-backdrop.open { display: flex; }
   </style>
 </head>
 <body class="bg-canvas text-primary min-h-screen flex">
@@ -82,22 +72,18 @@
               <span class="text-[12px] font-mono text-muted">core-networking</span>
               <span class="text-muted">/</span>
               <h1 class="text-[17px] font-semibold tracking-tight text-primary m-0">prod-us-east-1</h1>
-              <span class="badge badge-neutral font-mono">tf 1.17.2</span>
+              <span class="badge badge-neutral font-mono">Terraform 1.17.2</span>
               <span id="workspace-lock-badge" class="badge badge-amber">
                 <span class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>
                 Lock preserved · run-9e1b04
               </span>
-              <span class="badge badge-green font-mono">AES-256-GCM · KEK_V2</span>
+              <span class="badge badge-green">Encrypted</span>
             </div>
             <p class="text-[12px] text-secondary mt-1 mb-0">
-              Primary AWS VPC, Transit Gateway &amp; Cloudflare Zero Trust edge ingress. Immutable versioned state stored in R2 <span class="font-mono text-primary">tfclone-state-prod</span>.
+              Primary AWS VPC, Transit Gateway &amp; edge ingress networking. Immutable state history with server-redacted diffs and non-destructive rollback.
             </p>
           </div>
           <div class="flex items-center gap-2 shrink-0">
-            <button onclick="openBreakGlassDrawer()" class="btn-secondary">
-              <svg class="w-3.5 h-3.5 text-secondary" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M8 9l3 3-3 3m5 0h3M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
-              Break-Glass R2 CLI
-            </button>
             <button onclick="openRollbackModal(140)" class="btn-primary">
               <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6"/></svg>
               Rollback State
@@ -120,6 +106,7 @@
             Variables
             <span class="font-mono text-[10.5px] px-1.5 py-0 rounded bg-elevated border border-subtle text-secondary tabular-nums">14</span>
           </a>
+          <a href="./02-workspace-overview.html#settings" class="subtab">Settings</a>
         </nav>
       </div>
     </div>
@@ -139,10 +126,10 @@
                 <div class="flex items-center gap-2 flex-wrap">
                   <span class="text-[13px] font-semibold text-primary">1 staged recovery artifact from canceled run <a href="./03-run-detail-streaming.html" class="font-mono underline decoration-dotted hover:text-emerald-400">run-9e1b04</a></span>
                   <span class="badge badge-amber font-mono">sv_staged_88c1a</span>
-                  <span class="badge badge-neutral font-mono">R2 Encrypted · Lock Preserved</span>
+                  <span class="badge badge-neutral">Encrypted · Lock Preserved</span>
                 </div>
                 <p class="text-[12px] text-secondary mt-1 mb-0">
-                  Runner container exited mid-apply after creating 2 AWS resources before lock lease expired. Refused state write was safely staged in R2 under <span class="font-mono text-primary">KEK_V2</span> rather than discarded; workspace write lock remains held until reconciled.
+                  Run exited mid-apply after creating 2 AWS resources before the lock lease expired. The partial state write was safely staged for review rather than discarded; the workspace lock remains held until reconciled.
                 </p>
               </div>
             </div>
@@ -154,7 +141,7 @@
           </div>
         </section>
 
-        <!-- Compact State Integrity & Encryption Strip -->
+        <!-- Compact State Summary Strip -->
         <section class="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <div class="rounded-lg bg-surface border border-subtle px-3.5 py-2.5">
             <div class="text-[11px] text-muted uppercase tracking-wider font-medium">Current Serial</div>
@@ -164,24 +151,25 @@
             </div>
           </div>
           <div class="rounded-lg bg-surface border border-subtle px-3.5 py-2.5">
-            <div class="text-[11px] text-muted uppercase tracking-wider font-medium">State Lineage UUID</div>
+            <div class="text-[11px] text-muted uppercase tracking-wider font-medium">State Lineage</div>
             <div class="flex items-center justify-between gap-2 mt-1">
               <span class="text-[12px] font-mono text-primary truncate" title="8f2c1b9e-4a7d-4e31-9c2a-7b1f0e3a9d44">8f2c1b9e-4a7d-4e31-9c2a</span>
               <button onclick="copyText('8f2c1b9e-4a7d-4e31-9c2a-7b1f0e3a9d44', 'Lineage UUID copied')" class="text-[11px] text-muted hover:text-primary font-mono cursor-pointer bg-transparent border-0 p-0">Copy</button>
             </div>
           </div>
           <div class="rounded-lg bg-surface border border-subtle px-3.5 py-2.5">
-            <div class="text-[11px] text-muted uppercase tracking-wider font-medium">Envelope Encryption</div>
+            <div class="text-[11px] text-muted uppercase tracking-wider font-medium">Encryption</div>
             <div class="flex items-center gap-1.5 mt-1">
               <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-              <span class="text-[12px] font-mono text-primary">AES-256-GCM · 64KiB · KEK_V2</span>
+              <span class="text-[12px] font-medium text-primary">Encrypted</span>
+              <span class="text-[11px] text-secondary">· at rest</span>
             </div>
           </div>
           <div class="rounded-lg bg-surface border border-subtle px-3.5 py-2.5">
-            <div class="text-[11px] text-muted uppercase tracking-wider font-medium">CAS &amp; Lock Coordinator</div>
+            <div class="text-[11px] text-muted uppercase tracking-wider font-medium">Version History</div>
             <div class="flex items-center gap-1.5 mt-1">
-              <span class="text-[12px] font-mono text-primary">WorkspaceDO</span>
-              <span class="text-[11px] text-secondary">· strict monotonic serial</span>
+              <span class="text-[12px] font-medium text-primary">Append-only</span>
+              <span class="text-[11px] text-secondary">· monotonic serial</span>
             </div>
           </div>
         </section>
@@ -193,8 +181,8 @@
           <div class="lg:col-span-5 space-y-3">
             <div class="flex items-center justify-between">
               <div>
-                <h2 class="text-[13.5px] font-semibold text-primary m-0">Immutable State Version Timeline</h2>
-                <p class="text-[11.5px] text-muted m-0 mt-0.5">Write-once R2 objects; rollbacks append a new serial.</p>
+                <h2 class="text-[13.5px] font-semibold text-primary m-0">State Version Timeline</h2>
+                <p class="text-[11.5px] text-muted m-0 mt-0.5">Immutable state snapshots; rollbacks append a new serial.</p>
               </div>
               <span id="version-count-label" class="badge badge-neutral font-mono tabular-nums">5 shown</span>
             </div>
@@ -215,9 +203,8 @@
 
               <!-- Sub-panel mode switcher -->
               <div class="inline-flex items-center rounded-md bg-canvas p-0.5 border border-subtle text-[11.5px]">
-                <button id="tab-btn-diff" onclick="setRightTab('diff')" class="px-2.5 py-1 rounded font-medium bg-elevated text-primary cursor-pointer border-0">Redacted Diff</button>
+                <button id="tab-btn-diff" onclick="setRightTab('diff')" class="px-2.5 py-1 rounded font-medium bg-elevated text-primary cursor-pointer border-0">Diff</button>
                 <button id="tab-btn-outputs" onclick="setRightTab('outputs')" class="px-2.5 py-1 rounded font-medium text-secondary hover:text-primary cursor-pointer bg-transparent border-0">Outputs (6)</button>
-                <button id="tab-btn-crypto" onclick="setRightTab('crypto')" class="px-2.5 py-1 rounded font-medium text-secondary hover:text-primary cursor-pointer bg-transparent border-0">Crypto &amp; AAD</button>
               </div>
             </div>
 
@@ -225,9 +212,9 @@
             <div class="px-4 py-2.5 border-b border-subtle bg-emerald-500/[0.06] flex items-center justify-between gap-3">
               <div class="flex items-center gap-2 text-[11.5px] text-secondary">
                 <svg class="w-4 h-4 text-emerald-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
-                <span><strong class="text-primary font-medium">Computed server-side; sensitive attributes redacted before leaving <code class="text-[11px] text-emerald-400">workerd</code>.</strong> Raw encrypted state bytes never reach the browser.</span>
+                <span><strong class="text-primary font-medium">Computed server-side; sensitive attributes are redacted automatically.</strong> Raw state files never reach the browser.</span>
               </div>
-              <span class="badge badge-green font-mono shrink-0">Zero-Leak Diff</span>
+              <span class="badge badge-green shrink-0">Server-Redacted</span>
             </div>
 
             <!-- Dynamic Right Panel Body -->
@@ -245,7 +232,7 @@
       <div class="px-5 py-3.5 border-b border-subtle flex items-center justify-between">
         <div>
           <h3 class="text-[14px] font-semibold text-primary m-0">Non-Destructive State Rollback</h3>
-          <p class="text-[11.5px] text-muted m-0 mt-0.5">Append-only recovery committed through <span class="font-mono">WorkspaceDO</span></p>
+          <p class="text-[11.5px] text-muted m-0 mt-0.5">Append-only recovery that preserves full state history</p>
         </div>
         <button onclick="closeRollbackModal()" class="text-muted hover:text-primary bg-transparent border-0 cursor-pointer text-[16px] leading-none">&times;</button>
       </div>
@@ -261,7 +248,7 @@
             <span id="rb-next-label" class="font-mono font-semibold text-emerald-400">Serial #143</span>
           </div>
           <div class="pt-2 border-t border-subtle text-[11.5px] leading-relaxed">
-            Rollback to <strong id="rb-inline-source" class="text-primary font-mono">Serial #140</strong> will write a new encrypted R2 object (64KiB chunked <span class="font-mono">AES-256-GCM</span> under <span class="font-mono">KEK_V2</span>) and commit <strong id="rb-inline-next" class="text-primary font-mono">Serial #143</strong>. Original history remains immutable.
+            Rolling back to <strong id="rb-inline-source" class="text-primary font-mono">Serial #140</strong> saves a new encrypted state version and commits it as <strong id="rb-inline-next" class="text-primary font-mono">Serial #143</strong>. Prior versions remain intact in history.
           </div>
         </div>
 
@@ -272,7 +259,7 @@
 
         <div>
           <label for="rb-reason-input" class="block text-[12px] font-medium text-primary mb-1.5">Audit log reason <span class="text-red-400">*</span></label>
-          <textarea id="rb-reason-input" rows="3" placeholder="Explain why this workspace is rolling back state (recorded in append-only Audit Log)..." class="w-full rounded-md bg-canvas border border-strong px-3 py-2 text-[12.5px] text-primary placeholder:text-muted outline-none focus:border-emerald-500/60"></textarea>
+          <textarea id="rb-reason-input" rows="3" placeholder="Explain why this workspace is rolling back state (recorded in Audit Log)..." class="w-full rounded-md bg-canvas border border-strong px-3 py-2 text-[12.5px] text-primary placeholder:text-muted outline-none focus:border-emerald-500/60"></textarea>
           <div class="flex items-center gap-1.5 mt-2 flex-wrap">
             <button type="button" onclick="fillRollbackReason('Revert bad edge ingress rule applied in run-9c82f1')" class="text-[11px] px-2 py-0.5 rounded bg-elevated border border-subtle text-secondary hover:text-primary cursor-pointer">Revert bad ingress rule</button>
             <button type="button" onclick="fillRollbackReason('Restore clean baseline prior to interrupted run-9e1b04')" class="text-[11px] px-2 py-0.5 rounded bg-elevated border border-subtle text-secondary hover:text-primary cursor-pointer">Restore pre-crash baseline</button>
@@ -283,72 +270,6 @@
       <div class="px-5 py-3 border-t border-subtle bg-elevated/40 flex items-center justify-end gap-2">
         <button onclick="closeRollbackModal()" class="btn-secondary">Cancel</button>
         <button onclick="executeRollback()" class="btn-accent">Commit Rollback Serial</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Break-Glass R2 Recovery Drawer -->
-  <div id="breakglass-drawer" class="drawer-backdrop" onclick="closeBreakGlassDrawer()">
-    <div class="w-full max-w-[540px] h-full bg-surface border-l border-strong shadow-2xl flex flex-col" onclick="event.stopPropagation()">
-      <div class="px-5 py-4 border-b border-subtle flex items-center justify-between">
-        <div>
-          <div class="flex items-center gap-2">
-            <h3 class="text-[14px] font-semibold text-primary m-0">Break-Glass Offline R2 Recovery</h3>
-            <span class="badge badge-neutral font-mono">Zero Control-Plane Dependency</span>
-          </div>
-          <p class="text-[11.5px] text-muted m-0 mt-0.5">Decrypt state directly from R2 if Cloudflare Access or Workers are unreachable.</p>
-        </div>
-        <button onclick="closeBreakGlassDrawer()" class="text-muted hover:text-primary bg-transparent border-0 cursor-pointer text-[16px]">&times;</button>
-      </div>
-
-      <div class="flex-1 overflow-y-auto p-5 space-y-5">
-        <div class="rounded-lg border border-subtle bg-elevated/50 p-3.5 text-[12px] text-secondary space-y-1.5">
-          <div class="font-medium text-primary">Why break-glass works permanently</div>
-          <p class="m-0 leading-relaxed">
-            Every state version in <span class="font-mono text-primary">tfclone-state-prod</span> is self-describing: its R2 object header contains the wrapped DEK, chunk size (<span class="font-mono">65536</span>), KEK version (<span class="font-mono">KEK_V2</span>), and AAD tag (<span class="font-mono">state:ws_01J9N4:sv_01J9P8</span>). Only Cloudflare R2 + Secrets Store credentials are required.
-          </p>
-        </div>
-
-        <div class="space-y-2">
-          <div class="flex items-center justify-between">
-            <span class="text-[12px] font-medium text-primary">1. Pull &amp; decrypt latest state directly from R2</span>
-            <button onclick="copyRecoveryCmd('pull')" class="btn-secondary !px-2 !py-0.5 !text-[11px]">Copy</button>
-          </div>
-          <pre id="cmd-recovery-pull" class="rounded-lg bg-terminal border border-subtle p-3 text-[11.5px] font-mono text-zinc-200 overflow-x-auto m-0 leading-relaxed">pnpm recovery pull-state \
-  --account-id 9c2e8a4f01b7d31e \
-  --bucket tfclone-state-prod \
-  --workspace ws_01J9N4_prod_use1 \
-  --serial 142 \
-  --kek-secret KEK_V2 \
-  --verify-aad \
-  --out ./recovered-serial-142.tfstate</pre>
-        </div>
-
-        <div class="space-y-2">
-          <div class="flex items-center justify-between">
-            <span class="text-[12px] font-medium text-primary">2. Verify decrypted SHA-256 &amp; switch to local backend</span>
-            <button onclick="copyRecoveryCmd('verify')" class="btn-secondary !px-2 !py-0.5 !text-[11px]">Copy</button>
-          </div>
-          <pre id="cmd-recovery-verify" class="rounded-lg bg-terminal border border-subtle p-3 text-[11.5px] font-mono text-zinc-200 overflow-x-auto m-0 leading-relaxed">shasum -a 256 ./recovered-serial-142.tfstate
-# Expected: 9f41b2c8e7a04d19f3c2b1087e65d4a29f0e1c3b7a8d6f5e2c1b0a9d8e7f6a5b
-
-terraform init -backend-config="path=./recovered-serial-142.tfstate"
-terraform plan -refresh=false</pre>
-        </div>
-
-        <div class="space-y-2">
-          <div class="text-[12px] font-medium text-primary">3. Re-sync after restoring control plane</div>
-          <ol class="text-[12px] text-secondary space-y-1.5 pl-4 m-0 list-decimal">
-            <li>Re-enable the <span class="font-mono text-primary">cloud {}</span> block in <span class="font-mono text-primary">backend.tf</span>.</li>
-            <li>Run <span class="font-mono text-primary">terraform init -migrate-state</span> so <span class="font-mono text-primary">WorkspaceDO</span> commits the next monotonic serial.</li>
-            <li>Rotate any temporary local Cloudflare API token issued for the incident.</li>
-          </ol>
-        </div>
-      </div>
-
-      <div class="px-5 py-3 border-t border-subtle bg-elevated/40 flex items-center justify-between text-[11.5px] text-muted">
-        <span>Runbook ref: <span class="font-mono text-secondary">docs/ops/break-glass.md</span></span>
-        <button onclick="closeBreakGlassDrawer()" class="btn-secondary">Close</button>
       </div>
     </div>
   </div>
@@ -367,10 +288,8 @@ terraform plan -refresh=false</pre>
           runId: 'run-9c82f1',
           actor: 'nick@acme.internal',
           source: 'PR #479 · Add ops VPN Access policy & tighten ingress',
-          kek: 'KEK_V2',
           sha256: '9f41b2c8e7a04d19f3c2b1087e65d4a2',
           size: '412 KB',
-          chunks: 7,
           resources: 148,
           delta: '+1 ~2 -1'
         },
@@ -382,10 +301,8 @@ terraform plan -refresh=false</pre>
           runId: 'run-9a71d0',
           actor: 'sarah@acme.internal',
           source: 'PR #474 · Enable S3 access log lifecycle transition',
-          kek: 'KEK_V2',
           sha256: '7c3e91a4f8b20e61c5d093a2b714e8f0',
           size: '408 KB',
-          chunks: 7,
           resources: 148,
           delta: '+0 ~3 -0'
         },
@@ -397,10 +314,8 @@ terraform plan -refresh=false</pre>
           runId: 'run-97f0a2',
           actor: 'nick@acme.internal',
           source: 'PR #468 · Provision analytics read replica subnet group',
-          kek: 'KEK_V2',
           sha256: '4b10d8f2c9a67e3105b4d2e98f1a6c3d',
           size: '401 KB',
-          chunks: 7,
           resources: 147,
           delta: '+4 ~1 -0'
         },
@@ -412,10 +327,8 @@ terraform plan -refresh=false</pre>
           runId: 'run-94c3e8',
           actor: 'dev-bot@acme.internal',
           source: 'Scheduled apply · Rotate Transit Gateway route tags',
-          kek: 'KEK_V2',
           sha256: '2e88a1c5b0f49d27a6c3e1b904f7d2a8',
           size: '394 KB',
-          chunks: 7,
           resources: 143,
           delta: '+0 ~2 -0'
         },
@@ -427,10 +340,8 @@ terraform plan -refresh=false</pre>
           runId: 'run-91a0b5',
           actor: 'nick@acme.internal',
           source: 'PR #451 · Baseline VPC peering to data-platform',
-          kek: 'KEK_V1 (re-wrapped KEK_V2)',
           sha256: '1a73f6e2d4c80b91f2a5e7c380d9b4e1',
           size: '389 KB',
-          chunks: 6,
           resources: 143,
           delta: '+6 ~0 -0'
         }
@@ -468,11 +379,11 @@ terraform plan -refresh=false</pre>
             op: 'change',
             address: 'aws_db_instance.analytics_replica',
             provider: 'hashicorp/aws',
-            redactedNote: '2 sensitive fields redacted inside workerd prior to serialization',
+            redactedNote: '2 sensitive attributes redacted server-side',
             lines: [
               { type: 'chg', text: '~ backup_retention_period = 7 -> 14' },
-              { type: 'redacted', text: '~ password                = (sensitive value — redacted in workerd · sha256:4a91c0...)' },
-              { type: 'redacted', text: '~ master_user_secret      = [REDACTED · AES-256-GCM AAD verified]' }
+              { type: 'redacted', text: '~ password                = (sensitive value — redacted server-side)' },
+              { type: 'redacted', text: '~ master_user_secret      = (sensitive value — redacted server-side)' }
             ]
           },
           {
@@ -503,10 +414,10 @@ terraform plan -refresh=false</pre>
             op: 'add',
             address: 'cloudflare_tunnel_config.edge_failover',
             provider: 'cloudflare/cloudflare',
-            redactedNote: 'Tunnel secret redacted in workerd before response',
+            redactedNote: 'Tunnel secret redacted server-side',
             lines: [
               { type: 'add', text: '+ tunnel_id     = "c19f4e2a-8b10-4a3c-99d1-4a8e910f2b3c"' },
-              { type: 'redacted', text: '+ tunnel_secret = (sensitive value — redacted in workerd · sha256:88f2a1...)' }
+              { type: 'redacted', text: '+ tunnel_secret = (sensitive value — redacted server-side)' }
             ]
           },
           {
@@ -538,7 +449,7 @@ terraform plan -refresh=false</pre>
             lines: [
               { type: 'del', text: '- rule[0].expiration.days = 90' },
               { type: 'add', text: '+ rule[0].expiration.days = 180' },
-              { type: 'redacted', text: '~ kms_master_key_arn      = (sensitive value — redacted in workerd)' }
+              { type: 'redacted', text: '~ kms_master_key_arn      = (sensitive value — redacted server-side)' }
             ]
           }
         ]
@@ -550,8 +461,8 @@ terraform plan -refresh=false</pre>
       { name: 'private_subnet_ids', value: '["subnet-0a91f4c2", "subnet-0b82e1d9", "subnet-0c73a8e1"]', sensitive: false, consumers: 4 },
       { name: 'transit_gateway_arn', value: 'arn:aws:ec2:us-east-1:419204819201:transit-gateway/tgw-09fa18', sensitive: false, consumers: 2 },
       { name: 'nat_gateway_public_ips', value: '["54.210.88.14", "54.210.88.19"]', sensitive: false, consumers: 3 },
-      { name: 'cloudflare_tunnel_token', value: '[Sensitive · Redacted in workerd]', sensitive: true, consumers: 1 },
-      { name: 'edge_origin_mtls_private_key', value: '[Sensitive · Redacted in workerd]', sensitive: true, consumers: 0 }
+      { name: 'cloudflare_tunnel_token', value: '[Sensitive · Redacted server-side]', sensitive: true, consumers: 1 },
+      { name: 'edge_origin_mtls_private_key', value: '[Sensitive · Redacted server-side]', sensitive: true, consumers: 0 }
     ];
 
     function renderTimeline() {
@@ -589,7 +500,7 @@ terraform plan -refresh=false</pre>
 
             <div class="mt-2.5 pt-2.5 border-t border-subtle flex items-center justify-between gap-2 flex-wrap">
               <div class="flex items-center gap-1.5 flex-wrap">
-                <span class="badge badge-neutral font-mono !text-[10px]">${v.kek}</span>
+                <span class="badge badge-green !text-[10px]">Encrypted</span>
                 <span class="text-[10.5px] font-mono text-muted" title="SHA-256: ${v.sha256}">sha256:${v.sha256.slice(0, 10)}</span>
               </div>
               <div class="flex items-center gap-1.5">
@@ -635,7 +546,7 @@ terraform plan -refresh=false</pre>
 
     function setRightTab(tab) {
       STATE.rightTab = tab;
-      ['diff', 'outputs', 'crypto'].forEach((t) => {
+      ['diff', 'outputs'].forEach((t) => {
         const btn = document.getElementById(`tab-btn-${t}`);
         if (t === tab) {
           btn.className = 'px-2.5 py-1 rounded font-medium bg-elevated text-primary cursor-pointer border-0';
@@ -683,44 +594,6 @@ terraform plan -refresh=false</pre>
                   `).join('')}
                 </tbody>
               </table>
-            </div>
-          </div>
-        `;
-        return;
-      }
-
-      if (STATE.rightTab === 'crypto') {
-        const targetVer = STATE.versions.find(v => String(v.serial) === String(targetVal)) || STATE.versions[0];
-        body.innerHTML = `
-          <div class="space-y-3 text-[12px]">
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div class="p-3 rounded-lg bg-elevated/50 border border-subtle">
-                <div class="text-[11px] text-muted uppercase tracking-wider">R2 Object Key</div>
-                <div class="font-mono text-primary mt-1 break-all">org/acme/ws_01J9N4/state/${targetVer.id}.enc</div>
-              </div>
-              <div class="p-3 rounded-lg bg-elevated/50 border border-subtle">
-                <div class="text-[11px] text-muted uppercase tracking-wider">Authenticated Additional Data (AAD)</div>
-                <div class="font-mono text-emerald-400 mt-1 break-all">state:ws_01J9N4:${targetVer.id}</div>
-              </div>
-              <div class="p-3 rounded-lg bg-elevated/50 border border-subtle">
-                <div class="text-[11px] text-muted uppercase tracking-wider">Cipher &amp; Streaming Frame</div>
-                <div class="font-mono text-primary mt-1">AES-256-GCM · 64 KiB chunks (${targetVer.chunks} chunks)</div>
-              </div>
-              <div class="p-3 rounded-lg bg-elevated/50 border border-subtle">
-                <div class="text-[11px] text-muted uppercase tracking-wider">DEK Wrapping Key (Secrets Store)</div>
-                <div class="font-mono text-primary mt-1">${targetVer.kek} · AES-256-KW</div>
-              </div>
-            </div>
-            <div class="p-3 rounded-lg bg-elevated/50 border border-subtle">
-              <div class="text-[11px] text-muted uppercase tracking-wider">Plaintext SHA-256 Verification Digest (computed in workerd)</div>
-              <div class="font-mono text-primary mt-1 break-all">${targetVer.sha256}9f0e1c3b7a8d6f5e2c1b0a9d8e7f6a5b</div>
-            </div>
-            <div class="p-3 rounded-lg bg-elevated/50 border border-subtle flex items-center justify-between">
-              <div>
-                <div class="text-[11px] text-muted uppercase tracking-wider">WorkspaceDO Serial CAS Status</div>
-                <div class="text-secondary mt-0.5">Single-threaded <span class="font-mono text-primary">transactionSync()</span> verified monotonic serial + lineage match.</div>
-              </div>
-              <span class="badge badge-green font-mono">Verified</span>
             </div>
           </div>
         `;
@@ -824,10 +697,8 @@ terraform plan -refresh=false</pre>
         runId: 'rollback-op',
         actor: 'nick@acme.internal',
         source: `Rollback to Serial #${STATE.rollbackTarget}: ${reason}`,
-        kek: 'KEK_V2',
         sha256: sourceObj.sha256,
         size: sourceObj.size,
-        chunks: sourceObj.chunks,
         resources: sourceObj.resources,
         delta: 'rollback'
       });
@@ -852,10 +723,8 @@ terraform plan -refresh=false</pre>
         runId: 'run-9e1b04',
         actor: 'nick@acme.internal',
         source: 'Reconciled staged recovery artifact from interrupted run-9e1b04',
-        kek: 'KEK_V2',
         sha256: 'c4e91a7b3d20f84e19c5a2b7d0e6f314',
         size: '416 KB',
-        chunks: 7,
         resources: 150,
         delta: '+2 ~1 -0'
       });
@@ -886,21 +755,9 @@ terraform plan -refresh=false</pre>
       showToast('Staged recovery artifact sv_staged_88c1a discarded and workspace lock released', 'amber');
     }
 
-    function openBreakGlassDrawer() {
-      document.getElementById('breakglass-drawer').classList.add('open');
-    }
-    function closeBreakGlassDrawer() {
-      document.getElementById('breakglass-drawer').classList.remove('open');
-    }
-
     function copyText(text, msg) {
       if (navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {});
       showToast(msg, 'green');
-    }
-
-    function copyRecoveryCmd(which) {
-      const text = document.getElementById(which === 'pull' ? 'cmd-recovery-pull' : 'cmd-recovery-verify').textContent;
-      copyText(text, 'Recovery CLI command copied to clipboard');
     }
 
     document.addEventListener('DOMContentLoaded', () => {

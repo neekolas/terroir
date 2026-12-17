@@ -19,7 +19,7 @@ The product delivers two non-negotiable guarantees:
 ## 2. Target Users & Personas
 
 Single organization (no multi-tenant billing, signup funnels, or SaaS metering):
-- **Platform / Infrastructure Admin (Org Owner):** Bootstraps the service via Terraform, configures Cloudflare Access groups, GitHub webhooks, OIDC trust policies, Secrets Store KEK rotation, and break-glass recovery procedures.
+- **Platform / Infrastructure Admin (Org Owner):** Bootstraps the service via Terraform, configures Cloudflare Access groups, GitHub webhooks, OIDC trust policies, encryption root keys, and operator CLI break-glass recovery procedures.
 - **Project Lead / Tech Lead:** Owns a Project (e.g., `core-networking`, `payments`), manages project-scoped Variable Sets, Run Triggers, Drift schedules, and approves production applies.
 - **Application / Product Engineer:** Opens GitHub PRs to trigger speculative plans, runs local `terraform plan` via `cloud {}`, inspects streaming plan logs and resource diffs in the UI, and applies to non-production environments.
 - **Automation / CI Identity:** GitHub Actions or internal automation using scoped Team/Org API tokens to read outputs (`tfe_outputs`), trigger runs, or manage workspaces via `hashicorp/tfe`.
@@ -30,11 +30,11 @@ Single organization (no multi-tenant billing, signup funnels, or SaaS metering):
 
 | Capability Area | **In Scope (v1.0)** | **Deferred (Post-1.0)** |
 | --- | --- | --- |
-| **IaC Engine** | Stock HashiCorp Terraform `>1.17` (pinned per workspace, multiple versions supported via Container image map) | OpenTofu support (`tofu`), legacy Terraform `<1.17` |
+| **IaC Engine** | Stock HashiCorp Terraform `>1.17` (pinned per workspace; resolved and SHA-256 + signature verified on startup by a single lean runner image, with optional R2 binary cache) | OpenTofu support (`tofu`), legacy Terraform `<1.17` |
 | **TFC API & CLI** | `/.well-known/terraform.json` (`tfe.v2`, `tfe.v2.1`, `tfe.v2.2`, `state.v2`, `login.v1`), `cloud {}` remote & local execution, `terraform login` PKCE, `hashicorp/tfe` provider compatibility for all 1.0 resources | Private Module Registry (`modules.v1`), Private Provider Registry (`providers.v1`), No-Code modules |
 | **Organization Model** | Single organization with Projects, Workspaces, Tags, Execution Modes (`remote`, `local`), Working Directories, Auto-Apply | Multi-org tenancy, billing, subscription tiers |
 | **Runs & Execution** | Queued FIFO per-workspace runs, concurrent speculative plans, streaming live logs (`RunLogDO` + R2), human confirmation gate, discard/cancel/force-cancel, Run Triggers (DAG-validated, state-delta guarded) | Self-hosted external Agent Pools *(runner interface is abstracted in 1.0 so external providers plug in cleanly later)* |
-| **Runners** | Ephemeral **Cloudflare Containers** (`linux/amd64`, scale-to-zero, destroyed after each phase) behind a clean `RunnerProvider` abstraction | Kubernetes / ECS / Fly / external self-hosted agents |
+| **Runners** | Single lean ephemeral **Cloudflare Container** image (`linux/amd64`, scale-to-zero, destroyed after each phase) that installs the workspace's pinned Terraform `>1.17` binary on startup (SHA-256 + signature verified, optional R2 cache) behind a clean `RunnerProvider` abstraction | Kubernetes / ECS / Fly / external self-hosted agents |
 | **State & Recovery** | Encrypted versioned state in **R2** (64 KiB chunked AES-256-GCM + Secrets Store KEK), serialized locking & `serial`/`lineage` CAS in `WorkspaceDO`, redacted server-side state diff, non-destructive rollback, refused-state recovery staging, cross-workspace outputs (`tfe_outputs`) | Pluggable S3/GCS/Azure Blob state storage backends |
 | **Variables** | Workspace variables (`terraform` & `env`, HCL, write-only `sensitive` encrypted at rest), Global/Project/Workspace **Variable Sets** with deterministic precedence | Ephemeral external vault secret injection beyond OIDC |
 | **Drift & Schedules** | Scheduled drift detection (`-refresh-only`) and scheduled runs via Cloudflare Workflow schedules, drift health dashboard, auto-pause after N consecutive failures | Automatic self-healing auto-remediation apply without approval |
@@ -42,7 +42,7 @@ Single organization (no multi-tenant billing, signup funnels, or SaaS metering):
 | **Policy & Hooks** | *Deferred* | OPA / Sentinel Policy Sets, Run Tasks, pre/post-plan webhooks, Cost Estimation |
 | **Auth & RBAC** | **Cloudflare Access** as sole Web UI & `terraform login` SSO provider; granular **3-tier RBAC** (Org Role -> Teams -> Project Access -> Workspace Access); User, Team & Org API tokens | Multiple IdPs, built-in password auth, SAML SP without Access |
 | **OIDC / Credentials** | Self-hosted TFC Workload Identity OIDC Issuer (`TFC_WORKLOAD_IDENTITY_TOKEN`) + Cloudflare Federated Credentials / OIDC Tokens; extensible provider templates for **AWS, GCP, Anthropic, OpenAI, and custom OIDC providers** | Built-in static cloud credential broker |
-| **Security & Crypto** | Envelope encryption (per-object DEKs wrapped by versioned Cloudflare Secrets Store KEKs), zero-downtime background KEK rotation Workflow, structured Audit Log | External HSM/BYOK KMS adapters |
+| **Security & Crypto** | Hybrid Post-Quantum (`X-Wing`: `ML-KEM-768 + X25519`) envelope encryption for Secrets & per-object R2 native SSE-C state keys using a single active Secrets Store root key (`PQ_KEK_PRIV_V1`) with `pq_kek_id` column schema-ready, structured Audit Log | Automated Secrets Store KEK / Hybrid PQ key rotation (`KeyRotationWorkflow` + rotation UI — **v1.1**), External HSM/BYOK KMS adapters |
 | **Bootstrap & Recovery** | Terraform `bootstrap` module + helper CLI: local apply w/ `cf` CLI token -> flip `cloud {}` backend & migrate state -> GitOps self-management + R2 break-glass state recovery CLI | GUI-only setup wizard |
 
 ---
@@ -64,10 +64,11 @@ Single organization (no multi-tenant billing, signup funnels, or SaaS metering):
 ### 4.2 Organization, Projects & Workspaces
 - **Single Organization:** Named in `bootstrap` config; all resources belong to this organization.
 - **Projects:** Logical grouping of workspaces (e.g., `platform-bootstrap`, `core-networking`, `data-platform`, `product-api`). Projects are the primary boundary for RBAC grants and Variable Set scoping.
+- **Project & Workspace Management Policy:** Projects and Workspaces can be created, edited, and moved either **declaratively in Terraform** (`platform-bootstrap` / per-project Workspace Factories via `hashicorp/tfe`) **OR interactively via the Web UI / `/api/v2/*` API**. Neither path is locked out; when a Project or Workspace is owned by Terraform, the UI displays a clear **`"IaC-Managed"`** indicator to signal declarative ownership and discourage accidental manual drift.
 - **Workspaces:**
-  - Attributes: name, description, project, tags, Terraform version (`>1.17`, e.g., `1.17.2`), execution mode (`remote` | `local`), auto-apply (`true` | `false`), speculative plans enabled, working directory, trigger prefixes, VCS repo/branch binding, queue-all-runs, allow-destroy-plan, structured run output, remote state sharing (all / specific workspaces / none).
+  - Attributes: name, description, project, tags, Terraform version (`>1.17`, e.g., `1.17.2`, `1.18.0` — dynamically installed & SHA-256/signature verified at container startup with zero image rebuilds or `cf deploy` required for new Terraform releases), execution mode (`remote` | `local`), auto-apply (`true` | `false`), speculative plans enabled, working directory, trigger prefixes, VCS repo/branch binding, queue-all-runs, allow-destroy-plan, structured run output, remote state sharing (all / specific workspaces / none).
   - Lock State: manual lock with reason, run-acquired automatic lock, audited unlock & force-unlock.
-  - IaC-Managed Indicator: workspaces/projects/teams managed by the `bootstrap` workspace can optionally display a "Managed by Terraform" indicator to discourage ad-hoc UI drift.
+  - IaC-Managed Indicator: workspaces, projects, and teams managed declaratively by Terraform display a clear `"IaC-Managed"` badge in the UI.
 
 ### 4.3 Runs, Streaming Console, Approvals & Run Triggers
 - **Run Lifecycle State Machine:**
@@ -115,7 +116,8 @@ Single organization (no multi-tenant billing, signup funnels, or SaaS metering):
 - **Drift Dashboard:** Org-wide view of drifted resources across all projects, with one-click "Inspect Drift Plan" and "Queue Remediation Run".
 
 ### 4.7 GitHub Inbound Webhooks & VCS Flows
-- **Inbound Webhooks:** Verified via HMAC-SHA256 (`X-Hub-Signature-256`) stored encrypted in D1/Secrets Store.
+- **Inbound Webhooks:** Verified strictly on ingress via constant-time HMAC-SHA256 (`X-Hub-Signature-256`) stored encrypted in D1/Secrets Store.
+- **Simplified Webhook Delivery Log:** User-facing API/UI webhook delivery records stay intentionally lean: **timestamp**, **repo/event**, **matched workspace**, **triggered run**, **status**, and **latency**. Signature digests, delivery IDs, and changed-file lists are **not** stored or exposed in the Web UI delivery log (HMAC verification and delivery deduplication remain strictly internal ingress safeguards).
 - **Pull Request Flow:**
   - `pull_request` (`opened`, `synchronize`, `reopened`) triggers speculative plans for every workspace bound to that repo whose branch/path filters match the changed files.
   - Posts live **GitHub Commit Status Checks** (`pending` -> `success` / `failure`) with deep links to the Run Detail page, plus an updated PR summary comment showing `+add / ~change / -destroy` per affected workspace.
@@ -128,18 +130,16 @@ Single organization (no multi-tenant billing, signup funnels, or SaaS metering):
   - **Cloudflare Access** is the sole SSO provider in v1.0. Every authenticated UI request and `/oauth/authorize` request cryptographically verifies `Cf-Access-Jwt-Assertion` against Cloudflare Access JWKS (`cdn-cgi/access/certs`).
   - Access Groups map cleanly to Organization Teams.
   - Path-scoped Access Bypass rules allow `/.well-known/*`, `/oauth/token`, `/api/v2/*`, and `/webhooks/github` to authenticate via Bearer API tokens or webhook HMAC signatures without HTML login redirects.
-- **3-Tier Granular RBAC:**
-  - **Organization Roles:** `Owner` (full control), `Admin` (manage projects/teams/settings), `Member` (base authenticated user; sees only explicitly granted projects/workspaces).
-  - **Team -> Project Access:** Predefined presets (`Read`, `Write`, `Maintain`, `Admin`) or custom granular flags (`read_workspaces`, `create_workspaces`, `delete_workspaces`, `plan`, `apply`, `lock_unlock`, `manage_variables`, `manage_state_rollback`, `manage_schedules`).
-  - **Team -> Workspace Access:** Explicit per-workspace grants/overrides on top of Project permissions.
-  - **Strict `401` vs `403` & Server-Side Filtering:** TanStack DB sync streams and REST endpoints never emit unauthorized workspace/project records; revoking access immediately pushes delete tombstones to open browser sessions.
+- **Granular RBAC (Presented Simply as `Projects & Permissions`):**
+  - Internally resolves permissions across Organization Roles (`Owner`, `Admin`, `Member`), Team -> Project Access (`Read`, `Write`, `Maintain`, `Admin`, or custom granular flags), and Team -> Workspace Access overrides. In the Web UI, this section is presented cleanly as **`Projects & Permissions`** (`Permissions`) without exposing "Tier 1 / Tier 2 / Tier 3" implementation jargon.
+  - **Strict `401` vs `403` & Server-Side Filtering:** Real-time sync streams and REST endpoints never emit unauthorized workspace/project records; revoking access immediately pushes delete tombstones to open browser sessions.
 - **Flexible OIDC / Workload Identity:**
   - **Self-Hosted TFC OIDC Issuer:** Serves `/.well-known/openid-configuration` and `/.well-known/jwks.json` (static/cached with explicit `kid`), minting short-lived RS256 `TFC_WORKLOAD_IDENTITY_TOKEN` JWTs injected into Runner Containers for each phase (`plan` vs `apply`) with standard TFC subject claims (`organization:<org>:project:<proj>:workspace:<ws>:run_phase:<plan|apply>`).
-  - **Extensible Provider Templates:** First-class UI & Terraform configuration for **AWS STS**, **GCP Workload Identity Federation**, **Anthropic**, **OpenAI**, and **Custom OIDC Providers** (configurable audience, custom claims, env var name `TFC_WORKLOAD_IDENTITY_TOKEN_<TAG>`, token TTL, and optional file-path injection).
+  - **Extensible Provider Templates:** First-class UI & Terraform configuration for **AWS STS**, **GCP Workload Identity Federation**, **Anthropic**, **OpenAI**, and **Custom OIDC Providers** (configurable audience, custom claims, env var name `TFC_WORKLOAD_IDENTITY_TOKEN_<TAG>`, token TTL, and optional file-path injection). The Web UI `OIDC` settings view stays focused on **Issuer/JWKS URLs and provider configurations only** (no mint-rate, key-custody, or rotation telemetry clutter).
   - **Cloudflare Federated Credentials (`federatedCredential` / `oidcToken`):** Supported at the control-plane Worker boundary where Worker-level federated identity applies.
-- **Key Rotation & Audit Log:**
-  - Secrets Store KEK versioning (`KEK_V1`, `KEK_V2`, ...) with one-click or Terraform-triggered background Cloudflare Workflow that re-wraps DEKs across R2 state metadata and D1 sensitive variables with zero downtime.
-  - Append-only Audit Log recording auth events, token creation/revocation, RBAC changes, lock/force-unlock, state downloads/rollbacks, run approvals/cancellations, and KEK rotations.
+- **Encryption Keying & Audit Log:**
+  - v1.0 uses a single active Secrets Store Hybrid PQ root key slot (`PQ_KEK_PRIV_V1`) while storing `pq_kek_id` on every encrypted metadata record so automated key rotation (`KeyRotationWorkflow` and rotation UI) plugs into **Post-1.0 (v1.1)** with **zero database schema migrations or breaking changes**.
+  - Append-only Audit Log recording auth events, token creation/revocation, RBAC changes, lock/force-unlock, state downloads/rollbacks, and run approvals/cancellations.
 
 ### 4.9 Day-0 Bootstrap, Self-Hosting Cutover & Break-Glass Recovery
 1. **Phase 1 — Local Day-0 Bootstrap:**
@@ -148,17 +148,19 @@ Single organization (no multi-tenant billing, signup funnels, or SaaS metering):
 2. **Phase 2 — Backend Flip to Self-Hosting:**
    - Operator switches `bootstrap/backend.tf` to `cloud { hostname = "tf.acme.internal" organization = "acme" workspaces { name = "platform-bootstrap" } }` and runs `terraform init -migrate-state`.
    - The local bootstrap state is migrated into the running service's encrypted R2 state store. From this point onward, all changes to the Terraform Cloud platform itself are made via PRs to `main` in the `bootstrap` repo.
-3. **Phase 3 — Break-Glass Recovery:**
-   - Because state always lives encrypted in R2 under the Secrets Store KEK, if Cloudflare Access, Workers, or the control plane is misconfigured and locks out administrators, an operator with Cloudflare credentials runs our documented break-glass recovery CLI (`pnpm recovery pull-state --bucket ... --kek ...`) to decrypt the latest `platform-bootstrap` state directly from R2, switch temporarily to local backend, apply the fix, and restore service.
+3. **Phase 3 — Break-Glass Recovery (Operator CLI / Runbook Only):**
+   - Because state always lives encrypted in R2 under the Secrets Store root key, if Cloudflare Access, Workers, or the control plane is misconfigured and locks out administrators, an operator with Cloudflare credentials runs our documented break-glass recovery CLI/runbook (`pnpm recovery pull-state ...` / stock `aws s3api` SSE-C) to decrypt the latest `platform-bootstrap` state directly from R2, switch temporarily to local backend, apply the fix, and restore service. Break-glass recovery is **strictly an operator CLI/runbook procedure** and is **never** surfaced in the Web UI (the Organization `General` screen shows only simple `Local Bootstrap` vs `Cutover` status).
 
 ---
 
 ## 5. UX & Frontend Product Requirements
 
 - **Aesthetic & Feel:** Vercel / Linear-inspired high-density developer interface (crisp monochrome surfaces, 1px hairline borders, tabular numerals, dark mode default with full light mode support, zero clutter).
-- **Instant Local-First Reactivity:** Powered by **TanStack Start + TanStack DB** over a single multiplexed Hibernated WebSocket (`OrgHubDO`), delivering instant project/workspace filtering, cross-collection joins, optimistic lock/variable/approval actions, and live run status transitions across tabs.
+- **Organization Navigation:** Left sidebar Organization section is kept minimal and scannable: `General` (simple `Local Bootstrap` vs `Cutover` status), `Projects & Permissions` (labeled `Permissions` without Tier 1/2/3 jargon), `OIDC` (Issuer/JWKS URLs + provider configs only), `API Tokens`, `Audit Log`, and `GitHub` (repos + simplified webhook log). CLI Login (`/oauth/authorize`) is a standalone consent screen (not in the sidebar), and Break-Glass recovery is CLI/runbook-only (not in the UI).
+- **UI Copy Hygiene Rule:** User-facing UI copy — including navigation labels, headings, badges, status indicators, empty states, tooltips, and error messages — must **NEVER** leak internal implementation details (`TanStack`, `OrgHubDO`, `WorkspaceDO`, `D1`, `R2`, `workerd`, `KEK`, `Tier 1/2/3`, etc.). Speak exclusively in domain terms engineers expect (`Workspaces`, `Projects`, `Runs`, `State`, `Permissions`, `Live`, `Synced`, `Encrypted`).
+- **Instant Local-First Reactivity:** Powered under the hood by **TanStack Start + TanStack DB** over a single multiplexed Hibernated WebSocket (`OrgHubDO`), delivering instant project/workspace filtering, cross-collection joins, optimistic lock/variable/approval actions, and live run status transitions across tabs.
 - **Command-First Navigation (`⌘K`):** Global keyboard palette jumping to any Workspace, Project, Run, Variable Set, or action ("Lock workspace", "Queue plan", "Trigger drift check").
-- **Streaming-Native Run Console:** Dedicated `RunLogDO` WebSocket + R2 byte-range virtualized log viewer capable of smoothly rendering 50,000+ lines of ANSI Terraform output without freezing the browser or bloating relational sync state.
+- **Streaming-Native Run Console:** Dedicated `RunDO` WebSocket + R2 byte-range virtualized log viewer capable of smoothly rendering 50,000+ lines of ANSI Terraform output without freezing the browser or bloating relational sync state.
 
 ---
 

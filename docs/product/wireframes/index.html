@@ -61,8 +61,8 @@
       </div>
 
       <div class="flex items-center gap-2 shrink-0">
-        <a href="../prd-1.0.md" class="btn-secondary !text-[12px] !py-1 hidden md:inline-flex no-underline">PRD v1.0</a>
-        <a href="../user-flows.md" class="btn-secondary !text-[12px] !py-1 hidden md:inline-flex no-underline">User Flows</a>
+        <a href="https://artifacts.agentpicnic.dev/a/MBpiHzdshQMYdMTs" target="_blank" rel="noopener" class="btn-secondary !text-[12px] !py-1 hidden md:inline-flex no-underline">PRD v1.0</a>
+        <a href="https://artifacts.agentpicnic.dev/a/MLMjFa6m94yc5xpC" target="_blank" rel="noopener" class="btn-secondary !text-[12px] !py-1 hidden md:inline-flex no-underline">User Flows</a>
         <button onclick="openCmdPalette()" class="btn-secondary !text-[12px] !py-1" title="Open Command Palette">
           <span>Jump</span>
           <span class="kbd">⌘K</span>
@@ -89,15 +89,15 @@
               <span class="w-1.5 h-1.5 rounded-full accent-dot"></span>
               Interactive Prototype
             </span>
-            <span class="badge badge-neutral font-mono">10 Screens</span>
+            <span class="badge badge-neutral font-mono">13 Screens</span>
             <span class="badge badge-neutral font-mono">Terraform &gt;1.17</span>
-            <span class="badge badge-neutral font-mono">Cloudflare Edge Control Plane</span>
+            <span class="badge badge-neutral font-mono">Self-Hosted Control Plane</span>
           </div>
           <h1 class="text-[24px] md:text-[28px] font-semibold tracking-tight text-primary leading-tight">
-            Self-Hosted Terraform Control Plane on Cloudflare
+            Self-Hosted Terraform Control Plane
           </h1>
           <p class="text-[13.5px] text-secondary leading-relaxed">
-            High-density interactive wireframes covering all 10 product screens and 5 core user flows: GitOps speculative PR plans, live streaming <code class="font-mono text-[12px] text-primary">RunLogDO</code> execution consoles, <code class="font-mono text-[12px] text-primary">WorkspaceDO</code> lock &amp; rollback recovery, scheduled drift remediation, 3-tier RBAC, OIDC workload identity, and Day-0 self-hosting bootstrap.
+            High-density interactive wireframes covering all 13 product screens and 5 core user flows: GitOps speculative PR plans, live streaming run consoles, workspace locking &amp; non-destructive state rollback, scheduled drift detection, variable precedence, 3-tier RBAC, OIDC workload identity, API tokens, audit logging, and CLI login.
           </p>
         </div>
 
@@ -106,10 +106,10 @@
             <span>Launch Interactive Prototype</span>
             <span class="font-mono text-[12px]" aria-hidden="true">-&gt;</span>
           </a>
-          <a href="../prd-1.0.md" class="btn-secondary !px-3.5 !py-2 !text-[13px] no-underline">
+          <a href="https://artifacts.agentpicnic.dev/a/MBpiHzdshQMYdMTs" target="_blank" rel="noopener" class="btn-secondary !px-3.5 !py-2 !text-[13px] no-underline">
             Read 1.0 PRD
           </a>
-          <a href="../user-flows.md" class="btn-secondary !px-3.5 !py-2 !text-[13px] no-underline">
+          <a href="https://artifacts.agentpicnic.dev/a/MLMjFa6m94yc5xpC" target="_blank" rel="noopener" class="btn-secondary !px-3.5 !py-2 !text-[13px] no-underline">
             Core Flows Spec
           </a>
         </div>
@@ -118,24 +118,24 @@
       <!-- Compact spec strip -->
       <div class="mt-6 pt-5 border-t border-subtle grid grid-cols-2 sm:grid-cols-5 gap-4">
         <div>
-          <div class="text-[11px] uppercase tracking-wider text-muted">Runtime</div>
-          <div class="text-[13px] font-medium text-primary mt-0.5 font-mono">Workers + Containers</div>
+          <div class="text-[11px] uppercase tracking-wider text-muted">Terraform</div>
+          <div class="text-[13px] font-medium text-primary mt-0.5 font-mono">&gt;1.17 · Pinned</div>
         </div>
         <div>
-          <div class="text-[11px] uppercase tracking-wider text-muted">Coordination</div>
-          <div class="text-[13px] font-medium text-primary mt-0.5 font-mono">OrgHubDO · WorkspaceDO</div>
+          <div class="text-[11px] uppercase tracking-wider text-muted">Execution</div>
+          <div class="text-[13px] font-medium text-primary mt-0.5 font-mono">Remote · Local · PR</div>
         </div>
         <div>
-          <div class="text-[11px] uppercase tracking-wider text-muted">State Encryption</div>
-          <div class="text-[13px] font-medium text-primary mt-0.5 font-mono">R2 AES-256-GCM</div>
+          <div class="text-[11px] uppercase tracking-wider text-muted">State Storage</div>
+          <div class="text-[13px] font-medium text-primary mt-0.5 font-mono">Encrypted · Immutable</div>
         </div>
         <div>
-          <div class="text-[11px] uppercase tracking-wider text-muted">Client Sync</div>
-          <div class="text-[13px] font-medium text-primary mt-0.5 font-mono">TanStack DB · WS</div>
+          <div class="text-[11px] uppercase tracking-wider text-muted">Live Updates</div>
+          <div class="text-[13px] font-medium text-primary mt-0.5 font-mono">Real-Time Streaming</div>
         </div>
         <div>
           <div class="text-[11px] uppercase tracking-wider text-muted">Auth &amp; Identity</div>
-          <div class="text-[13px] font-medium text-primary mt-0.5 font-mono">Access SSO · PKCE</div>
+          <div class="text-[13px] font-medium text-primary mt-0.5 font-mono">SSO · OIDC · Tokens</div>
         </div>
       </div>
     </section>
@@ -144,11 +144,11 @@
     <section class="space-y-4">
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-subtle pb-3">
         <div class="flex items-center gap-1 overflow-x-auto pb-1 sm:pb-0" id="flow-tabs">
-          <button class="flow-tab active" data-flow="all">All Flows (10)</button>
-          <button class="flow-tab" data-flow="gitops">GitOps Run Lifecycle (3)</button>
-          <button class="flow-tab" data-flow="resilience">State &amp; Drift Resilience (2)</button>
-          <button class="flow-tab" data-flow="governance">Config, RBAC &amp; OIDC (3)</button>
-          <button class="flow-tab" data-flow="bootstrap">Bootstrap &amp; CLI Login (2)</button>
+          <button class="flow-tab active" data-flow="all">All Screens (13)</button>
+          <button class="flow-tab" data-flow="gitops">Operate &amp; Runs (3)</button>
+          <button class="flow-tab" data-flow="resilience">State, Variables &amp; Drift (3)</button>
+          <button class="flow-tab" data-flow="organization">Organization Settings (6)</button>
+          <button class="flow-tab" data-flow="standalone">Standalone Flow (1)</button>
         </div>
 
         <div class="flex items-center gap-2 shrink-0">
@@ -172,7 +172,7 @@
           <h2 class="text-[13px] font-semibold text-primary">End-to-End User Flows Mapped to Wireframes</h2>
           <p class="text-[11.5px] text-muted">Direct jump points for walking through every PRD v1.0 user journey</p>
         </div>
-        <a href="../user-flows.md" class="text-[12px] text-secondary hover:text-primary no-underline font-mono">docs/product/user-flows.md -&gt;</a>
+        <a href="https://artifacts.agentpicnic.dev/a/MLMjFa6m94yc5xpC" target="_blank" rel="noopener" class="text-[12px] text-secondary hover:text-primary no-underline font-mono">Core User Flows Spec -&gt;</a>
       </div>
       <div class="overflow-x-auto">
         <table class="w-full text-left border-collapse">
@@ -186,33 +186,33 @@
           </thead>
           <tbody class="divide-y divide-[var(--border-subtle)] text-[12.5px]">
             <tr class="row-hover">
-              <td class="py-2.5 px-4 font-medium text-primary whitespace-nowrap">Flow 1 · Bootstrap &amp; Break-Glass</td>
-              <td class="py-2.5 px-4 text-secondary">Local apply -&gt; Cloudflare stack -&gt; <code class="font-mono text-[11.5px]">cloud {}</code> cutover -&gt; R2 KEK break-glass recovery</td>
-              <td class="py-2.5 px-4 font-mono text-[11.5px] text-muted">09, 01, 02</td>
-              <td class="py-2.5 px-4 text-right"><a href="./09-github-vcs-and-bootstrap.html" class="text-primary hover:underline font-mono text-[12px]">Open #09 -&gt;</a></td>
+              <td class="py-2.5 px-4 font-medium text-primary whitespace-nowrap">Flow 1 · Bootstrap &amp; GitHub Setup</td>
+              <td class="py-2.5 px-4 text-secondary">Organization defaults -&gt; GitHub App &amp; webhooks -&gt; <code class="font-mono text-[11.5px]">cloud {}</code> workspace cutover</td>
+              <td class="py-2.5 px-4 font-mono text-[11.5px] text-muted">11, 09, 01, 02</td>
+              <td class="py-2.5 px-4 text-right"><a href="./11-org-general.html" class="text-primary hover:underline font-mono text-[12px]">Open #11 -&gt;</a></td>
             </tr>
             <tr class="row-hover">
-              <td class="py-2.5 px-4 font-medium text-primary whitespace-nowrap">Flow 2 · CLI Login (PKCE)</td>
-              <td class="py-2.5 px-4 text-secondary"><code class="font-mono text-[11.5px]">terraform login</code> -&gt; Access SSO -&gt; PKCE consent -&gt; Loopback token mint</td>
-              <td class="py-2.5 px-4 font-mono text-[11.5px] text-muted">10, 08</td>
+              <td class="py-2.5 px-4 font-medium text-primary whitespace-nowrap">Flow 2 · CLI Login &amp; API Tokens</td>
+              <td class="py-2.5 px-4 text-secondary"><code class="font-mono text-[11.5px]">terraform login</code> -&gt; SSO consent -&gt; Loopback token issuance -&gt; Token management</td>
+              <td class="py-2.5 px-4 font-mono text-[11.5px] text-muted">10, 12</td>
               <td class="py-2.5 px-4 text-right"><a href="./10-cli-login-device-auth.html" class="text-primary hover:underline font-mono text-[12px]">Open #10 -&gt;</a></td>
             </tr>
             <tr class="row-hover">
               <td class="py-2.5 px-4 font-medium text-primary whitespace-nowrap">Flow 3 · GitOps PR to Apply</td>
-              <td class="py-2.5 px-4 text-secondary">PR speculative plan -&gt; Merge FIFO queue -&gt; Live <code class="font-mono text-[11.5px]">RunLogDO</code> stream -&gt; Approval gate -&gt; Run Triggers</td>
+              <td class="py-2.5 px-4 text-secondary">PR speculative plan -&gt; Merge FIFO queue -&gt; Live console stream -&gt; Approval gate -&gt; Run Triggers</td>
               <td class="py-2.5 px-4 font-mono text-[11.5px] text-muted">01, 02, 03</td>
               <td class="py-2.5 px-4 text-right"><a href="./03-run-detail-streaming.html" class="text-primary hover:underline font-mono text-[12px]">Open #03 -&gt;</a></td>
             </tr>
             <tr class="row-hover">
               <td class="py-2.5 px-4 font-medium text-primary whitespace-nowrap">Flow 4 · Scheduled Drift</td>
-              <td class="py-2.5 px-4 text-secondary">Workflow cron -&gt; Non-blocking refresh-only plan -&gt; Auto-pause on failures -&gt; Remediation run</td>
+              <td class="py-2.5 px-4 text-secondary">Scheduled check -&gt; Non-blocking refresh-only plan -&gt; Auto-pause on failures -&gt; Remediation run</td>
               <td class="py-2.5 px-4 font-mono text-[11.5px] text-muted">06, 02, 03</td>
               <td class="py-2.5 px-4 text-right"><a href="./06-drift-and-schedules.html" class="text-primary hover:underline font-mono text-[12px]">Open #06 -&gt;</a></td>
             </tr>
             <tr class="row-hover">
               <td class="py-2.5 px-4 font-medium text-primary whitespace-nowrap">Flow 5 · Lock &amp; Rollback</td>
-              <td class="py-2.5 px-4 text-secondary">Interrupted apply -&gt; Staged refused state -&gt; Server-redacted diff -&gt; Audited force-unlock &amp; rollback</td>
-              <td class="py-2.5 px-4 font-mono text-[11.5px] text-muted">04, 02</td>
+              <td class="py-2.5 px-4 text-secondary">Interrupted apply -&gt; Staged state review -&gt; Server-redacted diff -&gt; Audited force-unlock &amp; rollback</td>
+              <td class="py-2.5 px-4 font-mono text-[11.5px] text-muted">04, 02, 13</td>
               <td class="py-2.5 px-4 text-right"><a href="./04-state-versions-recovery.html" class="text-primary hover:underline font-mono text-[12px]">Open #04 -&gt;</a></td>
             </tr>
           </tbody>
@@ -224,7 +224,7 @@
 
   <footer class="border-t border-subtle py-4 px-5">
     <div class="max-w-[1160px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-[11.5px] text-muted">
-      <span>tfclone v1.0 Product Wireframes · Zero-build interactive HTML + Tailwind prototype</span>
+      <span>tfclone v1.0 Product Wireframes · Interactive HTML prototype</span>
       <div class="flex items-center gap-3">
         <span>Press <span class="kbd">⌘K</span> on any screen to jump between wireframes</span>
         <span>·</span>
@@ -237,10 +237,10 @@
     const FLOW_GROUPS = [
       {
         id: 'gitops',
-        tag: 'Core Flow 3',
+        tag: 'Operate · Core Flow 3',
         title: 'Operate & GitOps Run Lifecycle',
-        description: 'Workspace inventory, per-workspace execution queues and Run Triggers DAG, live streaming RunLogDO console, structured Terraform diffs, and zero-idle approval gates.',
-        steps: ['Org Overview', 'Workspace & Queue', 'Live Plan/Apply & Approval'],
+        description: 'Workspace inventory across projects and tags, per-workspace execution queues, inline workspace editing, Run Triggers DAG, live streaming execution console, and manual approval gates.',
+        steps: ['Org Overview', 'Workspace & Settings', 'Live Plan/Apply & Approval'],
         screens: [
           {
             num: '01',
@@ -249,8 +249,8 @@
             route: '/workspaces',
             status: 'Primary Entry',
             statusTone: 'green',
-            summary: 'High-density workspace table across 4 projects with live drift/lock/approval filters, Terraform 1.17.2 runtime strip, and interactive New Workspace drawer.',
-            highlights: ['12 Workspaces', 'Live Filter Pills', 'New Workspace Drawer']
+            summary: 'High-density workspace table across 4 projects with drift, lock, approval, and tag filters, New Project shortcut, and interactive New Workspace drawer.',
+            highlights: ['12 Workspaces', 'Tag & Status Filters', 'New Workspace Drawer']
           },
           {
             num: '02',
@@ -259,8 +259,8 @@
             route: '/projects/:project/workspaces/:workspace',
             status: 'Interactive',
             statusTone: 'neutral',
-            summary: 'Workspace header with audited Lock/Force-Unlock modal, drift banner, FIFO vs speculative run queues, masked outputs, inline Settings, and Run Triggers mini-DAG.',
-            highlights: ['Force-Unlock Audit', 'Run Triggers DAG', 'Inline Settings']
+            summary: 'Workspace header with audited Lock/Force-Unlock modal, drift banner, FIFO vs speculative run queues, masked outputs, full General/Settings editor, and Run Triggers DAG.',
+            highlights: ['Workspace Editor', 'Force-Unlock Audit', 'Run Triggers DAG']
           },
           {
             num: '03',
@@ -269,17 +269,17 @@
             route: '/runs/:runId',
             status: 'Live Simulation',
             statusTone: 'amber',
-            summary: '5-stage run stepper, Normal vs Speculative toggle, expandable AWS/Cloudflare diff blocks, live streaming RunLogDO terminal replay, and Confirm/Discard/Force Cancel gate.',
-            highlights: ['RunLogDO Replay', 'Structured Diff', 'Confirm & Apply Flow']
+            summary: '5-stage run stepper, Normal vs Speculative toggle, expandable structured diff blocks, live streaming console replay, and Confirm/Discard/Force Cancel gate.',
+            highlights: ['Live Console Replay', 'Structured Diff', 'Confirm & Apply Flow']
           }
         ]
       },
       {
         id: 'resilience',
-        tag: 'Core Flows 4 & 5',
-        title: 'State Recovery, Drift Detection & Schedules',
-        description: 'Encrypted R2 state history with server-redacted diffs and non-destructive rollback, paired with Cloudflare Workflow cron drift checks and failure auto-pause protection.',
-        steps: ['Workflow Cron Check', 'Drift Triage & Remediation', 'State Diff & Rollback'],
+        tag: 'State, Variables & Drift · Flows 4 & 5',
+        title: 'State Recovery, Variables & Drift Schedules',
+        description: 'Encrypted immutable state history with server-redacted diffs and non-destructive rollback, layered variable precedence with write-only secrets, and recurring drift detection schedules.',
+        steps: ['State Diff & Rollback', 'Variable Precedence', 'Scheduled Drift Checks'],
         screens: [
           {
             num: '04',
@@ -288,28 +288,9 @@
             route: '/workspaces/:workspace/state',
             status: 'Flow 5',
             statusTone: 'neutral',
-            summary: 'Serial #142 history with R2 AES-256-GCM KEK badges, staged refused-state inspection, server-computed redacted JSON diff, and non-destructive rollback to Serial #N+1.',
+            summary: 'Serial #142 version history with Encrypted badges, staged recovery inspection, server-computed redacted JSON diff, remote outputs, and non-destructive rollback.',
             highlights: ['Serial #142', 'Redacted Diff', 'Non-Destructive Rollback']
           },
-          {
-            num: '06',
-            title: 'Drift Detection & Workflow Schedules',
-            href: './06-drift-and-schedules.html',
-            route: '/drift',
-            status: 'Flow 4',
-            statusTone: 'amber',
-            summary: 'Org-wide drift posture, out-of-sync resource inventory, per-workspace Cloudflare Workflow cron intervals, consecutive failure auto-pause alerts, and one-click remediation.',
-            highlights: ['2 Drifted', '1 Auto-Paused', 'Queue Remediation']
-          }
-        ]
-      },
-      {
-        id: 'governance',
-        tag: 'Configure & Security',
-        title: 'Variables, 3-Tier RBAC, OIDC & Key Rotation',
-        description: 'Layered variable precedence with write-only encrypted secrets, Cloudflare Access group mapping into Team/Project/Workspace RBAC, OIDC workload identity, and KEK rotation.',
-        steps: ['Variable Precedence', '3-Tier RBAC Matrix', 'OIDC & KEK Rotation'],
-        screens: [
           {
             num: '05',
             title: 'Variables & Variable Sets',
@@ -317,57 +298,106 @@
             route: '/variable-sets',
             status: 'Configure',
             statusTone: 'neutral',
-            summary: 'Merged precedence inspector across Global, Project, and Workspace scopes with write-only sensitive variables encrypted via Secrets Store KEK.',
+            summary: 'Merged precedence inspector across Global, Project, and Workspace scopes with write-only sensitive variables and reusable organization variable sets.',
             highlights: ['Precedence Inspector', 'Write-Only Secrets', '6 Variable Sets']
           },
           {
-            num: '07',
-            title: 'Projects, Teams & 3-Tier RBAC Matrix',
-            href: './07-rbac-teams-projects.html',
-            route: '/settings/access',
-            status: 'Settings',
-            statusTone: 'neutral',
-            summary: 'Cloudflare Access IdP group bindings, Team -> Project -> Workspace permission inheritance matrix, and effective access inspector for debugging user privileges.',
-            highlights: ['Access Group Sync', '3-Tier Inheritance', 'Effective Access']
-          },
-          {
-            num: '08',
-            title: 'OIDC Workload Identity, KEK & Tokens',
-            href: './08-oidc-security-keys.html',
-            route: '/settings/security',
-            status: 'Security',
-            statusTone: 'green',
-            summary: 'TFC-compatible OIDC issuer & JWKS claims for AWS/GCP/Cloudflare/Anthropic, zero-downtime Secrets Store KEK_V2 rotation Workflow, and SHA-256 hashed API tokens.',
-            highlights: ['OIDC Templates', 'KEK_V2 Rotation', 'Scoped Tokens']
+            num: '06',
+            title: 'Drift Detection & Schedules',
+            href: './06-drift-and-schedules.html',
+            route: '/drift',
+            status: 'Flow 4',
+            statusTone: 'amber',
+            summary: 'Org-wide drift posture, out-of-band resource diff inspector, per-workspace cron schedules, consecutive failure auto-pause circuit breaker, and one-click remediation.',
+            highlights: ['2 Drifted', '1 Auto-Paused', 'Queue Remediation']
           }
         ]
       },
       {
-        id: 'bootstrap',
-        tag: 'Core Flows 1 & 2',
-        title: 'Day-0 Bootstrap, GitHub VCS & CLI Login',
-        description: 'GitHub webhook delivery diagnostics, self-hosted control-plane bootstrap status with R2 KEK break-glass runbook, and terraform login OAuth2 PKCE consent over Cloudflare Access.',
-        steps: ['GitHub Webhooks', 'Self-Hosted Cutover', 'CLI PKCE Consent'],
+        id: 'organization',
+        tag: 'Organization Settings',
+        title: 'Organization, Permissions, Identity & Integrations',
+        description: 'Organization defaults and bootstrap health, projects and 3-tier team permissions, OIDC workload identity, scoped API tokens, immutable audit logs, and GitHub App repository integration.',
+        steps: ['General & Projects', 'OIDC & API Tokens', 'Audit Log & GitHub'],
         screens: [
           {
-            num: '09',
-            title: 'GitHub VCS & Self-Hosting Bootstrap',
-            href: './09-github-vcs-and-bootstrap.html',
-            route: '/settings/integrations',
-            status: 'Flow 1',
+            num: '11',
+            title: 'Organization General',
+            href: './11-org-general.html',
+            route: '/organization/general',
+            status: 'Organization',
             statusTone: 'neutral',
-            summary: 'HMAC-verified GitHub webhook log, PR commit status settings, self-hosted platform-bootstrap workspace health, and break-glass R2 decryption recovery commands.',
-            highlights: ['Webhook Inspector', 'Self-Hosted Status', 'Break-Glass CLI']
+            summary: 'Organization identity, default Terraform version, session & execution defaults, and self-hosted control-plane bootstrap status.',
+            highlights: ['Org Defaults', 'Bootstrap Status', 'Terraform Version']
           },
           {
+            num: '07',
+            title: 'Projects & Permissions',
+            href: './07-rbac-teams-projects.html',
+            route: '/organization/permissions',
+            status: 'Organization',
+            statusTone: 'neutral',
+            summary: 'Project creation and management, SSO group bindings, Team -> Project -> Workspace permission inheritance matrix, and effective access inspector.',
+            highlights: ['Project Management', '3-Tier RBAC', 'Effective Access']
+          },
+          {
+            num: '08',
+            title: 'OIDC',
+            href: './08-oidc-security-keys.html',
+            route: '/organization/oidc',
+            status: 'Security',
+            statusTone: 'green',
+            summary: 'TFC-compatible OIDC issuer & JWKS configuration with ready-to-use workload identity claim templates for AWS, GCP, Cloudflare, and Anthropic.',
+            highlights: ['OIDC Issuer & JWKS', 'AWS / GCP / CF', 'Claim Templates']
+          },
+          {
+            num: '12',
+            title: 'API Tokens',
+            href: './12-api-tokens.html',
+            route: '/organization/tokens',
+            status: 'Security',
+            statusTone: 'neutral',
+            summary: 'Create, inspect, and revoke scoped Organization, Team, and User API tokens with expiration dates, last-used tracking, and one-time secret reveal.',
+            highlights: ['User / Team / Org', 'TTL & Revocation', 'Scoped Access']
+          },
+          {
+            num: '13',
+            title: 'Audit Log',
+            href: './13-audit-log.html',
+            route: '/organization/audit-log',
+            status: 'Compliance',
+            statusTone: 'neutral',
+            summary: 'Searchable organization activity and security event ledger covering run approvals, force-unlocks, state rollbacks, secret reveals, and permission changes.',
+            highlights: ['Filterable Events', 'Actor & IP Trail', 'JSON Export']
+          },
+          {
+            num: '09',
+            title: 'GitHub',
+            href: './09-github-vcs-and-bootstrap.html',
+            route: '/organization/github',
+            status: 'Flow 1',
+            statusTone: 'neutral',
+            summary: 'Connected GitHub App installation, repository mappings, PR commit status configuration, and verified webhook delivery diagnostics.',
+            highlights: ['Connected Repos', 'Webhook Inspector', 'PR Status Checks']
+          }
+        ]
+      },
+      {
+        id: 'standalone',
+        tag: 'Standalone · Core Flow 2',
+        title: 'CLI Login Flow (terraform login)',
+        description: 'Standalone browser authentication and consent experience launched by the Terraform CLI for local state access and remote operations.',
+        steps: ['terraform login', 'SSO Consent', 'Loopback Token'],
+        screens: [
+          {
             num: '10',
-            title: 'CLI Login (terraform login PKCE)',
+            title: 'CLI Login Flow (terraform login)',
             href: './10-cli-login-device-auth.html',
             route: '/oauth/authorize',
-            status: 'Flow 2',
+            status: 'Standalone',
             statusTone: 'blue',
-            summary: 'Standalone Cloudflare Access SSO consent screen for terraform login with PKCE S256 challenge fingerprint, scoped token TTL, and loopback 127.0.0.1 callback.',
-            highlights: ['Cloudflare Access', 'OAuth2 PKCE S256', 'Loopback Callback']
+            summary: 'Standalone SSO consent screen for terraform login with PKCE S256 challenge verification, scoped token lifetime, and loopback 127.0.0.1 callback.',
+            highlights: ['SSO Consent', 'OAuth2 PKCE S256', 'Loopback Callback']
           }
         ]
       }
@@ -429,6 +459,8 @@
             `)
             .join('');
 
+          const gridCols = screens.length === 1 ? 'lg:grid-cols-2' : 'lg:grid-cols-3';
+
           return `
             <div class="space-y-3">
               <div class="flex flex-col md:flex-row md:items-end justify-between gap-2">
@@ -444,7 +476,7 @@
                 </div>
               </div>
 
-              <div class="grid grid-cols-1 md:grid-cols-2 ${screens.length === 3 ? 'lg:grid-cols-3' : 'lg:grid-cols-2'} gap-3.5">
+              <div class="grid grid-cols-1 md:grid-cols-2 ${gridCols} gap-3.5">
                 ${cardsHtml}
               </div>
             </div>

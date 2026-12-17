@@ -103,8 +103,7 @@ tfclone/
 │   │   ├── cloudflare.config.ts        # Typed cf/config declaring all DOs, Workflows, Containers, R2, D1
 │   │   ├── migrations/                 # Bounded D1 SQL migrations (0001_initial.sql, ...)
 │   │   ├── containers/
-│   │   │   ├── tf-1.17/Dockerfile      # linux/amd64 pinned Terraform 1.17.x + runner-daemon
-│   │   │   └── tf-1.18/Dockerfile      # linux/amd64 pinned Terraform 1.18.x + runner-daemon
+│   │   │   └── tf-runner/Dockerfile    # Single lean linux/amd64 runner; installs pinned TF >1.17 on startup (SHA-256 + sig verified)
 │   │   ├── src/
 │   │   │   ├── index.ts                # Worker fetch/scheduled entrypoint + DO & Workflow re-exports
 │   │   │   ├── http/
@@ -124,10 +123,9 @@ tfclone/
 │   │   │   │   ├── runner-do.ts        # RunnerDO (@cloudflare/containers Container subclass)
 │   │   │   │   ├── org-hub-do.ts       # OrgHubDO (Hibernated WS fan-out for TanStack DB)
 │   │   │   │   └── audit-sink-do.ts    # AuditSinkDO (buffered immutable R2 JSONL.gz archival)
-│   │   │   ├── workflows/              # Durable Cloudflare Workflows
+│   │   │   ├── workflows/              # Durable Cloudflare Workflows (3 in v1.0; KeyRotationWorkflow deferred to v1.1)
 │   │   │   │   ├── terraform-run.ts    # TerraformRunWorkflow
 │   │   │   │   ├── drift-detection.ts  # DriftDetectionWorkflow
-│   │   │   │   ├── key-rotation.ts     # KeyRotationWorkflow
 │   │   │   │   └── orphan-sweep.ts     # OrphanSweepWorkflow (R2 orphan & retention GC)
 │   │   │   └── adapters/               # Platform bindings implementing pure core ports
 │   │   │       ├── secrets-store-keyring.ts # Resolves STATE_SSE_KEY_V* and KEK_V* from Secrets Store
@@ -151,7 +149,7 @@ tfclone/
 │   │
 │   └── cli/                            # @tfclone/cli (Operator Bootstrap & Break-Glass Recovery CLI)
 │       └── src/
-│           ├── index.ts                # `tfclone bootstrap`, `tfclone recovery pull-state`, `tfclone rotate`
+│           ├── index.ts                # `tfclone bootstrap`, `tfclone recovery pull-state` (v1.1: `tfclone rotate`)
 │           └── r2-s3-ssec-client.ts    # Thin S3 SSE-C wrapper (or use stock `aws s3api` / TF `backend "s3"`)
 │
 ├── infra/
@@ -180,7 +178,7 @@ Dependencies strictly flow **downward**. Pure domain packages may depend only on
 ```mermaid
 flowchart TD
     subgraph Apps["Runtime Shells & Deployable Apps"]
-        CP["apps/control-plane<br/>(Worker, 8 Noun DOs, 4 Workflows)"]
+        CP["apps/control-plane<br/>(Worker, 8 Noun DOs, 3 v1.0 Workflows)"]
         WEB["apps/web<br/>(TanStack Start + TanStack DB)"]
         RD["apps/runner-daemon<br/>(Container MicroVM Daemon)"]
         CLI["apps/cli<br/>(Bootstrap & Break-Glass CLI)"]
@@ -531,7 +529,7 @@ Enforces strict correctness, security rules, and **compile-time architectural bo
 
 ## 6. Concrete `cloudflare.config.ts` (`cf/config`)
 
-All eight Noun Durable Objects, four Cloudflare Workflows, multi-image ephemeral Terraform Runner Container (`schedulingPolicy: "durable-object"`), D1 database (with Global Read Replication enabled on the D1 resource), separated R2 buckets (`STATE_BUCKET`, `ARTIFACTS_BUCKET`, and immutable `AUDIT_BUCKET`), and Secrets Store key slots (`STATE_SSE_KEY_V*` for R2 native SSE-C + `KEK_V*` for DO SQLite/D1 small-secret envelopes) live in `apps/control-plane/cloudflare.config.ts`.
+All eight Noun Durable Objects, three v1.0 Cloudflare Workflows (`KeyRotationWorkflow` deferred to v1.1), single lean ephemeral Terraform Runner Container (`containers/tf-runner/Dockerfile` with `schedulingPolicy: "durable-object"`), D1 database (with Global Read Replication enabled on the D1 resource), separated R2 buckets (`STATE_BUCKET`, `ARTIFACTS_BUCKET`, and immutable `AUDIT_BUCKET`), and the single active Secrets Store Hybrid PQ root key slot (`PQ_KEK_PRIV_V1`; `pq_kek_id` column retained for zero-migration v1.1 rotation) live in `apps/control-plane/cloudflare.config.ts`.
 
 > **Loopback Bindings via `ctx.exports`:** With `compatibilityDate: "2026-12-16"` (`>= 2025-11-17`), every class declared under `worker.exports` is automatically exposed on `ctx.exports.<ClassName>` inside the Worker, Durable Objects, and Workflows — eliminating redundant self-bindings in `env` and guaranteeing clean Preview environment isolation.
 
@@ -547,19 +545,19 @@ import {
 import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
 
 /**
- * Multi-image ephemeral Terraform runner managed dynamically by RunnerDO.
- * `schedulingPolicy: "durable-object"` allows RunnerDO to pick the pinned
- * Terraform >1.17 image (`this.ctx.container.images["tf-1.17"]`) and
- * workspace-configured instanceType (`standard-1` .. `standard-4`) at runtime.
+ * Single lean ephemeral Terraform runner image managed dynamically by RunnerDO.
+ * `schedulingPolicy: "durable-object"` allows RunnerDO to pick the workspace-configured
+ * instanceType (`standard-1` .. `standard-4`) at runtime. On startup, `runner-daemon`
+ * resolves the workspace's pinned `terraform_version` (`>1.17`, e.g., `1.17.2`, `1.18.0`),
+ * downloads it from HashiCorp releases (or optional R2 binary cache in `ARTIFACTS_BUCKET`),
+ * and verifies SHA-256 checksums + signature before executing — eliminating image rebuilds
+ * or `cf deploy` for new Terraform releases (~1–3s cold-start tradeoff, mitigated by R2 cache).
  */
 const tfRunner = defineContainer({
   name: "tfclone-runner",
   schedulingPolicy: "durable-object",
   observability: { enabled: true },
-  images: {
-    "tf-1.17": { dockerfile: "./containers/tf-1.17/Dockerfile" },
-    "tf-1.18": { dockerfile: "./containers/tf-1.18/Dockerfile" },
-  },
+  dockerfile: "./containers/tf-runner/Dockerfile",
 });
 
 export default defineConfig(({ mode, isPreview }) => {
@@ -647,7 +645,9 @@ export default defineConfig(({ mode, isPreview }) => {
         OrgHubDO: exports.durableObject({ storage: "sqlite" }),
         AuditSinkDO: exports.durableObject({ storage: "sqlite" }),
 
-        // --- 4 Durable Cloudflare Workflows ---
+        // --- 3 Durable Cloudflare Workflows (v1.0) ---
+        // Note: `KeyRotationWorkflow` is deferred to Post-1.0 (v1.1); all schemas retain `pq_kek_id`
+        // so adding automated rotation in v1.1 requires zero database schema migrations.
         TerraformRunWorkflow: exports.workflow({
           name: `tfclone-run${suffix}`,
           limits: { steps: 1000 },
@@ -667,16 +667,6 @@ export default defineConfig(({ mode, isPreview }) => {
           defaultRetention: {
             successRetention: "7 days",
             errorRetention: "14 days",
-          },
-        }),
-
-        KeyRotationWorkflow: exports.workflow({
-          name: `tfclone-key-rotation${suffix}`,
-          limits: { steps: 5000 },
-          concurrency: { limit: 1 }, // Only one org-wide KEK rotation runs at a time
-          defaultRetention: {
-            successRetention: "30 days",
-            errorRetention: "30 days",
           },
         }),
 
@@ -719,17 +709,15 @@ export default defineConfig(({ mode, isPreview }) => {
         // 3) Dedicated immutable bucket for time-partitioned Audit Logs (supports WORM/retention locks)
         AUDIT_BUCKET: bindings.r2({ name: `tfclone-audit${suffix}` }),
 
-        // --- Cloudflare Secrets Store: Unified Hybrid Post-Quantum Root Key Slots (X-Wing: ML-KEM-768 + X25519) ---
+        // --- Cloudflare Secrets Store: Unified Hybrid Post-Quantum Root Key Slot (X-Wing: ML-KEM-768 + X25519) ---
         // Stores only the 32-byte X-Wing master decapsulation seed (44B base64; 65 KB limit / 100-secret quota).
         // Public encapsulation keys (1,216B: pk_mlkem768 || pk_x25519) live in D1 `pq_kek_keyring` so writers
         // can wrap per-object R2 SSE-C keys and DEKs without ever reading private keys from Secrets Store!
+        // v1.0 binds a single active slot (`PQ_KEK_PRIV_V1`); `PQ_KEK_PRIV_V2` & `KeyRotationWorkflow` plug in
+        // cleanly in Post-1.0 (v1.1) using the existing `pq_kek_id` column with zero schema migrations.
         PQ_KEK_PRIV_V1: bindings.secretsStoreSecret({
           storeId: secretsStoreId,
           secretName: `tfclone-pq-kek-priv-v1${suffix}`,
-        }),
-        PQ_KEK_PRIV_V2: bindings.secretsStoreSecret({
-          storeId: secretsStoreId,
-          secretName: `tfclone-pq-kek-priv-v2${suffix}`,
         }),
 
         // --- Worker-Scoped Secrets ---
@@ -765,8 +753,8 @@ export { AuditSinkDO } from "./actors/audit-sink-do.ts";
 
 export { TerraformRunWorkflow } from "./workflows/terraform-run.ts";
 export { DriftDetectionWorkflow } from "./workflows/drift-detection.ts";
-export { KeyRotationWorkflow } from "./workflows/key-rotation.ts";
 export { OrphanSweepWorkflow } from "./workflows/orphan-sweep.ts";
+// Post-1.0 (v1.1): export { KeyRotationWorkflow } from "./workflows/key-rotation.ts";
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -791,5 +779,5 @@ cf deploy \
 ```
 
 - `--durable-objects-code-update-mode deferred` allows active `WorkspaceDO`, `RunDO`, and `RunnerDO` actors up to 3,600 seconds to finish streaming active Terraform phases before switching to the new Worker isolate version.
-- `--containers-rollout gradual` rolls new `tf-1.17` / `tf-1.18` container images without terminating active microVMs.
+- `--containers-rollout gradual` rolls updates to the single lean `tf-runner` container image without terminating active microVMs. (New Terraform `>1.17` releases do not require container rebuilds or `cf deploy` because `tf-runner` downloads and SHA-256/signature-verifies the workspace's pinned version on startup.)
 - D1 global read replication is provisioned declaratively in `infra/bootstrap/main.tf` (`cloudflare_d1_database` with `read_replication = { mode = "auto" }`) before the Worker is deployed.

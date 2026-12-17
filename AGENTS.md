@@ -1,0 +1,28 @@
+# tfclone — Agent Guide
+
+Self-hosted, single-organization Terraform Cloud alternative built natively on Cloudflare Workers (`workerd`), SQLite Durable Objects, R2, Workflows, Containers, Secrets Store, D1, and Cloudflare Access.
+
+## Core Goals
+- **Native TFC Compatibility:** Stock HashiCorp Terraform (`>1.17`) `cloud {}` workflows (`login`, `init`, `plan`, `apply`, `destroy`, `state *`, `output`, `force-unlock`) and official `hashicorp/tfe` provider support, verified against upstream `go-tfe`, `terraform-provider-tfe`, and real Terraform CLI E2E suites.
+- **Noun-per-DO Actor Model + R2:** Core nouns are SQLite Durable Objects (`ProjectDO`, `WorkspaceDO`, `RepoDO`, `RunDO`, `VariableSetDO`, `RunnerDO`, `OrgHubDO`, `AuditSinkDO`). Bounded org/identity config lives in D1 with Global Read Replication + Sessions/Bookmarks (`env.DB.withSession(bookmark)`). All unbounded/immutable data (state JSON, plans, logs, audit logs) lives in R2.
+- **Security & Encryption:** Cloudflare Access is the sole Web UI & `terraform login` SSO IdP (verify `Cf-Access-Jwt-Assertion` cryptographically; never rely on `ctx.access` on Static Assets Workers). All encryption uses Hybrid Post-Quantum `X-Wing` (`ML-KEM-768 + X25519` -> `AES-256-GCM`) via `workerd`'s `webcrypto_modern_algorithms`, wrapping per-object R2 native SSE-C (`ssecKey`) keys and DO/D1 secret DEKs. Containers run stock `terraform` with injected `backend "http"` -> `WorkspaceDO` (zero R2 creds or keys in containers) and download the workspace's pinned Terraform version on startup from a trusted repository.
+- **Self-Hosted via Terraform:** Bootstrapped from a local `cf` CLI token + inlined Terraform module, then flipped to `cloud {}` for GitOps self-management.
+
+## Engineering Guardrails
+- **Stack & Tooling:** TypeScript everywhere, `pnpm`, strict `oxlint` and `oxfmt`, typed `cloudflare.config.ts` (`cf/config`).
+- **Clean Boundaries:** Core packages (`packages/domain`, `packages/crypto`, `packages/tfe-protocol`, `packages/rbac`, `packages/oidc`, `packages/runner-port`) MUST NOT import `@cloudflare/*`, `cloudflare:*`, or `node:*`.
+- **UI Copy Hygiene:** Never expose internal implementation terms (`TanStack`, `OrgHubDO`, `WorkspaceDO`, `D1`, `R2`, `workerd`, `KEK`, etc.) in user-facing UI text.
+- **v1.0 Cutline:** Defer key rotation, private module/provider registries, policy/run tasks, external agent pools, and OpenTofu post-1.0.
+
+## Documentation Map
+- **Product & UI:** [PRD v1.0](docs/product/prd-1.0.md) · [User Flows](docs/product/user-flows.md) · [HTML/Tailwind Wireframes](docs/product/wireframes/index.html)
+- **Architecture Index:** [Architecture Overview & ADRs](docs/architecture/README.md)
+  - [01 Monorepo, Boundaries & `cloudflare.config.ts`](docs/architecture/01-monorepo-and-boundaries.md)
+  - [02 Noun-per-DO State, D1 Bookmarks, Hybrid PQ & R2 Audit](docs/architecture/02-actor-state-and-crypto.md)
+  - [03 TFC API Protocol & GitHub Webhooks](docs/architecture/03-tfc-api-and-webhooks.md)
+  - [04 Workflows, Container Runners & Streaming Logs](docs/architecture/04-workflows-runners-and-streaming.md)
+  - [05 Auth, Permissions, Dual OIDC & Security](docs/architecture/05-auth-rbac-and-oidc.md)
+  - [06 Frontend Sync & 3-Tier Test Pyramid](docs/architecture/06-frontend-sync-bootstrap-and-testing.md)
+  - [07 Bootstrap, Inline Terraform Module & `hashicorp/tfe` Coverage](docs/architecture/07-bootstrap-and-terraform-module.md)
+- **Reference Research:** [Other Implementations & Test Suites](docs/other-implementations/README.md) · [Compatibility Test Suites](docs/other-implementations/integration-test-suites.md) · [Cloudflare Primitives](docs/research/cloudflare-primitives.md) · [Frontend Sync Engines](docs/research/frontend-sync-engines.md)
+- **Installed Skills & Rules:** `.agents/skills/` (`cf-cli`, `cloudflare`, `durable-objects`, `workers-best-practices`, `workers-development`, `cloudflare-one`, `frameworks-on-cloudflare`, `cloudflare-app-bootstrap`) and `.agents/rules/workers.md`.

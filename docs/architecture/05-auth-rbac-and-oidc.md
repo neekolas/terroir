@@ -47,7 +47,7 @@ flowchart TB
     end
 
     subgraph Root["Root Secrets & Immutable Archive"]
-        Secrets["Cloudflare Secrets Store<br/>KEK_V1/V2 (D1/DO Secrets)<br/>STATE_SSE_KEY_V1/V2 (R2 SSE-C)"]
+        Secrets["Cloudflare Secrets Store<br/>PQ_KEK_PRIV_V1 (X-Wing: ML-KEM-768 + X25519)<br/>Single active slot in v1.0; v1.1 rotation-ready"]
         R2[("Cloudflare R2<br/>audit/YYYY/MM/DD/HH/*.jsonl.gz<br/>+ SSE-C Encrypted .tfstate")]
     end
 
@@ -98,7 +98,7 @@ Every request entering the Control-Plane Worker opens a D1 session via `env.DB.w
   - Token creation, revocation, or expiration updates (`POST/DELETE /api/v2/.../authentication-tokens`)
   - PKCE authorization code issuance and single-use consumption (`POST /oauth/authorize`, `POST /oauth/token`)
   - RBAC membership or role changes (User `org_role`, Team memberships, IdP group sync writes)
-  - High-privilege mutating gates (`apply` confirmation, `force-unlock`, `state rollback`, KEK rotation, OIDC signing key rotation) — ensuring a freshly revoked token or demoted user cannot slip through a stale replica window!
+  - High-privilege mutating gates (`apply` confirmation, `force-unlock`, `state rollback`, OIDC signing key rotation; and KEK rotation once introduced in v1.1) — ensuring a freshly revoked token or demoted user cannot slip through a stale replica window!
 - **Bookmark Propagation Back to Clients:** After any D1 session executes a query, read `const nextBookmark = session.getBookmark()`. If present:
   - Set response header `X-TFClone-D1-Bookmark: <nextBookmark>` on all JSON / API responses.
   - Set cookie `tfclone_d1_bookmark=<nextBookmark>; Path=/; HttpOnly; SameSite=Lax; Secure` on Web UI / TanStack Start responses so subsequent SSR navigations and WebSocket upgrades to `OrgHubDO` automatically carry the causal watermark.
@@ -566,6 +566,8 @@ Every bearer token issued by `tfclone` uses a fixed, secret-scanner-friendly pre
 
 All REST endpoints (`/api/v2/*`, `/api/internal/*`), TanStack Start server functions, and WebSocket handshakes (`OrgHubDO`, `RunDO`) delegate authorization exclusively to `packages/rbac`. No handler implements ad-hoc permission checks.
 
+> **UI Presentation Note:** While this architecture document refers to the three evaluation layers internally as Tier 1 / Tier 2 / Tier 3, the Web UI presents this section cleanly as **`Projects & Permissions`** (`Permissions`) with zero "Tier 1/2/3" jargon exposed to end users.
+
 ### 6.1 Authoritative Data Ownership Across D1 & Noun DOs
 
 | RBAC Tier | Authoritative Store | What It Holds | Consistency Model |
@@ -755,7 +757,7 @@ Although Cloudflare Secrets Store supports secrets up to **65,536 bytes (65 KB)*
   2. Wait ≥ 15 minutes (3× JWKS cache TTL) so external verifiers refresh JWKS.
   3. `active`: Atomically transition `kid-old` → `retiring` and `kid-new` → `active` (`first-primary`). All new runs sign with `kid-new`.
   4. `retired`: After `max_token_ttl (2h) + 1h` grace period, mark `kid-old` as `retired`, wipe its `ciphertext_b64` & `wrapped_dek_b64`, and purge JWKS cache.
-- **KEK Rotation Compatibility:** `KeyRotationWorkflow` automatically re-wraps `oidc_signing_keys.wrapped_dek_b64` when rotating `KEK_V1` → `KEK_V2` without regenerating the RSA keypair or disrupting cloud trust policies.
+- **Post-1.0 (v1.1) KEK Rotation Readiness:** Automated Secrets Store KEK / Hybrid PQ key rotation (`KeyRotationWorkflow` and rotation UI) is **deferred out of v1.0 into Post-1.0 (v1.1)**. Retaining `pq_kek_id` on `oidc_signing_keys` (bound to single active `PQ_KEK_PRIV_V1` in v1.0) ensures v1.1 `KeyRotationWorkflow` can re-wrap `oidc_signing_keys` with zero database schema migrations or trust-policy disruption. In the Web UI, the `OIDC` settings page stays focused on **Issuer/JWKS URLs and provider configurations only** (no mint-rate, key-custody, or rotation telemetry clutter).
 
 #### JWT Claim Structure & Minting Contract
 
@@ -858,7 +860,7 @@ export type AuditAction =
   | "run.created" | "run.confirmed" | "run.discarded" | "run.canceled" | "run.force_canceled" | "run.completed"
   | "var.created" | "var.updated" | "var.deleted" | "varset.changed"
   | "oidc.key_staged" | "oidc.key_activated" | "oidc.key_retired" | "oidc.provider_changed" | "oidc.token_minted"
-  | "kek.rotation_started" | "kek.rotation_completed"
+  | "kek.rotation_started" | "kek.rotation_completed" // Reserved for Post-1.0 (v1.1) KeyRotationWorkflow
   | "vcs.webhook_verified" | "vcs.webhook_rejected" | "bootstrap.cutover_completed";
 
 export interface AuditEvent {
@@ -944,9 +946,9 @@ Powers Wireframe #08 (`08-oidc-security-keys.html` Audit tab) and SIEM export. R
 | **Access JWT Forgery / Cross-App Replay / `ctx.access` Bypass** | Critical | Never read `ctx.access` (undefined on Static Assets Workers). Always verify `Cf-Access-Jwt-Assertion` RS256 signature against cached `cdn-cgi/access/certs`, strictly pinning `iss`, exact `CF_ACCESS_AUD`, `exp`/`nbf`, and `alg === "RS256"`. |
 | **Stale D1 Read Replica Accepting Revoked Token or Demoted User** | High | Token revocation, user disabling, and RBAC changes write with `first-primary` and propagate `X-TFClone-D1-Bookmark`. Critical mutating gates (`apply`, `force-unlock`, `rollback`, `oauth/token`) always open `first-primary` sessions. `OrgHubDO` pushes immediate WebSocket revocation tombstones and closes active `RunDO` log sockets. |
 | **PKCE Authorization Code Interception / Open Redirect on `terraform login`** | High | `/oauth/authorize` strictly pins `redirect_uri` to `http://(127.0.0.1\|localhost):(10000..10010)/...`, enforces `S256` only, binds CSRF consent form to Access identity, expires codes in 60s, and consumes codes atomically (`DELETE ... RETURNING`) on `first-primary` with constant-time `timingSafeEqual` S256 verification. |
-| **Cross-Workspace Ciphertext Transplant (D1/DO Tampering) & R2 Blob Encryption** | High | **Two clean crypto boundaries:** (1) Small structured secrets in D1/DO SQLite (sensitive variables, OIDC RS256 private keys, GitHub webhook secrets) use AES-256-GCM envelope encryption under Secrets Store `KEK_V*` with immutable context bound into WebCrypto AAD (`var:<wsId>:<varId>`, `oidc-signing-key:<kid>`), so transplanting ciphertext across workspaces fails GCM authentication. (2) Raw `.tfstate` JSON and plan blobs in R2 use **R2 Native SSE-C (`ssecKey` from Secrets Store `STATE_SSE_KEY_V1`/`V2`)** — zero custom binary formats, and containers never hold R2 credentials or `ssecKey`. |
+| **Cross-Workspace Ciphertext Transplant (D1/DO Tampering) & R2 Blob Encryption** | High | **Unified Hybrid PQ Wrapping (`X-Wing`: `ML-KEM-768 + X25519` → `AES-256-GCM`) under single active `PQ_KEK_PRIV_V1` (v1.1 rotation-ready via `pq_kek_id`):** (1) Small structured secrets in D1/DO SQLite (sensitive variables, OIDC RS256 private keys, GitHub webhook secrets) use AES-256-GCM envelope encryption with immutable context bound into WebCrypto AAD (`var:<wsId>:<varId>`, `oidc-signing-key:<kid>`), so transplanting ciphertext across workspaces fails GCM authentication. (2) Raw `.tfstate` JSON and plan blobs in R2 use **per-object R2 Native SSE-C (`ssecKey`)** wrapped under `PQ_KEK_PUB_V1` — zero custom binary formats, and containers never hold R2 credentials or `ssecKey`. |
 | **Plan-to-Apply OIDC Privilege Escalation** | Critical | `packages/oidc` mints separate short-lived RS256 JWTs for `plan` (`run_phase:plan`) and `apply` (`run_phase:apply`), injected into isolated ephemeral `RunnerDO` microVMs destroyed via `this.destroy()` after each phase. AWS/GCP templates bind separate read-only plan roles and write apply roles. |
 | **Secret Leakage in Logs, APIs, or Container Reuse** | Critical | Sensitive variables are write-only (`value: null` on read); OIDC JWTs and sensitive vars are delivered strictly via private loopback `/execute` body (never Dockerfile/envVars), written to `/dev/shm` mode `0600`, scrubbed from log streams before `RunDO`, and microVMs are hard-destroyed in `finally`. |
 | **D1 10 GB Exhaustion / Audit Log Tampering** | High | Unbounded audit logs are strictly banned from D1. `AuditSinkDO` flushes immutable write-once `.jsonl.gz` objects (`onlyIf: { etagDoesNotMatch: "*" }`) to R2 with SHA-256 manifests and bucket retention policies. |
 | **GitHub Webhook Spoofing / Replay** | High | `POST /webhooks/github` verifies `X-Hub-Signature-256` via `crypto.subtle.verify` (constant-time HMAC-SHA256) and deduplicates `X-GitHub-Delivery` UUIDs in `RepoDO` SQLite. |
-| **Total Control-Plane / Access Lockout (Admin Self-Lockout)** | High | Raw `.tfstate` JSON for `platform-bootstrap` always resides in R2 encrypted natively via R2 SSE-C (`STATE_SSE_KEY_V*`). With zero custom binary decryptors and zero Worker/D1/Access dependency, an operator pulls the state directly using standard `aws s3api get-object --sse-customer-algorithm AES256 --sse-customer-key ...` or runs stock local `terraform` with `backend "s3" { sse_customer_key = ... }` (see `06-frontend-sync-bootstrap-and-testing.md` §3.4). |
+| **Total Control-Plane / Access Lockout (Admin Self-Lockout)** | High | Raw `.tfstate` JSON for `platform-bootstrap` always resides in R2 encrypted natively via per-object R2 SSE-C wrapped under `PQ_KEK_PRIV_V1`. Strictly as an **operator CLI / runbook procedure** (never exposed in the Web UI), an operator with the offline escrowed X-Wing seed decapsulates the state's `ssecKey` and pulls raw state directly using standard `aws s3api get-object --sse-customer-algorithm AES256 --sse-customer-key ...` or runs stock local `terraform` with `backend "s3" { sse_customer_key = ... }` (see `06-frontend-sync-bootstrap-and-testing.md` §3.4). |

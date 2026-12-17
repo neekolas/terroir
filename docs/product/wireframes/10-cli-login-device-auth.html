@@ -3,13 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Authorize Terraform CLI — tf.acme.internal · tfclone</title>
+  <title>Authorize Terraform CLI — tf.acme.internal</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="./shared.css" />
   <script src="./shared.js"></script>
 </head>
 <body class="bg-canvas text-primary min-h-screen flex flex-col">
-  <!-- Slim Top Wireframe Bar -->
+  <!-- Slim Top Bar -->
   <header class="h-12 px-5 border-b border-subtle bg-sidebar/80 backdrop-blur sticky top-0 z-30 flex items-center justify-between gap-4">
     <div class="flex items-center gap-3 min-w-0">
       <a href="./01-overview-workspaces.html" class="flex items-center gap-2 no-underline text-primary">
@@ -17,12 +17,12 @@
         <span class="font-semibold text-[13px] tracking-tight">acme-infra</span>
       </a>
       <span class="text-muted">/</span>
-      <span class="font-mono text-[12px] text-secondary truncate">tf.acme.internal · oauth/authorize</span>
+      <span class="text-[12.5px] text-secondary truncate">CLI Login</span>
     </div>
 
     <div class="flex items-center gap-2 shrink-0">
       <a href="./01-overview-workspaces.html" class="btn-secondary !py-1 !px-2.5 !text-[11.5px] no-underline">
-        ← Workspaces
+        &larr; Workspaces
       </a>
       <a href="./index.html" class="btn-secondary !py-1 !px-2.5 !text-[11.5px] no-underline hidden sm:inline-flex">
         All Wireframes
@@ -38,7 +38,7 @@
 
   <!-- Centered Auth Stage -->
   <main class="flex-1 flex flex-col items-center justify-center px-4 py-10">
-    <!-- Subtle command origin pill -->
+    <!-- Command origin pill -->
     <div class="mb-4 inline-flex items-center gap-2 px-3 py-1 rounded-full bg-surface border border-subtle text-[11.5px] font-mono text-secondary">
       <span class="text-emerald-400">$</span>
       <span>terraform login tf.acme.internal</span>
@@ -53,14 +53,14 @@
         <div class="flex items-center justify-between gap-3">
           <div class="flex items-center gap-3">
             <div class="w-9 h-9 rounded-lg bg-elevated border border-strong flex items-center justify-center text-primary">
-              <svg class="w-4.5 h-4.5" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 5l4 4-4 4M9.5 13H15" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <svg class="w-4 h-4" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 5l4 4-4 4M9.5 13H15" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </div>
             <div>
               <h1 class="text-[16px] font-semibold tracking-tight text-primary">Authorize Terraform CLI</h1>
-              <p class="text-[12px] text-secondary mt-0.5">Grant CLI access to <span class="font-mono text-primary">acme-infra</span></p>
+              <p class="text-[12px] text-secondary mt-0.5">Terraform CLI authorization request for <span class="font-mono text-primary">acme-infra</span></p>
             </div>
           </div>
-          <span class="badge badge-green font-mono text-[10.5px]">PKCE S256</span>
+          <span class="badge badge-green">SSO Verified</span>
         </div>
 
         <!-- Authenticated Identity Pill -->
@@ -68,45 +68,39 @@
           <div class="flex items-center gap-2.5 min-w-0">
             <span class="w-7 h-7 rounded-full bg-elevated border border-strong flex items-center justify-center text-[11px] font-semibold text-primary shrink-0">NM</span>
             <div class="min-w-0">
-              <div class="text-[12.5px] font-medium text-primary truncate">nick@acme.internal</div>
-              <div class="text-[11px] text-secondary truncate">
-                Verified via <span class="text-primary font-medium">Cloudflare Access</span> · <code class="font-mono text-[10.5px]">Cf-Access-Jwt-Assertion</code> valid
-              </div>
+              <div class="text-[12.5px] font-medium text-primary truncate">Signed in via SSO as nick@acme.internal</div>
+              <div class="text-[11px] text-secondary truncate">Organization Owner &middot; acme-infra</div>
             </div>
           </div>
-          <span class="badge badge-green shrink-0">MFA passed</span>
+          <span class="badge badge-neutral shrink-0">Active</span>
         </div>
       </div>
 
-      <!-- Client & PKCE Verification Details -->
+      <!-- Request Details -->
       <div class="px-6 py-4 border-b border-subtle bg-elevated/30 space-y-2 text-[12px]">
         <div class="flex items-center justify-between gap-2">
-          <span class="text-muted">OAuth Client</span>
-          <span class="text-primary font-medium">HashiCorp Terraform CLI</span>
+          <span class="text-muted">Request</span>
+          <span class="text-primary font-medium">Terraform CLI authorization request</span>
         </div>
         <div class="flex items-center justify-between gap-2">
-          <span class="text-muted">PKCE Challenge</span>
-          <span class="font-mono text-[11.5px] text-emerald-400">S256 verified · 9fK2...8vQz</span>
-        </div>
-        <div class="flex items-center justify-between gap-2">
-          <span class="text-muted">Loopback Callback</span>
+          <span class="text-muted">Callback</span>
           <code class="font-mono text-[11.5px] text-primary">http://127.0.0.1:10492/login</code>
         </div>
       </div>
 
       <!-- Scopes & Token Configuration -->
       <div class="px-6 py-5 space-y-4">
-        <!-- Requested Scopes -->
+        <!-- Requested Permissions -->
         <div>
-          <div class="text-[11px] font-medium uppercase tracking-wider text-muted mb-2">Requested Permissions (Inherits User RBAC)</div>
+          <div class="text-[11px] font-medium uppercase tracking-wider text-muted mb-2">Requested Access (Inherits Your Permissions)</div>
           <div class="rounded-lg bg-canvas border border-subtle divide-y divide-[var(--border-subtle)] text-[12px]">
             <div class="px-3 py-2 flex items-center justify-between gap-2">
               <span class="text-primary">Remote plan &amp; apply runs</span>
-              <code class="font-mono text-[11px] text-secondary">runs:plan · runs:apply</code>
+              <code class="font-mono text-[11px] text-secondary">runs:plan &middot; runs:apply</code>
             </div>
             <div class="px-3 py-2 flex items-center justify-between gap-2">
-              <span class="text-primary">Encrypted R2 state read &amp; lock</span>
-              <code class="font-mono text-[11px] text-secondary">state:read · state:write</code>
+              <span class="text-primary">Workspace state read &amp; lock</span>
+              <code class="font-mono text-[11px] text-secondary">state:read &middot; state:write</code>
             </div>
             <div class="px-3 py-2 flex items-center justify-between gap-2">
               <span class="text-primary">Workspace &amp; variable metadata</span>
@@ -115,10 +109,10 @@
           </div>
         </div>
 
-        <!-- Token TTL Selector -->
+        <!-- Token Expiration Selector -->
         <div>
           <div class="flex items-center justify-between mb-1.5">
-            <label class="text-[11.5px] font-medium text-secondary">Token Expiration (TTL)</label>
+            <label class="text-[11.5px] font-medium text-secondary">Token Expiration</label>
             <span id="ttl-date-hint" class="text-[11px] font-mono text-muted tabular-nums">Expires 2027-03-16</span>
           </div>
           <div class="grid grid-cols-3 gap-2" role="radiogroup">
@@ -155,8 +149,8 @@
       </div>
 
       <div class="px-6 py-3 border-t border-subtle bg-elevated/40 flex items-center justify-between text-[11px] text-muted">
-        <span>Token stored as SHA-256 digest only</span>
-        <span class="font-mono">tfc_u_ · Revocable anytime</span>
+        <span>Inherits your organization permissions</span>
+        <span class="font-mono">Revocable anytime</span>
       </div>
     </div>
 
@@ -167,12 +161,12 @@
       <div class="px-6 py-5 border-b border-subtle flex items-start justify-between gap-3 bg-elevated/30">
         <div class="flex items-start gap-3">
           <div class="w-9 h-9 rounded-full bg-emerald-500/15 border border-emerald-500/40 text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
-            <svg class="w-4.5 h-4.5" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 9.5l3.2 3.2L14 5.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <svg class="w-4 h-4" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 9.5l3.2 3.2L14 5.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </div>
           <div>
             <h2 class="text-[16px] font-semibold tracking-tight text-primary">Terraform CLI Authorized</h2>
             <p class="text-[12px] text-secondary mt-0.5">
-              PKCE authorization code delivered to <code class="font-mono text-primary">http://127.0.0.1:10492/login</code>. You can return to your terminal.
+              Credentials delivered to <code class="font-mono text-primary">http://127.0.0.1:10492/login</code>. You can return to your terminal.
             </p>
           </div>
         </div>
@@ -180,7 +174,7 @@
       </div>
 
       <div class="px-6 py-4 space-y-4">
-        <!-- Minted Token Summary -->
+        <!-- Issued Token Summary -->
         <div class="grid grid-cols-3 gap-2.5 text-[11.5px]">
           <div class="p-2.5 rounded-md bg-canvas border border-subtle">
             <div class="text-[10.5px] uppercase tracking-wider text-muted">Token Prefix</div>
@@ -199,13 +193,13 @@
         <!-- Terminal Output Snippet -->
         <div>
           <div class="flex items-center justify-between text-[11px] font-mono text-muted mb-1.5">
-            <span>Terminal Output Preview</span>
+            <span>Terminal Output</span>
             <span>credentials.tfrc.json</span>
           </div>
           <div class="p-4 rounded-lg bg-terminal border border-strong font-mono text-[11.5px] leading-relaxed text-zinc-300 overflow-x-auto">
             <div class="text-zinc-500">$ terraform login tf.acme.internal</div>
             <div class="mt-1">Terraform will request an API token for tf.acme.internal using your browser.</div>
-            <div class="text-zinc-400">Retrieved token for user nick@acme.internal (device: <span id="term-device" class="text-zinc-200">nick-mbp-m4</span>)</div>
+            <div class="text-zinc-400">Retrieved token for nick@acme.internal (device: <span id="term-device" class="text-zinc-200">nick-mbp-m4</span>)</div>
             <div class="mt-2 text-emerald-400 font-medium">Success! Terraform has obtained and saved an API token for tf.acme.internal.</div>
             <div class="mt-1 text-zinc-400">The new API token will be saved in <span class="text-zinc-200">/Users/nick/.terraform.d/credentials.tfrc.json</span></div>
           </div>
@@ -213,14 +207,14 @@
 
         <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
           <div class="flex items-center gap-2">
-            <a href="./08-oidc-security-keys.html#tokens" class="btn-primary no-underline">
-              Manage Token in Security &amp; Keys →
+            <a href="./12-api-tokens.html" class="btn-primary no-underline">
+              Manage in API Tokens &rarr;
             </a>
             <a href="./01-overview-workspaces.html" class="btn-secondary no-underline">
               Go to Workspaces
             </a>
           </div>
-          <button onclick="resetFlow()" class="text-[11.5px] text-muted hover:text-primary cursor-pointer underline-offset-2 hover:underline">
+          <button onclick="resetFlow()" class="text-[11.5px] text-muted hover:text-primary cursor-pointer bg-transparent border-0 p-0 underline-offset-2 hover:underline">
             Replay flow
           </button>
         </div>
@@ -233,12 +227,12 @@
     <div id="state-denied" class="hidden w-full max-w-[490px] rounded-xl bg-surface border border-red-500/35 shadow-2xl overflow-hidden">
       <div class="px-6 py-5 border-b border-subtle flex items-start gap-3">
         <div class="w-9 h-9 rounded-full bg-red-500/15 border border-red-500/35 text-red-400 flex items-center justify-center shrink-0">
-          <svg class="w-4.5 h-4.5" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 5l8 8M13 5l-8 8" stroke-linecap="round"/></svg>
+          <svg class="w-4 h-4" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 5l8 8M13 5l-8 8" stroke-linecap="round"/></svg>
         </div>
         <div>
           <h2 class="text-[16px] font-semibold tracking-tight text-primary">Authorization Denied</h2>
           <p class="text-[12px] text-secondary mt-0.5">
-            No API token was issued. Returned <code class="font-mono text-primary">error=access_denied</code> to <code class="font-mono text-primary">http://127.0.0.1:10492/login</code>.
+            No API token was created. The request to <code class="font-mono text-primary">http://127.0.0.1:10492/login</code> was cancelled.
           </p>
         </div>
       </div>
@@ -256,7 +250,7 @@
     </div>
 
     <div class="mt-6 text-[11.5px] text-muted text-center max-w-[460px]">
-      Protected by Cloudflare Access Zero Trust. Loopback callbacks are strictly limited to <code class="font-mono">127.0.0.1</code> with RFC 7636 PKCE <code class="font-mono">S256</code> verification.
+      Protected by organization SSO. Local CLI callbacks are restricted to <code class="font-mono">127.0.0.1</code>.
     </div>
   </main>
 
@@ -294,7 +288,7 @@
       const btn = document.getElementById('btn-authorize');
       const device = document.getElementById('device-label').value.trim() || 'unnamed-cli';
       btn.disabled = true;
-      btn.textContent = 'Exchanging PKCE code...';
+      btn.textContent = 'Authorizing...';
 
       setTimeout(() => {
         const rand = Math.random().toString(16).slice(2, 8);
@@ -309,7 +303,7 @@
 
         btn.disabled = false;
         btn.textContent = 'Authorize Terraform CLI';
-        showToast(`Minted CLI token tfc_u_${rand}... for ${device}`, 'green');
+        showToast(`Created CLI token tfc_u_${rand}... for ${device}`, 'green');
       }, 420);
     }
 
@@ -317,7 +311,7 @@
       document.getElementById('state-consent').classList.add('hidden');
       document.getElementById('state-approved').classList.add('hidden');
       document.getElementById('state-denied').classList.remove('hidden');
-      showToast('CLI authorization denied — no token minted', 'amber');
+      showToast('CLI authorization denied — no token created', 'amber');
     }
 
     function resetFlow() {

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Projects, Teams &amp; RBAC — acme-infra</title>
+  <title>Projects &amp; Permissions — acme-infra</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="./shared.css" />
   <script src="./shared.js"></script>
@@ -73,17 +73,19 @@
       <div class="max-w-[1440px] mx-auto flex flex-wrap items-start justify-between gap-4">
         <div>
           <div class="flex items-center gap-2.5 flex-wrap">
-            <h1 class="text-[17px] font-semibold tracking-tight text-primary m-0">Projects, Teams &amp; 3-Tier RBAC</h1>
-            <span class="badge badge-green font-mono">Cloudflare Access SSO</span>
-            <span class="badge badge-neutral font-mono">Strict 401/403 Sync Filtering</span>
+            <h1 class="text-[17px] font-semibold tracking-tight text-primary m-0">Projects &amp; Permissions</h1>
+            <span class="badge badge-green">SSO Group Sync</span>
           </div>
           <p class="text-[12px] text-secondary mt-1 mb-0">
-            Additive 3-tier authorization (<span class="font-mono text-primary">Org Role &rarr; Project Access &rarr; Workspace Override</span>). Revoking access pushes delete tombstones immediately over <span class="font-mono text-primary">OrgHubDO</span>.
+            Organize workspaces into projects and manage additive team access across Organization, Project, and Workspace scopes.
           </p>
         </div>
         <div class="flex items-center gap-2 shrink-0">
-          <button onclick="syncAccessGroups()" class="btn-secondary">Re-verify Access JWKS</button>
-          <a href="./09-github-vcs-and-bootstrap.html" class="btn-primary no-underline">View Bootstrap HCL</a>
+          <button onclick="syncAccessGroups()" class="btn-secondary">Sync SSO Groups</button>
+          <button onclick="openProjectModal()" class="btn-primary">
+            <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 3v10M3 8h10" stroke-linecap="round"/></svg>
+            New Project
+          </button>
         </div>
       </div>
     </div>
@@ -91,72 +93,91 @@
     <main class="flex-1 px-6 py-5">
       <div class="max-w-[1440px] mx-auto space-y-5">
 
-        <!-- Cloudflare Access IdP Sync & Terraform Bootstrap Banner -->
+        <!-- ================================================================ -->
+        <!-- SECTION 1: PROJECTS                                              -->
+        <!-- ================================================================ -->
+        <section id="projects" class="rounded-xl bg-surface border border-subtle overflow-hidden">
+          <div class="px-5 py-3.5 border-b border-subtle bg-elevated/40 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div class="flex items-center gap-2">
+                <h2 class="text-[14px] font-semibold text-primary m-0">Projects</h2>
+                <span id="projects-count-badge" class="badge badge-neutral font-mono tabular-nums">4</span>
+              </div>
+              <p class="text-[11.5px] text-secondary m-0 mt-0.5">
+                Group related workspaces to inherit permissions and variable sets. Projects can be managed in the UI or via Terraform.
+              </p>
+            </div>
+            <div class="flex items-center gap-2">
+              <a href="./01-overview-workspaces.html" class="btn-secondary !text-[12px] no-underline">All Workspaces &rarr;</a>
+              <button onclick="openProjectModal()" class="btn-secondary !text-[12px]">+ New Project</button>
+            </div>
+          </div>
+
+          <div id="projects-grid" class="p-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+            <!-- Rendered by JS -->
+          </div>
+        </section>
+
+        <!-- ================================================================ -->
+        <!-- SECTION 2: SSO GROUPS                                            -->
+        <!-- ================================================================ -->
         <section class="rounded-xl bg-surface border border-subtle p-4 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div class="flex items-center gap-2.5 flex-wrap">
               <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
-              <span class="text-[13px] font-semibold text-primary">Cloudflare Access IdP Group Sync Active</span>
-              <span class="text-[11.5px] font-mono text-muted">cdn-cgi/access/certs &middot; Cf-Access-Jwt-Assertion</span>
+              <span class="text-[13px] font-semibold text-primary">Identity Provider Group Sync Active</span>
+              <span class="text-[11.5px] text-muted">Team memberships stay aligned with organization SSO groups</span>
             </div>
-            <div class="flex items-center gap-2">
-              <span class="badge badge-amber font-mono">Managed via platform-bootstrap Terraform</span>
-            </div>
+            <span class="badge badge-neutral font-mono">4 teams synced</span>
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
             <div class="rounded-lg bg-canvas border border-subtle px-3 py-2 flex items-center justify-between gap-2">
               <div class="min-w-0">
-                <div class="font-mono text-[11.5px] text-primary truncate">cf-access:platform-owners</div>
-                <div class="text-[11px] text-muted">Platform Owners &middot; 2 users</div>
+                <div class="font-medium text-[12px] text-primary truncate">Platform Owners</div>
+                <div class="text-[11px] font-mono text-muted truncate">sso:platform-owners &middot; 2 users</div>
               </div>
               <span class="badge badge-green !text-[10px]">Owner</span>
             </div>
             <div class="rounded-lg bg-canvas border border-subtle px-3 py-2 flex items-center justify-between gap-2">
               <div class="min-w-0">
-                <div class="font-mono text-[11.5px] text-primary truncate">cf-access:netops</div>
-                <div class="text-[11px] text-muted">NetOps &middot; 5 users</div>
+                <div class="font-medium text-[12px] text-primary truncate">NetOps</div>
+                <div class="text-[11px] font-mono text-muted truncate">sso:netops &middot; 5 users</div>
               </div>
               <span class="badge badge-neutral !text-[10px]">Member</span>
             </div>
             <div class="rounded-lg bg-canvas border border-subtle px-3 py-2 flex items-center justify-between gap-2">
               <div class="min-w-0">
-                <div class="font-mono text-[11.5px] text-primary truncate">cf-access:app-engineers</div>
-                <div class="text-[11px] text-muted">App Engineers &middot; 18 users</div>
+                <div class="font-medium text-[12px] text-primary truncate">App Engineers</div>
+                <div class="text-[11px] font-mono text-muted truncate">sso:app-engineers &middot; 18 users</div>
               </div>
               <span class="badge badge-neutral !text-[10px]">Member</span>
             </div>
             <div class="rounded-lg bg-canvas border border-subtle px-3 py-2 flex items-center justify-between gap-2">
               <div class="min-w-0">
-                <div class="font-mono text-[11.5px] text-primary truncate">cf-access:readonly-auditors</div>
-                <div class="text-[11px] text-muted">Read-Only Auditors &middot; 3 users</div>
+                <div class="font-medium text-[12px] text-primary truncate">Read-Only Auditors</div>
+                <div class="text-[11px] font-mono text-muted truncate">sso:readonly-auditors &middot; 3 users</div>
               </div>
               <span class="badge badge-neutral !text-[10px]">Member</span>
             </div>
-          </div>
-
-          <div class="text-[11.5px] text-muted flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-subtle">
-            <span>Declarative resources: <code class="text-secondary">tfe_team</code>, <code class="text-secondary">tfe_team_project_access</code>, <code class="text-secondary">tfe_team_access</code> synced from <code class="text-secondary">acme/tfclone-bootstrap</code>.</span>
-            <span>Interactive changes below update the live Permission Simulator in real time.</span>
           </div>
         </section>
 
-        <!-- 3-Tier Permission Matrix -->
-        <section class="rounded-xl bg-surface border border-subtle overflow-hidden">
+        <!-- ================================================================ -->
+        <!-- SECTION 3: PERMISSIONS                                           -->
+        <!-- ================================================================ -->
+        <section id="permissions-section" class="rounded-xl bg-surface border border-subtle overflow-hidden">
           <div class="px-5 py-3.5 border-b border-subtle flex flex-wrap items-center justify-between gap-3 bg-elevated/40">
             <div>
               <div class="flex items-center gap-2 flex-wrap">
-                <h2 class="text-[14px] font-semibold text-primary m-0">3-Tier Permission Matrix</h2>
-                <span class="text-[11.5px] font-mono text-muted">Tier 1: Org Role &rarr; Tier 2: Project Access &rarr; Tier 3: Workspace Overrides</span>
+                <h2 class="text-[14px] font-semibold text-primary m-0">Permissions</h2>
+                <span class="text-[11.5px] text-muted">Organization &rarr; Project &rarr; Workspace</span>
               </div>
             </div>
 
             <!-- Project Selector Tabs -->
-            <div class="flex items-center gap-1 flex-wrap bg-canvas p-1 rounded-lg border border-subtle">
-              <button id="ptab-core-networking" onclick="selectProject('core-networking')" class="proj-tab active">core-networking</button>
-              <button id="ptab-data-platform" onclick="selectProject('data-platform')" class="proj-tab">data-platform</button>
-              <button id="ptab-product-api" onclick="selectProject('product-api')" class="proj-tab">product-api</button>
-              <button id="ptab-platform-bootstrap" onclick="selectProject('platform-bootstrap')" class="proj-tab">platform-bootstrap</button>
+            <div id="project-tabs" class="flex items-center gap-1 flex-wrap bg-canvas p-1 rounded-lg border border-subtle">
+              <!-- Rendered by JS -->
             </div>
           </div>
 
@@ -165,9 +186,9 @@
             <table class="w-full text-left border-collapse text-[12.5px]">
               <thead class="bg-elevated/50 border-b border-subtle text-[10.5px] uppercase tracking-wider text-muted">
                 <tr>
-                  <th class="py-2.5 px-4 font-medium">Team &amp; Access Group</th>
-                  <th class="py-2.5 px-3 font-medium">Tier 1: Org Role</th>
-                  <th class="py-2.5 px-3 font-medium">Tier 2: Project Preset</th>
+                  <th class="py-2.5 px-4 font-medium">Team</th>
+                  <th class="py-2.5 px-3 font-medium">Organization</th>
+                  <th class="py-2.5 px-3 font-medium">Project</th>
                   <th class="py-2.5 px-2 font-medium text-center">Read</th>
                   <th class="py-2.5 px-2 font-medium text-center">Plan</th>
                   <th class="py-2.5 px-2 font-medium text-center">Apply</th>
@@ -181,31 +202,33 @@
             </table>
           </div>
 
-          <!-- Tier 3: Workspace Overrides Sub-strip -->
+          <!-- Workspace Overrides Sub-strip -->
           <div class="px-5 py-3.5 border-t border-subtle bg-canvas/50">
             <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
               <div class="flex items-center gap-2">
-                <span class="badge badge-blue font-mono">Tier 3</span>
-                <span class="text-[12.5px] font-semibold text-primary">Explicit Workspace Overrides</span>
+                <span class="badge badge-blue">Workspace</span>
+                <span class="text-[12.5px] font-semibold text-primary">Workspace Overrides</span>
                 <span id="override-proj-label" class="text-[11.5px] font-mono text-muted">in core-networking</span>
               </div>
-              <span class="text-[11px] text-muted">Toggle an override on/off to test its impact in the Simulator below</span>
+              <span class="text-[11px] text-muted">Toggle an override on/off to test its impact in the simulator below</span>
             </div>
             <div id="workspace-overrides-list" class="grid grid-cols-1 md:grid-cols-2 gap-2.5"></div>
           </div>
         </section>
 
-        <!-- Interactive Effective Permission Simulator -->
+        <!-- ================================================================ -->
+        <!-- SECTION 4: EFFECTIVE PERMISSION SIMULATOR                        -->
+        <!-- ================================================================ -->
         <section class="rounded-xl bg-surface border border-strong overflow-hidden">
           <div class="px-5 py-3.5 border-b border-subtle bg-elevated/50 flex flex-wrap items-center justify-between gap-3">
             <div>
               <div class="flex items-center gap-2">
                 <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
-                <h2 class="text-[14px] font-semibold text-primary m-0">Interactive Effective Permission Simulator</h2>
-                <span class="badge badge-neutral font-mono">Live Policy Evaluator</span>
+                <h2 class="text-[14px] font-semibold text-primary m-0">Effective Permission Simulator</h2>
+                <span class="badge badge-neutral">Live Preview</span>
               </div>
               <p class="text-[11.5px] text-secondary m-0 mt-0.5">
-                Select any identity and target workspace to inspect the resolved allow/deny matrix and exact winning RBAC tier.
+                Select any user and target workspace to inspect resolved allow/deny decisions and the granting scope.
               </p>
             </div>
 
@@ -237,6 +260,80 @@
     </main>
   </div>
 
+  <!-- ====================================================================== -->
+  <!-- MODAL: NEW / EDIT PROJECT                                              -->
+  <!-- ====================================================================== -->
+  <div id="project-modal" class="modal-backdrop wireframe-modal" onclick="closeProjectModal()">
+    <div class="w-full max-w-[520px] mx-4 rounded-xl bg-surface border border-strong shadow-2xl overflow-hidden" onclick="event.stopPropagation()">
+      <div class="px-5 py-3.5 border-b border-subtle flex items-center justify-between bg-elevated/40">
+        <div>
+          <h3 id="project-modal-title" class="text-[14px] font-semibold text-primary">New Project</h3>
+          <p class="text-[11.5px] text-secondary mt-0.5">Group workspaces under a shared permission and variable scope.</p>
+        </div>
+        <button onclick="closeProjectModal()" class="btn-secondary !px-2 !py-1 !text-[11px]">ESC</button>
+      </div>
+
+      <div class="p-5 space-y-4">
+        <div class="p-3 rounded-lg bg-elevated/50 border border-subtle text-[11.5px] text-secondary">
+          <span class="font-medium text-primary">Management note:</span> Projects can be created and updated either here in the Web UI / API or declaratively in Terraform (via the <code class="font-mono text-primary">platform-bootstrap</code> workspace).
+        </div>
+
+        <input type="hidden" id="proj-edit-id" value="" />
+
+        <div>
+          <label for="proj-name-input" class="block text-[11.5px] font-medium text-secondary mb-1">Project Name</label>
+          <input id="proj-name-input" type="text" placeholder="e.g., observability" class="w-full px-3 py-1.5 rounded-md bg-canvas border border-strong text-[12.5px] font-mono text-primary outline-none focus:border-emerald-500" />
+          <div class="text-[11px] text-muted mt-1">Lowercase letters, numbers, and hyphens.</div>
+        </div>
+
+        <div>
+          <label for="proj-desc-input" class="block text-[11.5px] font-medium text-secondary mb-1">Description</label>
+          <textarea id="proj-desc-input" rows="2" placeholder="What infrastructure belongs in this project?" class="w-full px-3 py-1.5 rounded-md bg-canvas border border-strong text-[12.5px] text-primary outline-none focus:border-emerald-500"></textarea>
+        </div>
+
+        <div>
+          <label for="proj-managed-input" class="block text-[11.5px] font-medium text-secondary mb-1">Management Source</label>
+          <select id="proj-managed-input" class="w-full px-2.5 py-1.5 rounded-md bg-canvas border border-strong text-[12.5px] text-primary outline-none">
+            <option value="UI / API">UI / API</option>
+            <option value="Terraform">Terraform (platform-bootstrap)</option>
+          </select>
+        </div>
+
+        <div id="proj-move-ws-group">
+          <div class="text-[11.5px] font-medium text-secondary mb-1.5">Move Workspaces into Project <span class="text-muted">(optional)</span></div>
+          <div class="rounded-lg bg-canvas border border-subtle divide-y divide-[var(--border-subtle)] max-h-[132px] overflow-y-auto text-[12px]">
+            <label class="flex items-center justify-between px-3 py-2 cursor-pointer row-hover">
+              <span class="flex items-center gap-2">
+                <input type="checkbox" value="dev-api-edge" class="proj-ws-check accent-emerald-500" />
+                <span class="font-mono text-primary">dev-api-edge</span>
+              </span>
+              <span class="text-[11px] font-mono text-muted">product-api</span>
+            </label>
+            <label class="flex items-center justify-between px-3 py-2 cursor-pointer row-hover">
+              <span class="flex items-center gap-2">
+                <input type="checkbox" value="staging-analytics" class="proj-ws-check accent-emerald-500" />
+                <span class="font-mono text-primary">staging-analytics</span>
+              </span>
+              <span class="text-[11px] font-mono text-muted">data-platform</span>
+            </label>
+            <label class="flex items-center justify-between px-3 py-2 cursor-pointer row-hover">
+              <span class="flex items-center gap-2">
+                <input type="checkbox" value="staging-us-east-1" class="proj-ws-check accent-emerald-500" />
+                <span class="font-mono text-primary">staging-us-east-1</span>
+              </span>
+              <span class="text-[11px] font-mono text-muted">core-networking</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="pt-1 flex items-center justify-end gap-2">
+          <button onclick="closeProjectModal()" class="btn-secondary">Cancel</button>
+          <button id="proj-save-btn" onclick="saveProject()" class="btn-primary">Create Project</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script>
     const CAPABILITIES = [
       { key: 'read', label: 'Read', flag: 'read_workspaces', desc: 'View workspace, state metadata, outputs & run logs' },
@@ -244,7 +341,7 @@
       { key: 'apply', label: 'Apply', flag: 'apply', desc: 'Confirm & apply mutating runs at approval gate' },
       { key: 'lock', label: 'Lock/Unlock', flag: 'lock_unlock', desc: 'Lock, unlock, or force-unlock workspace state' },
       { key: 'variables', label: 'Variables', flag: 'manage_variables', desc: 'Create/replace workspace variables & secrets' },
-      { key: 'rollback', label: 'State Rollback', flag: 'manage_state_rollback', desc: 'Commit non-destructive rollback serial in R2' },
+      { key: 'rollback', label: 'State Rollback', flag: 'manage_state_rollback', desc: 'Restore a previous state version as a new serial' },
       { key: 'admin', label: 'Admin', flag: 'admin_workspace', desc: 'Edit settings, schedules, VCS bindings & delete' }
     ];
 
@@ -256,11 +353,46 @@
       Admin:    { read: true,  plan: true,  apply: true,  lock: true,  variables: true,  rollback: true,  admin: true  }
     };
 
+    const PROJECTS = [
+      {
+        id: 'core-networking',
+        name: 'core-networking',
+        workspaces: 4,
+        description: 'Production & staging VPCs, transit gateways, and edge DNS routing.',
+        managedBy: 'Terraform',
+        isSelf: false
+      },
+      {
+        id: 'data-platform',
+        name: 'data-platform',
+        workspaces: 3,
+        description: 'Analytics pipelines, warehouse schemas, and batch ingestion infrastructure.',
+        managedBy: 'UI / API',
+        isSelf: false
+      },
+      {
+        id: 'product-api',
+        name: 'product-api',
+        workspaces: 4,
+        description: 'Customer-facing API services, edge routing, and staging environments.',
+        managedBy: 'UI / API',
+        isSelf: false
+      },
+      {
+        id: 'platform-bootstrap',
+        name: 'platform-bootstrap',
+        workspaces: 1,
+        description: 'Control plane self-management, projects, teams, and organization policies.',
+        managedBy: 'Terraform',
+        isSelf: true
+      }
+    ];
+
     const TEAMS = [
-      { id: 'owners', name: 'Platform Owners', accessGroup: 'cf-access:platform-owners', orgRole: 'Owner' },
-      { id: 'netops', name: 'NetOps', accessGroup: 'cf-access:netops', orgRole: 'Member' },
-      { id: 'appeng', name: 'App Engineers', accessGroup: 'cf-access:app-engineers', orgRole: 'Member' },
-      { id: 'auditors', name: 'Read-Only Auditors', accessGroup: 'cf-access:readonly-auditors', orgRole: 'Member' }
+      { id: 'owners', name: 'Platform Owners', accessGroup: 'sso:platform-owners', orgRole: 'Owner' },
+      { id: 'netops', name: 'NetOps', accessGroup: 'sso:netops', orgRole: 'Member' },
+      { id: 'appeng', name: 'App Engineers', accessGroup: 'sso:app-engineers', orgRole: 'Member' },
+      { id: 'auditors', name: 'Read-Only Auditors', accessGroup: 'sso:readonly-auditors', orgRole: 'Member' }
     ];
 
     const USERS = {
@@ -269,28 +401,28 @@
         name: 'Nick Molnar',
         orgRole: 'Owner',
         teams: ['owners'],
-        authType: 'Cloudflare Access SSO (JWT)'
+        authType: 'SSO Session'
       },
       sarah: {
         email: 'sarah@acme.internal',
         name: 'Sarah Chen',
         orgRole: 'Member',
         teams: ['netops'],
-        authType: 'Cloudflare Access SSO (JWT)'
+        authType: 'SSO Session'
       },
       'dev-bot': {
         email: 'dev-bot@acme.internal',
         name: 'CI Automation Bot',
         orgRole: 'Member',
         teams: ['appeng'],
-        authType: 'Scoped Team API Token (Bearer)'
+        authType: 'Team API Token'
       },
       auditor: {
         email: 'auditor@acme.internal',
         name: 'Priya Patel (Security Audit)',
         orgRole: 'Member',
         teams: ['auditors'],
-        authType: 'Cloudflare Access SSO (JWT)'
+        authType: 'SSO Session'
       }
     };
 
@@ -300,7 +432,7 @@
       'platform-bootstrap': { name: 'platform-bootstrap', project: 'platform-bootstrap', env: 'control-plane' }
     };
 
-    // Tier 2 Project Grants (mutable via UI)
+    // Project Grants (mutable via UI)
     const PROJECT_GRANTS = {
       'core-networking': {
         owners:   { preset: 'Admin',    flags: { ...PRESET_FLAGS.Admin } },
@@ -328,7 +460,7 @@
       }
     };
 
-    // Tier 3 Workspace Overrides (mutable toggle)
+    // Workspace Overrides (mutable toggle)
     const WORKSPACE_OVERRIDES = [
       {
         id: 'ov-1',
@@ -358,17 +490,142 @@
         teamName: 'NetOps',
         active: false,
         grants: { read: true, plan: true },
-        note: 'Temporary break-glass plan review access for NetOps leads'
+        note: 'Temporary plan review access for NetOps leads'
       }
     ];
 
     let activeProject = 'core-networking';
 
+    function renderProjects() {
+      const grid = document.getElementById('projects-grid');
+      document.getElementById('projects-count-badge').textContent = PROJECTS.length;
+
+      grid.innerHTML = PROJECTS.map(p => `
+        <div class="rounded-lg bg-canvas border ${activeProject === p.id ? 'border-emerald-500/45' : 'border-subtle'} p-3.5 flex flex-col justify-between gap-3">
+          <div>
+            <div class="flex items-start justify-between gap-2">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span class="font-mono text-[13px] font-semibold text-primary truncate">${p.name}</span>
+                ${p.isSelf ? '<span class="badge badge-green !text-[10px] font-mono">self</span>' : ''}
+              </div>
+              <span class="badge badge-neutral font-mono !text-[10.5px] tabular-nums shrink-0">${p.workspaces} ws</span>
+            </div>
+            <p class="text-[11.5px] text-secondary mt-1.5 mb-0 leading-relaxed">${p.description}</p>
+          </div>
+          <div class="pt-2.5 border-t border-subtle flex items-center justify-between gap-2 text-[11px]">
+            <span class="text-muted font-mono">${p.managedBy}</span>
+            <div class="flex items-center gap-2.5">
+              <button onclick="openProjectModal('${p.id}')" class="text-secondary hover:text-primary cursor-pointer bg-transparent border-0 p-0 text-[11px]">Edit</button>
+              <button onclick="focusProjectPermissions('${p.id}')" class="text-secondary hover:text-primary cursor-pointer bg-transparent border-0 p-0 text-[11px]">Access</button>
+              <a href="./01-overview-workspaces.html?project=${encodeURIComponent(p.name)}" class="text-emerald-400 hover:underline no-underline font-medium">Workspaces &rarr;</a>
+            </div>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function renderProjectTabs() {
+      const tabs = document.getElementById('project-tabs');
+      tabs.innerHTML = PROJECTS.map(p => `
+        <button id="ptab-${p.id}" onclick="selectProject('${p.id}')" class="proj-tab ${activeProject === p.id ? 'active' : ''}">${p.name}</button>
+      `).join('');
+    }
+
+    function focusProjectPermissions(projId) {
+      selectProject(projId);
+      document.getElementById('permissions-section').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
+    function openProjectModal(projId) {
+      const editInput = document.getElementById('proj-edit-id');
+      const nameInput = document.getElementById('proj-name-input');
+      const descInput = document.getElementById('proj-desc-input');
+      const managedInput = document.getElementById('proj-managed-input');
+      const title = document.getElementById('project-modal-title');
+      const saveBtn = document.getElementById('proj-save-btn');
+      const moveGroup = document.getElementById('proj-move-ws-group');
+
+      document.querySelectorAll('.proj-ws-check').forEach(cb => { cb.checked = false; });
+
+      if (projId) {
+        const p = PROJECTS.find(x => x.id === projId);
+        if (!p) return;
+        editInput.value = p.id;
+        nameInput.value = p.name;
+        descInput.value = p.description;
+        managedInput.value = p.managedBy;
+        title.textContent = `Edit Project · ${p.name}`;
+        saveBtn.textContent = 'Save Changes';
+        moveGroup.classList.remove('hidden');
+      } else {
+        editInput.value = '';
+        nameInput.value = '';
+        descInput.value = '';
+        managedInput.value = 'UI / API';
+        title.textContent = 'New Project';
+        saveBtn.textContent = 'Create Project';
+        moveGroup.classList.remove('hidden');
+      }
+
+      document.getElementById('project-modal').classList.add('open');
+      setTimeout(() => nameInput.focus(), 20);
+    }
+
+    function closeProjectModal() {
+      document.getElementById('project-modal').classList.remove('open');
+    }
+
+    function saveProject() {
+      const editId = document.getElementById('proj-edit-id').value;
+      const rawName = document.getElementById('proj-name-input').value.trim().toLowerCase().replace(/[^a-z0-9-]/g, '-');
+      const name = rawName || 'observability';
+      const description = document.getElementById('proj-desc-input').value.trim() || 'Shared infrastructure workspaces and team access boundaries.';
+      const managedBy = document.getElementById('proj-managed-input').value;
+      const movedCount = Array.from(document.querySelectorAll('.proj-ws-check')).filter(cb => cb.checked).length;
+
+      if (editId) {
+        const existing = PROJECTS.find(p => p.id === editId);
+        if (existing) {
+          existing.name = name;
+          existing.description = description;
+          existing.managedBy = managedBy;
+          if (movedCount > 0) existing.workspaces += movedCount;
+        }
+        renderProjects();
+        renderProjectTabs();
+        renderMatrix();
+        closeProjectModal();
+        showToast(`Updated project "${name}"${movedCount ? ` (+${movedCount} workspace${movedCount > 1 ? 's' : ''} moved)` : ''}`, 'green');
+        return;
+      }
+
+      const id = name + (PROJECTS.some(p => p.id === name) ? '-' + Date.now().toString().slice(-3) : '');
+      PROJECTS.push({
+        id,
+        name,
+        workspaces: movedCount,
+        description,
+        managedBy,
+        isSelf: false
+      });
+      PROJECT_GRANTS[id] = {
+        owners:   { preset: 'Admin', flags: { ...PRESET_FLAGS.Admin } },
+        netops:   { preset: 'Read',  flags: { ...PRESET_FLAGS.Read } },
+        appeng:   { preset: 'Write', flags: { ...PRESET_FLAGS.Write } },
+        auditors: { preset: 'Read',  flags: { ...PRESET_FLAGS.Read } }
+      };
+      activeProject = id;
+      renderProjects();
+      renderProjectTabs();
+      renderMatrix();
+      closeProjectModal();
+      showToast(`Created project "${name}"${movedCount ? ` with ${movedCount} moved workspace${movedCount > 1 ? 's' : ''}` : ''}`, 'green');
+    }
+
     function selectProject(proj) {
       activeProject = proj;
-      ['core-networking', 'data-platform', 'product-api', 'platform-bootstrap'].forEach(p => {
-        document.getElementById(`ptab-${p}`).classList.toggle('active', p === proj);
-      });
+      renderProjects();
+      renderProjectTabs();
       renderMatrix();
     }
 
@@ -380,13 +637,13 @@
       };
       renderMatrix();
       renderSimulator();
-      showToast(`Updated ${teamId} on ${activeProject} to preset "${presetVal}" (simulator refreshed)`, 'green');
+      const projObj = PROJECTS.find(p => p.id === activeProject);
+      showToast(`Updated ${teamId} on ${projObj ? projObj.name : activeProject} to "${presetVal}"`, 'green');
     }
 
     function toggleFlag(teamId, capKey) {
       const entry = PROJECT_GRANTS[activeProject][teamId];
       entry.flags[capKey] = !entry.flags[capKey];
-      // Check if matches any named preset
       let matched = 'Custom';
       for (const [pName, pFlags] of Object.entries(PRESET_FLAGS)) {
         if (CAPABILITIES.every(c => Boolean(pFlags[c.key]) === Boolean(entry.flags[c.key]))) {
@@ -411,6 +668,8 @@
     function renderMatrix() {
       const tbody = document.getElementById('matrix-table-body');
       const grants = PROJECT_GRANTS[activeProject];
+      const projObj = PROJECTS.find(p => p.id === activeProject);
+      const projName = projObj ? projObj.name : activeProject;
 
       tbody.innerHTML = TEAMS.map(team => {
         const isOwner = team.orgRole === 'Owner';
@@ -432,7 +691,7 @@
             <td class="py-3 px-2 text-center">
               <button
                 type="button"
-                ${isOwner ? 'disabled title="Inherited from Tier 1 Org Owner"' : `onclick="toggleFlag('${team.id}', '${cap.key}')" title="Toggle ${cap.flag}"`}
+                ${isOwner ? 'disabled title="Inherited from Organization Owner"' : `onclick="toggleFlag('${team.id}', '${cap.key}')" title="Toggle ${cap.label}"`}
                 class="perm-toggle ${val ? 'granted' : ''}"
               >${val ? '&#10003;' : '&minus;'}</button>
             </td>
@@ -454,13 +713,13 @@
         `;
       }).join('');
 
-      // Render Tier 3 Workspace Overrides for active project
-      document.getElementById('override-proj-label').textContent = `in ${activeProject}`;
+      // Render Workspace Overrides for active project
+      document.getElementById('override-proj-label').textContent = `in ${projName}`;
       const ovHost = document.getElementById('workspace-overrides-list');
       const relevantOvs = WORKSPACE_OVERRIDES.filter(o => o.project === activeProject);
 
       if (relevantOvs.length === 0) {
-        ovHost.innerHTML = `<div class="col-span-full rounded-lg border border-subtle bg-surface px-3.5 py-2.5 text-[12px] text-muted">No workspace-level overrides configured for <span class="font-mono text-secondary">${activeProject}</span>. All workspaces inherit Tier 2 Project permissions cleanly.</div>`;
+        ovHost.innerHTML = `<div class="col-span-full rounded-lg border border-subtle bg-surface px-3.5 py-2.5 text-[12px] text-muted">No workspace-level overrides configured for <span class="font-mono text-secondary">${projName}</span>. All workspaces inherit Project permissions directly.</div>`;
       } else {
         ovHost.innerHTML = relevantOvs.map(ov => {
           const grantList = Object.keys(ov.grants).map(k => CAPABILITIES.find(c => c.key === k)?.label || k).join(', ');
@@ -468,7 +727,7 @@
             <div class="rounded-lg bg-surface border ${ov.active ? 'border-blue-500/35' : 'border-subtle opacity-60'} px-3.5 py-2.5 flex items-start justify-between gap-3">
               <div class="min-w-0">
                 <div class="flex items-center gap-2 flex-wrap">
-                  <span class="font-mono text-[12px] font-semibold text-primary">${ov.workspace}</span>
+                  <a href="./02-workspace-overview.html" class="font-mono text-[12px] font-semibold text-primary hover:underline no-underline">${ov.workspace}</a>
                   <span class="text-muted">&larr;</span>
                   <span class="badge badge-neutral">${ov.teamName}</span>
                   <span class="badge badge-blue font-mono !text-[10px]">+${grantList}</span>
@@ -492,20 +751,17 @@
       const ws = WORKSPACES_META[wsKey];
       const proj = ws.project;
 
-      // Compute per-capability decision + winning tier
       const results = CAPABILITIES.map(cap => {
-        // Tier 1: Org Owner
         if (user.orgRole === 'Owner') {
           return {
             cap,
             allowed: true,
-            tier: 'Tier 1: Org Role',
-            tierTone: 'green',
-            reason: `Granted unconditionally via Organization Role "Owner" (cf-access:platform-owners).`
+            scope: 'Organization',
+            scopeTone: 'green',
+            reason: `Granted unconditionally via Organization role "Owner" (Platform Owners).`
           };
         }
 
-        // Check Tier 2: Project grants across user's teams
         let projTeamMatch = null;
         for (const tId of user.teams) {
           const g = PROJECT_GRANTS[proj][tId];
@@ -516,7 +772,6 @@
           }
         }
 
-        // Check Tier 3: Workspace override
         let wsOverrideMatch = null;
         for (const ov of WORKSPACE_OVERRIDES) {
           if (ov.active && ov.workspace === ws.name && ov.project === proj && user.teams.includes(ov.teamId) && ov.grants[cap.key]) {
@@ -529,9 +784,9 @@
           return {
             cap,
             allowed: true,
-            tier: 'Tier 2: Project',
-            tierTone: 'green',
-            reason: `Granted by Team "${projTeamMatch.teamName}" (${projTeamMatch.preset}) on project "${proj}".`
+            scope: 'Project',
+            scopeTone: 'green',
+            reason: `Granted by team "${projTeamMatch.teamName}" (${projTeamMatch.preset}) on project "${proj}".`
           };
         }
 
@@ -539,18 +794,18 @@
           return {
             cap,
             allowed: true,
-            tier: 'Tier 3: Workspace Override',
-            tierTone: 'blue',
-            reason: `Elevated by explicit override on "${ws.name}" for Team "${wsOverrideMatch.teamName}".`
+            scope: 'Workspace',
+            scopeTone: 'blue',
+            reason: `Elevated by workspace override on "${ws.name}" for team "${wsOverrideMatch.teamName}".`
           };
         }
 
         return {
           cap,
           allowed: false,
-          tier: 'Denied (HTTP 403)',
-          tierTone: 'red',
-          reason: `No grant in Org Role (${user.orgRole}), Project "${proj}", or Workspace "${ws.name}".`
+          scope: 'Denied (403)',
+          scopeTone: 'red',
+          reason: `No grant in Organization role (${user.orgRole}), Project "${proj}", or Workspace "${ws.name}".`
         };
       });
 
@@ -568,20 +823,20 @@
             <div class="text-[11px] font-mono text-muted mt-1">${user.authType}</div>
           </div>
           <div class="rounded-lg bg-elevated/50 border border-subtle p-3">
-            <div class="text-[10.5px] uppercase tracking-wider text-muted font-medium">Target Resource</div>
+            <div class="text-[10.5px] uppercase tracking-wider text-muted font-medium">Target Workspace</div>
             <div class="font-mono text-[13px] font-semibold text-primary mt-1">${ws.project} / ${ws.name}</div>
             <div class="text-[11.5px] text-secondary mt-0.5">Environment: <span class="font-mono text-primary">${ws.env}</span></div>
-            <div class="text-[11px] font-mono text-muted mt-1">Org Role: ${user.orgRole} &middot; ${allowCount}/7 capabilities granted</div>
+            <div class="text-[11px] font-mono text-muted mt-1">Organization: ${user.orgRole} &middot; ${allowCount}/7 capabilities granted</div>
           </div>
           <div class="rounded-lg ${canRead ? 'bg-emerald-500/[0.06] border-emerald-500/30' : 'bg-red-500/[0.06] border-red-500/30'} border p-3">
-            <div class="text-[10.5px] uppercase tracking-wider text-muted font-medium">TanStack DB &amp; API Visibility</div>
+            <div class="text-[10.5px] uppercase tracking-wider text-muted font-medium">API visibility</div>
             <div class="flex items-center gap-2 mt-1">
-              <span class="badge ${canRead ? 'badge-green' : 'badge-red'} font-mono">${canRead ? 'VISIBLE IN SYNC STREAM' : 'HIDDEN · HTTP 403'}</span>
+              <span class="badge ${canRead ? 'badge-green' : 'badge-red'} font-mono">${canRead ? 'VISIBLE' : 'HIDDEN · HTTP 403'}</span>
             </div>
             <p class="text-[11.5px] text-secondary mt-1.5 mb-0">
               ${canRead
-                ? 'Workspace metadata and authorized runs stream over OrgHubDO WebSocket.'
-                : 'Workspace never emitted by OrgHubDO; direct API calls return strict 403 Forbidden.'}
+                ? 'Workspace metadata and authorized runs are visible in the UI and API.'
+                : 'Workspace is excluded from listings; direct API requests return 403 Forbidden.'}
             </p>
           </div>
         </div>
@@ -592,7 +847,7 @@
               <tr>
                 <th class="py-2 px-3.5 font-medium">Capability</th>
                 <th class="py-2 px-3 font-medium">Decision</th>
-                <th class="py-2 px-3 font-medium">Winning Tier</th>
+                <th class="py-2 px-3 font-medium">Scope</th>
                 <th class="py-2 px-3.5 font-medium">Resolution Trace</th>
               </tr>
             </thead>
@@ -607,7 +862,7 @@
                     <span class="badge ${r.allowed ? 'badge-green' : 'badge-red'} font-mono">${r.allowed ? 'ALLOW' : 'DENY'}</span>
                   </td>
                   <td class="py-2.5 px-3">
-                    <span class="badge ${r.tierTone === 'green' ? 'badge-green' : r.tierTone === 'blue' ? 'badge-blue' : 'badge-neutral'} font-mono !text-[10.5px]">${r.tier}</span>
+                    <span class="badge ${r.scopeTone === 'green' ? 'badge-green' : r.scopeTone === 'blue' ? 'badge-blue' : 'badge-neutral'} font-mono !text-[10.5px]">${r.scope}</span>
                   </td>
                   <td class="py-2.5 px-3.5 text-secondary">${r.reason}</td>
                 </tr>
@@ -619,7 +874,7 @@
     }
 
     function syncAccessGroups() {
-      showToast('Verified Cloudflare Access JWKS (cdn-cgi/access/certs) · 4 groups in sync', 'green');
+      showToast('SSO group memberships verified — 4 teams in sync', 'green');
     }
 
     document.addEventListener('DOMContentLoaded', () => {
@@ -627,10 +882,12 @@
         activeNav: 'rbac',
         breadcrumbs: [
           { label: 'acme-infra', href: './01-overview-workspaces.html' },
-          { label: 'Organization', href: './07-rbac-teams-projects.html' },
-          { label: 'Projects, Teams & RBAC' }
+          { label: 'Organization', href: './11-org-general.html' },
+          { label: 'Projects & Permissions' }
         ]
       });
+      renderProjects();
+      renderProjectTabs();
       renderMatrix();
       renderSimulator();
     });

@@ -72,11 +72,11 @@
           <div>
             <div class="flex items-center gap-2.5 flex-wrap">
               <h1 class="text-[17px] font-semibold tracking-tight text-primary m-0">Variables &amp; Variable Sets</h1>
-              <span class="badge badge-green font-mono">Envelope Encrypted · KEK_V2</span>
-              <span class="badge badge-neutral font-mono">Write-Only Secrets</span>
+              <span class="badge badge-green">Encrypted</span>
+              <span class="badge badge-neutral">Write-Only Secrets</span>
             </div>
             <p class="text-[12px] text-secondary mt-1 mb-0">
-              Deterministic configuration precedence across Global, Project, and Workspace scopes. Sensitive values are encrypted at rest with per-variable DEKs and never returned after save.
+              Deterministic configuration precedence across Global, Project, and Workspace scopes. Sensitive values are encrypted at rest and never returned after save.
             </p>
           </div>
           <div class="flex items-center gap-2 shrink-0">
@@ -258,10 +258,10 @@
         <div id="modal-sensitive-callout" class="hidden rounded-lg border border-amber-500/35 bg-amber-500/[0.06] p-3 text-[11.5px] text-secondary space-y-1">
           <div class="font-medium text-primary flex items-center gap-1.5">
             <span class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>
-            Write-only envelope encryption enabled
+            Write-only encryption enabled
           </div>
           <p class="m-0 leading-relaxed">
-            Once saved, this value is encrypted with a unique 256-bit DEK wrapped by <span class="font-mono text-primary">KEK_V2</span> (AAD bound to workspace + variable ID). Plaintext is never returned by API or displayed in UI, and is redacted from runner log streams.
+            Once saved, this value is encrypted at rest and becomes write-only. Plaintext is never returned by the API or displayed in the UI, and is redacted from run logs.
           </p>
         </div>
       </div>
@@ -285,7 +285,7 @@
       </div>
       <div class="p-5 space-y-3">
         <div class="rounded-md bg-elevated border border-subtle px-3 py-2 text-[11.5px] text-secondary">
-          Existing plaintext cannot be revealed. Submitting a new value generates a fresh DEK wrapped under <span class="font-mono text-primary">KEK_V2</span> and overwrites ciphertext in D1.
+          Existing plaintext cannot be revealed. Submitting a new value encrypts and replaces the stored secret.
         </div>
         <div>
           <label for="replace-secret-input" class="block text-[11.5px] font-medium text-secondary mb-1">New secret value (write-only)</label>
@@ -294,7 +294,7 @@
       </div>
       <div class="px-5 py-3 border-t border-subtle bg-elevated/40 flex items-center justify-end gap-2">
         <button onclick="closeReplaceModal()" class="btn-secondary">Cancel</button>
-        <button onclick="confirmReplaceSecret()" class="btn-accent">Re-encrypt &amp; Replace</button>
+        <button onclick="confirmReplaceSecret()" class="btn-accent">Replace Value</button>
       </div>
     </div>
   </div>
@@ -316,7 +316,7 @@
       <div id="drawer-set-body" class="flex-1 overflow-y-auto p-5 space-y-5"></div>
 
       <div class="px-5 py-3 border-t border-subtle bg-elevated/40 flex items-center justify-between">
-        <span class="text-[11.5px] text-muted">Changes sync immediately via OrgHubDO</span>
+        <span class="text-[11.5px] text-muted">Changes take effect on the next run</span>
         <div class="flex items-center gap-2">
           <button onclick="closeSetDrawer()" class="btn-secondary">Close</button>
           <button onclick="saveSetScope()" class="btn-accent">Apply Scope</button>
@@ -358,11 +358,11 @@
           source: 'Workspace', tier: 4, tierLabel: 'Workspace'
         },
         {
-          id: 'v4', key: 'cloudflare_origin_ca_key', value: null, category: 'terraform', hcl: false, sensitive: true, kek: 'KEK_V2',
+          id: 'v4', key: 'cloudflare_origin_ca_key', value: null, category: 'terraform', hcl: false, sensitive: true,
           source: 'Workspace', tier: 4, tierLabel: 'Workspace'
         },
         {
-          id: 'v5', key: 'CLOUDFLARE_API_TOKEN', value: null, category: 'env', hcl: false, sensitive: true, kek: 'KEK_V2',
+          id: 'v5', key: 'CLOUDFLARE_API_TOKEN', value: null, category: 'env', hcl: false, sensitive: true,
           source: 'Workspace', tier: 4, tierLabel: 'Workspace'
         },
         {
@@ -394,7 +394,7 @@
           source: 'global-org-tags', tier: 1, tierLabel: 'Global Set', shadowedBy: 'Workspace'
         },
         {
-          id: 'v13', key: 'DATADOG_API_KEY', value: null, category: 'env', hcl: false, sensitive: true, kek: 'KEK_V2',
+          id: 'v13', key: 'DATADOG_API_KEY', value: null, category: 'env', hcl: false, sensitive: true,
           source: 'global-org-tags', tier: 1, tierLabel: 'Global Set'
         }
       ],
@@ -563,11 +563,11 @@
         const valCell = v.sensitive
           ? `
             <div class="flex items-center gap-2 flex-wrap">
-              <span class="badge badge-amber font-mono">
+              <span class="badge badge-amber">
                 <svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
-                Sensitive &middot; AES-256-GCM &middot; ${v.kek || 'KEK_V2'}
+                Sensitive &middot; Write-only
               </span>
-              ${v.tier === 4 ? `<button onclick="openReplaceModal('${v.id}')" class="text-[11px] font-medium text-secondary hover:text-primary underline decoration-dotted bg-transparent border-0 cursor-pointer p-0">Replace Value</button>` : '<span class="text-[11px] text-muted">write-only</span>'}
+              ${v.tier === 4 ? `<button onclick="openReplaceModal('${v.id}')" class="text-[11px] font-medium text-secondary hover:text-primary underline decoration-dotted bg-transparent border-0 cursor-pointer p-0">Replace Value</button>` : ''}
             </div>
           `
           : `<code class="text-[12px] ${isShadowed ? 'line-through text-muted' : 'text-primary'} break-all">${escapeHtml(v.value)}</code>`;
@@ -724,7 +724,6 @@
         category: APP.modalCategory,
         hcl,
         sensitive,
-        kek: sensitive ? 'KEK_V2' : undefined,
         source: 'Workspace',
         tier: 4,
         tierLabel: inheritedMatch ? 'Workspace Override' : 'Workspace',
@@ -737,7 +736,7 @@
       renderVariablesTable();
       showToast(
         sensitive
-          ? `Encrypted sensitive variable "${key}" with AES-256-GCM (KEK_V2)`
+          ? `Saved sensitive variable "${key}" (write-only)`
           : `Saved workspace variable "${key}"`,
         'green'
       );
@@ -793,7 +792,7 @@
       }
       const v = APP.variables.find(x => x.id === APP.replaceTargetId);
       closeReplaceModal();
-      showToast(`Re-encrypted "${v ? v.key : 'secret'}" with new DEK wrapped by KEK_V2`, 'green');
+      showToast(`Updated sensitive variable "${v ? v.key : 'secret'}"`, 'green');
     }
 
     function openSetDrawer(setId) {
@@ -858,7 +857,7 @@
                 <div class="flex items-center gap-1.5">
                   <span class="badge badge-neutral font-mono !text-[10px]">${v.category}</span>
                   ${v.hcl ? '<span class="badge badge-neutral font-mono !text-[10px]">HCL</span>' : ''}
-                  ${v.sensitive ? '<span class="badge badge-amber font-mono !text-[10px]">Sensitive · KEK_V2</span>' : ''}
+                  ${v.sensitive ? '<span class="badge badge-amber !text-[10px]">Sensitive · Write-only</span>' : ''}
                 </div>
               </div>
             `).join('')}

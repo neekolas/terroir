@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Audit Log — acme-infra</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="./shared.css" />
+  <script src="./shared.js"></script>
+</head>
+<body class="bg-canvas text-primary min-h-screen">
+  <div class="flex min-h-screen">
+    <div id="app-sidebar"></div>
+
+    <div class="flex-1 flex flex-col min-w-0">
+      <div id="app-topbar"></div>
+
+      <main class="flex-1 max-w-[1340px] w-full mx-auto px-6 py-6 space-y-5">
+        <!-- Page Header -->
+        <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+          <div>
+            <div class="flex items-center gap-2.5">
+              <h1 class="text-[19px] font-semibold tracking-tight text-primary">Audit Log</h1>
+              <span id="audit-count-badge" class="badge badge-neutral font-mono tabular-nums">12 events</span>
+            </div>
+            <p class="text-[12.5px] text-secondary mt-1">
+              Chronological activity log of runs, state operations, permission updates, tokens, and workspace changes across <span class="font-mono text-primary">acme-infra</span>.
+            </p>
+          </div>
+          <div class="flex items-center gap-2">
+            <button onclick="exportJsonl()" class="btn-secondary">
+              <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2.5v7.5m0 0-2.8-2.8M8 10l2.8-2.8M3 12.5h10" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Export JSONL
+            </button>
+          </div>
+        </div>
+
+        <!-- Filters Bar -->
+        <div class="rounded-lg bg-surface border border-subtle p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <input id="audit-search" type="text" oninput="renderAuditLog()" placeholder="Search actor, action, or resource..." class="w-full sm:w-[260px] px-3 py-1.5 rounded-md bg-canvas border border-strong text-[12px] text-primary placeholder:text-muted outline-none focus:border-emerald-500" />
+
+            <select id="audit-range" onchange="renderAuditLog()" class="px-2.5 py-1.5 rounded-md bg-canvas border border-strong text-[12px] text-primary outline-none">
+              <option value="1">Last 24h</option>
+              <option value="7">Last 7 days</option>
+              <option value="30" selected>Last 30 days</option>
+            </select>
+          </div>
+
+          <div class="inline-flex flex-wrap items-center gap-1 bg-canvas p-1 rounded-md border border-subtle text-[11.5px]" role="tablist">
+            <button data-cat="All" onclick="setCategory('All')" class="cat-btn px-2.5 py-1 rounded bg-elevated text-primary font-medium cursor-pointer border-0">All</button>
+            <button data-cat="Runs" onclick="setCategory('Runs')" class="cat-btn px-2.5 py-1 rounded text-secondary hover:text-primary cursor-pointer bg-transparent border-0">Runs</button>
+            <button data-cat="State" onclick="setCategory('State')" class="cat-btn px-2.5 py-1 rounded text-secondary hover:text-primary cursor-pointer bg-transparent border-0">State</button>
+            <button data-cat="Permissions" onclick="setCategory('Permissions')" class="cat-btn px-2.5 py-1 rounded text-secondary hover:text-primary cursor-pointer bg-transparent border-0">Permissions</button>
+            <button data-cat="Tokens" onclick="setCategory('Tokens')" class="cat-btn px-2.5 py-1 rounded text-secondary hover:text-primary cursor-pointer bg-transparent border-0">Tokens</button>
+            <button data-cat="Workspaces" onclick="setCategory('Workspaces')" class="cat-btn px-2.5 py-1 rounded text-secondary hover:text-primary cursor-pointer bg-transparent border-0">Workspaces</button>
+          </div>
+        </div>
+
+        <!-- Dense High-Contrast Event Log Table -->
+        <div class="rounded-lg bg-surface border border-subtle overflow-hidden">
+          <div class="overflow-x-auto">
+            <table class="w-full text-left border-collapse">
+              <thead>
+                <tr class="border-b border-subtle text-[11px] font-medium uppercase tracking-wider text-muted bg-elevated/40">
+                  <th class="py-2.5 px-4">Timestamp</th>
+                  <th class="py-2.5 px-4">Actor</th>
+                  <th class="py-2.5 px-4">Action</th>
+                  <th class="py-2.5 px-4">Resource</th>
+                  <th class="py-2.5 px-4 text-right">Outcome</th>
+                </tr>
+              </thead>
+              <tbody id="audit-tbody" class="divide-y divide-[var(--border-subtle)] text-[12px]">
+                <!-- Rendered by JS -->
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <script>
+    initAppShell({
+      activeNav: 'audit',
+      breadcrumbs: [
+        { label: 'acme-infra', href: './01-overview-workspaces.html' },
+        { label: 'Organization', href: './11-org-general.html' },
+        { label: 'Audit Log' },
+      ],
+    });
+
+    const AUDIT_EVENTS = [
+      {
+        timestamp: '2026-12-16 14:42:18 UTC',
+        daysAgo: 0.1,
+        actor: 'nick@acme.internal',
+        category: 'Runs',
+        action: 'run.apply.confirmed',
+        resource: 'core-networking / prod-us-east-1 (run-9f3a8c)',
+        href: './03-run-detail-streaming.html',
+        outcome: 'Success',
+      },
+      {
+        timestamp: '2026-12-16 14:38:04 UTC',
+        daysAgo: 0.1,
+        actor: 'github:acme-tfclone-bot',
+        category: 'Runs',
+        action: 'run.plan.queued',
+        resource: 'core-networking / prod-us-east-1 (PR #482)',
+        href: './03-run-detail-streaming.html',
+        outcome: 'Success',
+      },
+      {
+        timestamp: '2026-12-16 14:19:51 UTC',
+        daysAgo: 0.2,
+        actor: 'nick@acme.internal',
+        category: 'Tokens',
+        action: 'token.created',
+        resource: 'User token tfc_u_9a4e81... (nick-mbp-m4)',
+        href: './12-api-tokens.html',
+        outcome: 'Success',
+      },
+      {
+        timestamp: '2026-12-16 13:55:12 UTC',
+        daysAgo: 0.3,
+        actor: 'sarah@acme.internal',
+        category: 'State',
+        action: 'state.version.rollback',
+        resource: 'core-networking / staging-us-east-1 (Serial #89)',
+        href: './04-state-versions-recovery.html',
+        outcome: 'Success',
+      },
+      {
+        timestamp: '2026-12-16 12:10:44 UTC',
+        daysAgo: 0.4,
+        actor: 'dev-bot@acme.internal',
+        category: 'Runs',
+        action: 'run.apply.attempted',
+        resource: 'core-networking / prod-us-east-1',
+        href: './02-workspace-overview.html',
+        outcome: 'Denied',
+      },
+      {
+        timestamp: '2026-12-16 10:04:33 UTC',
+        daysAgo: 0.5,
+        actor: 'nick@acme.internal',
+        category: 'Permissions',
+        action: 'permissions.override.updated',
+        resource: 'core-networking / prod-us-east-1 (NetOps +Admin)',
+        href: './07-rbac-teams-projects.html',
+        outcome: 'Success',
+      },
+      {
+        timestamp: '2026-12-15 19:22:10 UTC',
+        daysAgo: 1.5,
+        actor: 'scheduler:drift',
+        category: 'Runs',
+        action: 'run.drift.detected',
+        resource: 'data-platform / prod-analytics (+1 ~2 -0)',
+        href: './06-drift-and-schedules.html',
+        outcome: 'Drift',
+      },
+      {
+        timestamp: '2026-12-15 16:40:02 UTC',
+        daysAgo: 1.8,
+        actor: 'sarah@acme.internal',
+        category: 'Workspaces',
+        action: 'workspace.settings.updated',
+        resource: 'core-networking / staging-us-east-1 (Terraform 1.17.2)',
+        href: './02-workspace-overview.html',
+        outcome: 'Success',
+      },
+      {
+        timestamp: '2026-12-14 09:15:27 UTC',
+        daysAgo: 2.6,
+        actor: 'nick@acme.internal',
+        category: 'Tokens',
+        action: 'token.revoked',
+        resource: 'Team token tfc_t_1a09fe... (legacy-ci)',
+        href: './12-api-tokens.html',
+        outcome: 'Success',
+      },
+      {
+        timestamp: '2026-12-12 21:03:55 UTC',
+        daysAgo: 4.1,
+        actor: 'nick@acme.internal',
+        category: 'State',
+        action: 'state.lock.force_unlocked',
+        resource: 'product-api / staging-api-edge',
+        href: './04-state-versions-recovery.html',
+        outcome: 'Success',
+      },
+      {
+        timestamp: '2026-12-09 17:48:19 UTC',
+        daysAgo: 7.3,
+        actor: 'nick@acme.internal',
+        category: 'Workspaces',
+        action: 'workspace.created',
+        resource: 'product-api / dev-api-edge',
+        href: './01-overview-workspaces.html',
+        outcome: 'Success',
+      },
+      {
+        timestamp: '2026-12-02 11:30:00 UTC',
+        daysAgo: 14.2,
+        actor: 'nick@acme.internal',
+        category: 'Permissions',
+        action: 'permissions.project.updated',
+        resource: 'data-platform (App Engineers -> Write)',
+        href: './07-rbac-teams-projects.html',
+        outcome: 'Success',
+      },
+    ];
+
+    let activeCategory = 'All';
+
+    function setCategory(cat) {
+      activeCategory = cat;
+      document.querySelectorAll('.cat-btn').forEach((btn) => {
+        const active = btn.dataset.cat === cat;
+        btn.className = active
+          ? 'cat-btn px-2.5 py-1 rounded bg-elevated text-primary font-medium cursor-pointer border-0'
+          : 'cat-btn px-2.5 py-1 rounded text-secondary hover:text-primary cursor-pointer bg-transparent border-0';
+      });
+      renderAuditLog();
+    }
+
+    function getFilteredEvents() {
+      const q = (document.getElementById('audit-search').value || '').trim().toLowerCase();
+      const maxDays = Number(document.getElementById('audit-range').value) || 30;
+      return AUDIT_EVENTS.filter((e) => {
+        if (e.daysAgo > maxDays) return false;
+        if (activeCategory !== 'All' && e.category !== activeCategory) return false;
+        if (q) {
+          const hay = `${e.actor} ${e.action} ${e.resource} ${e.outcome} ${e.category}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+    }
+
+    function renderAuditLog() {
+      const list = getFilteredEvents();
+      const tbody = document.getElementById('audit-tbody');
+      document.getElementById('audit-count-badge').textContent = `${list.length} event${list.length === 1 ? '' : 's'}`;
+
+      if (list.length === 0) {
+        tbody.innerHTML = `
+          <tr>
+            <td colspan="5" class="py-10 px-4 text-center text-[12px] text-muted">
+              No audit events match the selected filters.
+            </td>
+          </tr>
+        `;
+        return;
+      }
+
+      tbody.innerHTML = list.map((e) => {
+        const outcomeBadge = e.outcome === 'Success'
+          ? 'badge-green'
+          : e.outcome === 'Denied'
+            ? 'badge-red'
+            : 'badge-amber';
+        return `
+          <tr class="row-hover">
+            <td class="py-2.5 px-4 font-mono text-[11.5px] text-secondary tabular-nums whitespace-nowrap">${e.timestamp}</td>
+            <td class="py-2.5 px-4 font-mono text-[12px] text-primary whitespace-nowrap">${e.actor}</td>
+            <td class="py-2.5 px-4 whitespace-nowrap">
+              <span class="badge badge-neutral font-mono !text-[11px]">${e.action}</span>
+            </td>
+            <td class="py-2.5 px-4">
+              <a href="${e.href}" class="text-primary hover:underline no-underline font-mono text-[11.5px]">${e.resource}</a>
+            </td>
+            <td class="py-2.5 px-4 text-right whitespace-nowrap">
+              <span class="badge ${outcomeBadge}">${e.outcome}</span>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function exportJsonl() {
+      const list = getFilteredEvents();
+      const lines = list.map((e) => JSON.stringify({
+        timestamp: e.timestamp,
+        actor: e.actor,
+        category: e.category,
+        action: e.action,
+        resource: e.resource,
+        outcome: e.outcome,
+      })).join('\n');
+
+      try {
+        const blob = new Blob([lines + '\n'], { type: 'application/x-ndjson' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'acme-infra-audit-log.jsonl';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      } catch {
+        // Fallback when downloads are restricted in sandboxed preview.
+      }
+      showToast(`Exported ${list.length} audit events as JSONL`, 'green');
+    }
+
+    renderAuditLog();
+  </script>
+</body>
+</html>

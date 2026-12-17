@@ -2,7 +2,7 @@
 
 *Engineering Design Document · `tfclone` v1.0*  
 *Last Updated: December 16, 2026*  
-*Scope: Noun-per-DO Actor Topology, D1 vs. `OrgDO` ADR, Complete SQLite Schemas, `WorkspaceDO` CAS State Machine & Option 2 Container State Path, R2 Native SSE-C (`ssecKey`) + Small-Secret Envelope Crypto, `KeyRotationWorkflow`, Break-Glass Recovery, & R2 Audit Archival*
+*Scope: Noun-per-DO Actor Topology, D1 vs. `OrgDO` ADR, Complete SQLite Schemas, `WorkspaceDO` CAS State Machine & Option 2 Container State Path, Hybrid-PQ-Wrapped R2 Native SSE-C (`ssecKey`) + Small-Secret Envelope Crypto (v1.0 single active `PQ_KEK_PRIV_V1`; `KeyRotationWorkflow` deferred to v1.1), Operator CLI Break-Glass Recovery, & R2 Audit Archival*
 
 ---
 
@@ -31,18 +31,17 @@ flowchart TD
         ASDO["AuditSinkDO<br/>(Buffered R2 Audit Flusher)"]
     end
 
-    subgraph Workflows["Durable Cloudflare Workflows"]
+    subgraph Workflows["Durable Cloudflare Workflows (v1.0; v1.1 adds KeyRotationWorkflow)"]
         TRW["TerraformRunWorkflow"]
         DDW["DriftDetectionWorkflow"]
-        KRW["KeyRotationWorkflow"]
         OSW["OrphanSweepWorkflow"]
     end
 
     subgraph UnboundedR2["Unbounded Storage (Cloudflare R2 + Secrets Store)"]
-        R2S["R2: STATE_BUCKET (Native SSE-C)<br/>Raw .tfstate JSON & Outputs<br/>(ssecKey from Secrets Store)"]
-        R2A["R2: ARTIFACTS_BUCKET (Native SSE-C)<br/>Plans, Config Tarballs,<br/>Archived Run Logs + Indexes"]
+        R2S["R2: STATE_BUCKET (Native SSE-C)<br/>Raw .tfstate JSON & Outputs<br/>(Per-object ssecKey wrapped by PQ_KEK)"]
+        R2A["R2: ARTIFACTS_BUCKET (Native SSE-C)<br/>Plans, Config Tarballs, Optional TF Binary Cache,<br/>Archived Run Logs + Indexes"]
         R2U["R2: AUDIT_BUCKET<br/>audit/YYYY/MM/DD/HH/ulid.jsonl.gz<br/>(Immutable WORM Archival)"]
-        SS["Secrets Store (44B base64 slots)<br/>STATE_SSE_KEY_V1/V2 (R2 SSE-C)<br/>KEK_V1/V2 (DO/D1 Envelopes)"]
+        SS["Secrets Store (44B base64 slot)<br/>PQ_KEK_PRIV_V1 (X-Wing: ML-KEM-768 + X25519)<br/>Single active slot in v1.0; v1.1 rotation-ready"]
     end
 
     Edge --> D1
@@ -58,9 +57,6 @@ flowchart TD
     TRW --> RDO
     TRW --> RNDO
     DDW --> WDO
-    KRW --> D1
-    KRW --> WDO
-    KRW --> VDO
     OSW --> WDO
     OSW --> R2S
     OSW --> R2A
@@ -151,12 +147,10 @@ export interface WorkspaceDORpc {
   deleteVariable(ctx: ActorContext, varId: string): Promise<void>;
   resolveRunVariables(runId: string): Promise<EncryptedVariableBundle[]>; // Only callable by RunnerDO/Workflow
 
-  // RBAC Overrides, Triggers, Drift, Key Rotation & GC
+  // RBAC Overrides, Triggers, Drift & GC (Post-1.0 v1.1 adds rekeyPqBatch for KeyRotationWorkflow)
   upsertWorkspaceAccess(ctx: ActorContext, grant: TeamWorkspaceAccessGrant): Promise<void>;
   setRunTriggerEdges(ctx: ActorContext, edges: RunTriggerEdge[]): Promise<void>;
   recordDriftCheckResult(runId: string, outcome: DriftOutcome): Promise<DriftStateSnapshot>;
-  rekeyVariablesBatch(fromKekId: string, toKekId: string, cursor: string | null, limit: number): Promise<RekeyBatchResult>;
-  rekeyStateSsecBatch(fromKeyId: string, toKeyId: string, cursor: string | null, limit: number): Promise<RekeyBatchResult>;
   popOrphanGcKeys(limit: number): Promise<OrphanR2Record[]>;
   ackOrphanGcKeys(ids: string[]): Promise<void>;
 }
@@ -197,7 +191,7 @@ export interface VariableSetDORpc {
   assignScope(ctx: ActorContext, scopeType: "project" | "workspace", scopeId: string): Promise<void>;
   unassignScope(ctx: ActorContext, scopeType: "project" | "workspace", scopeId: string): Promise<void>;
   getEncryptedVariablesForRun(workspaceId: string, projectId: string): Promise<EncryptedVariableBundle[]>;
-  rekeyVariables(fromKekId: string, toKekId: string): Promise<{ rekeyed: number; remaining: number }>;
+  // Post-1.0 (v1.1): rekeyPqBatch(fromPqKekId: string, toPqKekId: string): Promise<{ rekeyed: number; remaining: number }>;
 }
 
 export interface RunnerDORpc {
@@ -851,16 +845,29 @@ CREATE TABLE meta (
   updated_at             TEXT NOT NULL
 ) STRICT;
 
--- Bounded Webhook Delivery Idempotency Window (pruned to last 10,000 rows or 7 days)
--- Raw webhook archive payloads (if retained) stream to R2, NEVER DO SQLite.
-CREATE TABLE webhook_deliveries (
-  delivery_id    TEXT PRIMARY KEY,                       -- X-GitHub-Delivery UUID
-  event_name     TEXT NOT NULL,
-  payload_sha256 TEXT NOT NULL,
+-- Internal Webhook Delivery Idempotency Window (pruned to last 10,000 rows or 7 days)
+-- Strictly internal to ingress deduplication; delivery_id and payload digests are NEVER exposed in Web UI logs.
+CREATE TABLE webhook_dedup (
+  delivery_id    TEXT PRIMARY KEY,                       -- Internal X-GitHub-Delivery UUID dedup only
   received_at_ms INTEGER NOT NULL
 ) STRICT, WITHOUT ROWID;
 
-CREATE INDEX idx_deliveries_time ON webhook_deliveries(received_at_ms);
+CREATE INDEX idx_webhook_dedup_time ON webhook_dedup(received_at_ms);
+
+-- Simplified UI / API Webhook Delivery Log (lean projection: timestamp, repo/event, matched workspace, triggered run, status, latency)
+-- Intentionally omits signature digests, delivery IDs, and changed-file lists!
+CREATE TABLE webhook_delivery_log (
+  log_id               TEXT PRIMARY KEY,                 -- ULID
+  received_at_ms       INTEGER NOT NULL,                 -- Timestamp
+  repo_full_name       TEXT NOT NULL,                    -- e.g. 'acme/infra-network'
+  event_name           TEXT NOT NULL,                    -- e.g. 'pull_request.opened', 'push'
+  matched_workspace_id TEXT,                             -- NULL when no workspace matched
+  triggered_run_id     TEXT,                             -- NULL when no run was queued
+  status               TEXT NOT NULL CHECK (status IN ('queued', 'ignored', 'rejected', 'error')),
+  latency_ms           INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX idx_webhook_log_time ON webhook_delivery_log(received_at_ms DESC);
 
 -- Branch / Working-Dir / Path-Filter -> Target WorkspaceDO Routing Table
 CREATE TABLE workspace_routes (
@@ -1053,7 +1060,7 @@ CREATE TABLE meta (
   run_id            TEXT NOT NULL,
   workspace_id      TEXT NOT NULL,
   phase             TEXT NOT NULL CHECK (phase IN ('plan', 'apply')),
-  tf_image_key      TEXT NOT NULL,                       -- e.g. 'tf-1.17', 'tf-1.18'
+  terraform_version TEXT NOT NULL,                       -- Pinned TF >1.17 (e.g. '1.17.2', '1.18.0') installed & SHA-256 verified on startup
   instance_type     TEXT NOT NULL,                       -- 'standard-1' .. 'standard-4'
   status            TEXT NOT NULL CHECK (status IN ('starting', 'running', 'succeeded', 'failed', 'canceled')),
   exit_code         INTEGER,
@@ -1239,15 +1246,15 @@ Because R2 native SSE-C requires the `ssecKey` on every read and external Terraf
 
 ---
 
-## 6. Cryptography: Unified Hybrid Post-Quantum Encryption (`X-Wing`), Per-Object R2 SSE-C, `KeyRotationWorkflow` & Break-Glass Recovery
+## 6. Cryptography: Unified Hybrid Post-Quantum Encryption (`X-Wing`), Per-Object R2 SSE-C, v1.1 Rotation Readiness & Operator CLI Break-Glass Recovery
 
 All encryption across `tfclone` is standardized on **Hybrid Post-Quantum Key Wrapping (`X-Wing`: `ML-KEM-768 + X25519`, IETF `draft-connolly-cfrg-xwing-kem` / NIST FIPS 203 + RFC 7748)** paired with **256-bit symmetric AEAD (`AES-256-GCM` / R2 AES-256 SSE-C, 128-bit post-quantum security against Grover's algorithm)**, plus Cloudflare Edge TLS 1.3 **`X25519MLKEM768`** in transit.
 
 ### 6.1 Hybrid PQ Root Key Hierarchy & Secrets Store Layout (65 KB / 100-Secret Quota)
 
-Cloudflare Secrets Store (Beta) enforces a **65,536-byte (65 KB) max secret size** and **100 secrets per account (1 store per account)**. To protect all at-rest data against Harvest-Now-Decrypt-Later (HNDL) threats while consuming just **2 Secrets Store slots**:
+Cloudflare Secrets Store (Beta) enforces a **65,536-byte (65 KB) max secret size** and **100 secrets per account (1 store per account)**. To protect all at-rest data against Harvest-Now-Decrypt-Later (HNDL) threats while keeping v1.0 operationally lean (consuming just **1 Secrets Store slot** in v1.0):
 
-- **Private Decapsulation Seeds in Secrets Store (`PQ_KEK_PRIV_V1`, `PQ_KEK_PRIV_V2`):** Each slot stores a cryptographically random **32-byte X-Wing master seed** (`44 bytes` base64), which deterministically expands via SHAKE256 into an `ML-KEM-768` private decapsulation key (`2,400 B`) + `X25519` private scalar (`32 B`). A Secrets Store slot is **never** overwritten in place while active records still reference it.
+- **Single Active Private Decapsulation Seed in v1.0 (`PQ_KEK_PRIV_V1`):** Stores a cryptographically random **32-byte X-Wing master seed** (`44 bytes` base64), which deterministically expands via SHAKE256 into an `ML-KEM-768` private decapsulation key (`2,400 B`) + `X25519` private scalar (`32 B`). Every encrypted record retains its `pq_kek_id` column (`'v1'`) so adding `PQ_KEK_PRIV_V2` and automated rotation in **Post-1.0 (v1.1)** requires **zero database schema migrations or breaking changes**. A Secrets Store slot is **never** overwritten in place while active records still reference it.
 - **Public Encapsulation Keys in D1 (`pq_kek_keyring`):** The corresponding public hybrid key (`pk_mlkem768 [1,184 B] || pk_x25519 [32 B] = 1,216 bytes`) is stored publicly in D1 (cached in-memory per isolate & replicated globally).
   - **Asymmetric Security Win:** Write paths (`WorkspaceDO` committing new state versions, `VariableSetDO` writing sensitive variables, `AuditSinkDO` encrypting audit segments) need **ONLY the public hybrid key** to encapsulate fresh 256-bit keys — they never even touch private decapsulation keys from Secrets Store!
 - **Runtime Implementation (`packages/crypto/src/hybrid-kem.ts`):**
@@ -1321,21 +1328,23 @@ export async function putStateWithPqSsec(
 - **Write-Only Encryption for Writers:** `WorkspaceDO` and `AuditSinkDO` never need private decryption keys just to write state or audit records.
 - **Zero-R2-Rewrite Key Rotation:** Rotating `PQ_KEK_PRIV_V1 -> PQ_KEK_PRIV_V2` never has to download or re-upload terabytes of R2 state blobs!
 
-### 6.4 Single-Track Zero-Downtime `KeyRotationWorkflow` (`PQ_KEK_V1` -> `PQ_KEK_V2`)
+### 6.4 Post-1.0 (v1.1) Deferred: Single-Track Zero-Downtime `KeyRotationWorkflow` (`PQ_KEK_V1` -> `PQ_KEK_V2`)
 
-Because **every** R2 state `ssecKey` and **every** DO/D1 secret DEK is wrapped under the exact same `HybridPqWrappedKey` envelope, rotating the organization's root Hybrid PQ key (`PQ_KEK_V1 -> PQ_KEK_V2`) is a **single unified, millisecond-scale metadata re-wrap** with **zero R2 blob re-copying**:
+> **v1.0 Scope Cutline:** Automated Secrets Store KEK / Hybrid PQ key rotation (`KeyRotationWorkflow` and any rotation UI) is **deferred out of v1.0 into Post-1.0 (v1.1)**. In v1.0, `tfclone` operates with the single active `PQ_KEK_PRIV_V1` slot while persisting the `pq_kek_id` column across all D1 and DO SQLite tables (`state_versions`, `refused_state_staging`, `workspace_variables`, `variables`, `oidc_signing_keys`, `repos_directory`, and audit manifests). When `KeyRotationWorkflow` ships in v1.1, enabling rotation requires **zero database schema migrations or breaking changes**:
 
-1. **Operator Pre-Step:** Generate a new 32-byte X-Wing seed `tfclone-pq-kek-priv-v2` in Secrets Store, insert its 1,216-byte public key into D1 `pq_kek_keyring`, and deploy with `ACTIVE_PQ_KEK_ID = "v2"` (keeping `PQ_KEK_PRIV_V1` and `PQ_KEK_PRIV_V2` both bound). All **new** writes immediately encapsulate under `PQ_KEK_PUB_V2`.
-2. **Unified Re-Encapsulation Fan-Out (`concurrency.limit = 1`):**
+1. **Operator Pre-Step (v1.1):** Generate a new 32-byte X-Wing seed `tfclone-pq-kek-priv-v2` in Secrets Store, insert its 1,216-byte public key into D1 `pq_kek_keyring`, and deploy with `ACTIVE_PQ_KEK_ID = "v2"` (keeping `PQ_KEK_PRIV_V1` and `PQ_KEK_PRIV_V2` both bound). All **new** writes immediately encapsulate under `PQ_KEK_PUB_V2`.
+2. **Unified Re-Encapsulation Fan-Out (`concurrency.limit = 1`, v1.1):**
    - **D1 Org Secrets:** Decapsulate with `PQ_KEK_PRIV_V1` and re-encapsulate under `PQ_KEK_PUB_V2` for `oidc_signing_keys` and `repos_directory` rows where `pq_kek_id = 'v1'`.
    - **`VariableSetDO`s:** Batches of 25 calling `VariableSetDO.rekeyPqBatch("v1", "v2")` inside `transactionSync()`.
    - **`WorkspaceDO`s:** Batches calling `WorkspaceDO.rekeyPqBatch("v1", "v2", cursor, 100)` inside `transactionSync()` — re-wrapping **both** `workspace_variables` DEKs **and** `state_versions` / `refused_state_staging` 32-byte `ssecKey`s in place without touching a single byte in R2!
    - **Audit Manifests (`AUDIT_BUCKET`):** Re-wraps per-segment `ssecKey` headers in daily `_manifest.json` indexes where `pq_kek_id = 'v1'`.
-3. **Verification Gate:** Verifies `COUNT(*) WHERE pq_kek_id = 'v1' == 0` across D1, all `VariableSetDO`s, and all `WorkspaceDO`s -> marks `pq_kek_keyring['v1'].status = 'retired'` and emits `pq_kek.rotation.completed` to `AuditSinkDO`.
+3. **Verification Gate (v1.1):** Verifies `COUNT(*) WHERE pq_kek_id = 'v1' == 0` across D1, all `VariableSetDO`s, and all `WorkspaceDO`s -> marks `pq_kek_keyring['v1'].status = 'retired'` and emits `pq_kek.rotation.completed` to `AuditSinkDO`.
 
 ---
 
-### 6.5 Hybrid-PQ Break-Glass Offline R2 State Recovery
+### 6.5 Hybrid-PQ Break-Glass Offline R2 State Recovery (Operator CLI / Runbook Only)
+
+> **UI Boundary:** Break-Glass R2 recovery is strictly an **operator CLI and runbook procedure** — it is **never** surfaced in the Web UI.
 
 Because raw `.tfstate` JSON lives directly in R2 under native SSE-C (`ssecKey`), break-glass recovery requires **ZERO running Workers, ZERO D1, ZERO Durable Objects, and ZERO custom binary state decryption**:
 

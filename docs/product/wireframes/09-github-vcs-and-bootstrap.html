@@ -3,39 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>GitHub VCS &amp; Bootstrap — acme-infra · tfclone</title>
+  <title>GitHub — acme-infra</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="./shared.css" />
   <script src="./shared.js"></script>
-  <style>
-    .drawer-backdrop {
-      position: fixed;
-      inset: 0;
-      background: rgba(0, 0, 0, 0.58);
-      backdrop-filter: blur(3px);
-      z-index: 55;
-      opacity: 0;
-      pointer-events: none;
-      transition: opacity 180ms ease;
-    }
-    .drawer-backdrop.open {
-      opacity: 1;
-      pointer-events: auto;
-    }
-    .drawer-panel {
-      position: fixed;
-      top: 0;
-      right: 0;
-      bottom: 0;
-      width: min(560px, 100vw);
-      transform: translateX(100%);
-      transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1);
-      z-index: 56;
-    }
-    .drawer-panel.open {
-      transform: translateX(0);
-    }
-  </style>
 </head>
 <body class="bg-canvas text-primary min-h-screen">
   <div class="flex min-h-screen">
@@ -49,21 +20,17 @@
         <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div>
             <div class="flex items-center gap-2.5">
-              <h1 class="text-[19px] font-semibold tracking-tight text-primary">GitHub VCS &amp; Self-Hosting Bootstrap</h1>
+              <h1 class="text-[19px] font-semibold tracking-tight text-primary">GitHub</h1>
               <span class="badge badge-green">
                 <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-                Self-hosted · Zero drift
+                Connected &middot; acme-tfclone-bot
               </span>
             </div>
             <p class="text-[12.5px] text-secondary mt-1">
-              Control plane self-management lifecycle, break-glass R2 state recovery, and inbound GitHub webhook bindings.
+              Manage connected GitHub repositories, automatic run triggers, commit status checks, and recent webhook deliveries.
             </p>
           </div>
           <div class="flex items-center gap-2">
-            <button onclick="openBreakGlassDrawer()" class="btn-secondary">
-              <svg class="w-3.5 h-3.5 text-amber-400" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2.2 14 13H2L8 2.2Z" stroke-linejoin="round"/><path d="M8 6.5v3M8 11.2h.01" stroke-linecap="round"/></svg>
-              Break-Glass Recovery Playbook
-            </button>
             <button onclick="openConnectRepoModal()" class="btn-primary">
               <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 3v10M3 8h10" stroke-linecap="round"/></svg>
               Connect Repository
@@ -72,113 +39,21 @@
         </div>
 
         <!-- ================================================================ -->
-        <!-- SECTION 1: SELF-HOSTING BOOTSTRAP & CUTOVER STATUS CARD          -->
-        <!-- ================================================================ -->
-        <section class="rounded-lg bg-surface border border-subtle overflow-hidden">
-          <div class="px-4 py-3 border-b border-subtle bg-elevated/40 flex flex-wrap items-center justify-between gap-3">
-            <div class="flex items-center gap-2.5">
-              <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
-              <h2 class="text-[13.5px] font-semibold text-primary">Self-Hosting Bootstrap &amp; Cutover Status</h2>
-              <span class="badge badge-neutral font-mono text-[10.5px]">workspace: platform-bootstrap</span>
-              <span class="badge badge-neutral font-mono text-[10.5px]">acme/tf-platform@main</span>
-            </div>
-            <div class="flex items-center gap-2">
-              <button onclick="runSelfDriftCheck()" class="btn-secondary !py-1 !px-2.5 !text-[11.5px]">Run Drift Check</button>
-              <a href="./02-workspace-overview.html" class="btn-secondary !py-1 !px-2.5 !text-[11.5px] no-underline">Inspect Workspace →</a>
-            </div>
-          </div>
-
-          <div class="p-4">
-            <!-- Visual 3-Phase Tracker -->
-            <div class="grid grid-cols-1 lg:grid-cols-3 gap-3 relative">
-              <!-- Phase 1 -->
-              <div class="p-4 rounded-lg bg-canvas border border-subtle flex flex-col justify-between gap-3">
-                <div>
-                  <div class="flex items-center justify-between gap-2">
-                    <span class="text-[10.5px] font-mono uppercase tracking-wider text-muted">Phase 01</span>
-                    <span class="badge badge-green">Completed</span>
-                  </div>
-                  <div class="text-[13.5px] font-semibold text-primary mt-1.5">Local Bootstrap</div>
-                  <p class="text-[12px] text-secondary mt-1">
-                    Initial <code class="font-mono text-primary">terraform apply</code> executed locally via <code class="font-mono text-primary">cf</code> CLI token with local state to provision Workers, D1, R2, Durable Objects, Queues, and Cloudflare Access.
-                  </p>
-                </div>
-                <div class="pt-2.5 border-t border-subtle flex items-center justify-between text-[11px] font-mono text-muted">
-                  <span>State: local → migrated</span>
-                  <span class="tabular-nums">2026-08-19</span>
-                </div>
-              </div>
-
-              <!-- Phase 2 -->
-              <div class="p-4 rounded-lg bg-canvas border border-emerald-500/45 flex flex-col justify-between gap-3 relative">
-                <div>
-                  <div class="flex items-center justify-between gap-2">
-                    <span class="text-[10.5px] font-mono uppercase tracking-wider text-emerald-400">Phase 02 · Current</span>
-                    <span class="badge badge-green">
-                      <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 pulse-dot"></span>
-                      Active
-                    </span>
-                  </div>
-                  <div class="text-[13.5px] font-semibold text-primary mt-1.5">Self-Hosted Cutover</div>
-                  <p class="text-[12px] text-secondary mt-1">
-                    Backend flipped to <code class="font-mono text-primary">cloud {}</code> targeting <code class="font-mono text-primary">tf.acme.internal</code>. Managed by <code class="font-mono text-primary">platform-bootstrap</code> from <code class="font-mono text-primary">acme/tf-platform@main</code>.
-                  </p>
-                </div>
-                <div class="pt-2.5 border-t border-subtle flex items-center justify-between text-[11px] font-mono">
-                  <span id="self-drift-status" class="text-emerald-400">Zero drift · Serial #38</span>
-                  <span id="self-drift-time" class="text-muted tabular-nums">Checked 12m ago</span>
-                </div>
-              </div>
-
-              <!-- Phase 3 -->
-              <div class="p-4 rounded-lg bg-canvas border border-subtle flex flex-col justify-between gap-3">
-                <div>
-                  <div class="flex items-center justify-between gap-2">
-                    <span class="text-[10.5px] font-mono uppercase tracking-wider text-muted">Phase 03 · Continuity</span>
-                    <span id="phase3-badge" class="badge badge-blue">Verified 4 days ago</span>
-                  </div>
-                  <div class="text-[13.5px] font-semibold text-primary mt-1.5">Break-Glass R2 Recovery</div>
-                  <p class="text-[12px] text-secondary mt-1">
-                    Direct R2 encrypted state pull &amp; local <code class="font-mono text-primary">KEK_V2</code> unwrap verified independent of Worker routing or Cloudflare Access policies.
-                  </p>
-                </div>
-                <div class="pt-2.5 border-t border-subtle flex items-center justify-between text-[11px] font-mono">
-                  <span class="text-secondary">RTO drill: <span class="text-primary">74s</span></span>
-                  <button onclick="openBreakGlassDrawer()" class="text-emerald-400 hover:underline cursor-pointer">Open Playbook →</button>
-                </div>
-              </div>
-            </div>
-
-            <!-- Quick command bar -->
-            <div class="mt-3 px-3.5 py-2.5 rounded-md bg-elevated/40 border border-subtle flex flex-wrap items-center justify-between gap-3">
-              <div class="flex items-center gap-2 min-w-0">
-                <span class="badge badge-amber !text-[10px]">Break-glass CLI</span>
-                <code class="text-[11.5px] font-mono text-primary truncate">pnpm recovery pull-state --r2-bucket acme-tf-state --workspace platform-bootstrap --kek-slot KEK_V2</code>
-              </div>
-              <div class="flex items-center gap-2 shrink-0">
-                <button onclick="copyRecoveryCmd()" class="btn-secondary !py-1 !px-2.5 !text-[11px]">Copy Command</button>
-                <button onclick="openBreakGlassDrawer()" class="btn-secondary !py-1 !px-2.5 !text-[11px]">Step-by-Step Procedure</button>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <!-- ================================================================ -->
-        <!-- SECTION 2: GITHUB INBOUND WEBHOOKS & REPO BINDINGS               -->
+        <!-- SECTION 1: CONNECTED REPOSITORIES                                -->
         <!-- ================================================================ -->
         <section class="space-y-3">
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <h2 class="text-[14.5px] font-semibold text-primary">GitHub Inbound Webhooks &amp; Repository Bindings</h2>
+              <h2 class="text-[14.5px] font-semibold text-primary">Connected Repositories</h2>
               <p class="text-[12px] text-secondary mt-0.5">
-                GitHub App <code class="font-mono text-primary">acme-tfclone-bot</code> · HMAC-SHA256 verified at the Cloudflare Worker edge before queueing speculative or apply runs.
+                Pull requests trigger speculative plans with commit status checks; pushes to tracked branches queue standard runs.
               </p>
             </div>
             <div class="flex items-center gap-2 px-3 py-1.5 rounded-md bg-surface border border-subtle text-[11.5px]">
               <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-              <span class="text-muted">Endpoint:</span>
+              <span class="text-muted">Webhook URL:</span>
               <code class="font-mono text-primary">https://tf.acme.internal/webhooks/github</code>
-              <button onclick="copyText('https://tf.acme.internal/webhooks/github', 'Webhook URL copied')" class="text-secondary hover:text-primary ml-1 cursor-pointer font-medium">Copy</button>
+              <button onclick="copyText('https://tf.acme.internal/webhooks/github', 'Webhook URL copied')" class="text-secondary hover:text-primary ml-1 cursor-pointer bg-transparent border-0 p-0 text-[11.5px] font-medium">Copy</button>
             </div>
           </div>
 
@@ -205,14 +80,14 @@
         </section>
 
         <!-- ================================================================ -->
-        <!-- SECTION 3: RECENT WEBHOOK DELIVERIES LOG                         -->
+        <!-- SECTION 2: RECENT WEBHOOK DELIVERIES                             -->
         <!-- ================================================================ -->
         <section class="space-y-3">
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 class="text-[14.5px] font-semibold text-primary">Recent Webhook Deliveries</h2>
               <p class="text-[12px] text-secondary mt-0.5">
-                Click any delivery row to inspect the verified <code class="font-mono text-primary">X-Hub-Signature-256</code> digest, matched path filters, and triggered run.
+                Recent GitHub repository events received and routed to matching workspaces.
               </p>
             </div>
             <div class="flex items-center gap-2">
@@ -227,14 +102,12 @@
               <table class="w-full text-left border-collapse">
                 <thead>
                   <tr class="border-b border-subtle text-[11px] font-medium uppercase tracking-wider text-muted bg-elevated/40">
-                    <th class="py-2.5 px-4 w-8"></th>
-                    <th class="py-2.5 px-4">Delivery ID &amp; Event</th>
-                    <th class="py-2.5 px-4">Repository / Ref</th>
-                    <th class="py-2.5 px-4">HMAC-SHA256</th>
+                    <th class="py-2.5 px-4">Time</th>
+                    <th class="py-2.5 px-4">Repository &amp; Event</th>
                     <th class="py-2.5 px-4">Matched Workspace</th>
                     <th class="py-2.5 px-4">Triggered Run</th>
+                    <th class="py-2.5 px-4">Status</th>
                     <th class="py-2.5 px-4 text-right">Latency</th>
-                    <th class="py-2.5 px-4 text-right">Received</th>
                   </tr>
                 </thead>
                 <tbody id="deliveries-tbody" class="divide-y divide-[var(--border-subtle)] text-[12.5px]">
@@ -249,85 +122,6 @@
   </div>
 
   <!-- ====================================================================== -->
-  <!-- SLIDE-OVER DRAWER: BREAK-GLASS RECOVERY PLAYBOOK                       -->
-  <!-- ====================================================================== -->
-  <div id="bg-backdrop" class="drawer-backdrop" onclick="closeBreakGlassDrawer()"></div>
-  <aside id="bg-drawer" class="drawer-panel bg-surface border-l border-strong shadow-2xl flex flex-col">
-    <div class="px-5 py-4 border-b border-subtle flex items-center justify-between bg-elevated/50">
-      <div>
-        <div class="flex items-center gap-2">
-          <span class="badge badge-amber">Emergency Runbook</span>
-          <span class="text-[11px] font-mono text-muted">RTO &lt; 90s</span>
-        </div>
-        <h3 class="text-[15px] font-semibold text-primary mt-1">Break-Glass R2 State Recovery Playbook</h3>
-      </div>
-      <button onclick="closeBreakGlassDrawer()" class="btn-secondary !px-2 !py-1 !text-[11px]">Close</button>
-    </div>
-
-    <div class="flex-1 overflow-y-auto p-5 space-y-5">
-      <div class="p-3.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[12px]">
-        <div class="font-semibold text-amber-400">When to invoke this procedure</div>
-        <p class="text-secondary mt-1">
-          Use only if a Cloudflare Access policy, DNS record, or Worker deployment locks operators out of <code class="font-mono text-primary">tf.acme.internal</code> so remote runs in <code class="font-mono text-primary">platform-bootstrap</code> cannot execute.
-        </p>
-      </div>
-
-      <!-- Primary Recovery Command -->
-      <div class="space-y-1.5">
-        <div class="flex items-center justify-between">
-          <span class="text-[11px] font-medium uppercase tracking-wider text-muted">Direct Encrypted R2 Pull Command</span>
-          <button onclick="copyRecoveryCmd()" class="btn-secondary !py-0.5 !px-2 !text-[11px]">Copy</button>
-        </div>
-        <div class="p-3 rounded-lg bg-terminal border border-strong font-mono text-[11.5px] text-emerald-400 overflow-x-auto leading-relaxed">
-          pnpm recovery pull-state --r2-bucket acme-tf-state --workspace platform-bootstrap --kek-slot KEK_V2
-        </div>
-      </div>
-
-      <!-- Step-by-step interactive checklist -->
-      <div class="space-y-2.5">
-        <div class="text-[11px] font-medium uppercase tracking-wider text-muted">Step-by-Step Recovery Checklist</div>
-
-        <label class="flex items-start gap-3 p-3 rounded-lg bg-canvas border border-subtle cursor-pointer hover:border-strong">
-          <input type="checkbox" class="mt-0.5 accent-emerald-500" />
-          <div class="text-[12px]">
-            <div class="font-medium text-primary">1. Authenticate locally with Cloudflare Super-Admin token</div>
-            <p class="text-secondary mt-0.5">Export <code class="font-mono text-primary">CLOUDFLARE_API_TOKEN</code> (break-glass vault) or run <code class="font-mono text-primary">wrangler login</code> with direct R2 + Secrets Store read scope.</p>
-          </div>
-        </label>
-
-        <label class="flex items-start gap-3 p-3 rounded-lg bg-canvas border border-subtle cursor-pointer hover:border-strong">
-          <input type="checkbox" class="mt-0.5 accent-emerald-500" />
-          <div class="text-[12px]">
-            <div class="font-medium text-primary">2. Pull &amp; unwrap latest encrypted state from R2</div>
-            <p class="text-secondary mt-0.5">Run the <code class="font-mono text-primary">pnpm recovery pull-state</code> command above. The CLI locates the highest serial in <code class="font-mono text-primary">r2://acme-tf-state/platform-bootstrap/</code>, unwraps the 32-byte DEK using <code class="font-mono text-primary">KEK_V2</code>, verifies the SHA-256 checksum, and writes <code class="font-mono text-primary">./recovered.tfstate</code> (mode <code class="font-mono">0600</code>).</p>
-          </div>
-        </label>
-
-        <label class="flex items-start gap-3 p-3 rounded-lg bg-canvas border border-subtle cursor-pointer hover:border-strong">
-          <input type="checkbox" class="mt-0.5 accent-emerald-500" />
-          <div class="text-[12px]">
-            <div class="font-medium text-primary">3. Apply corrective Access / Worker fix locally</div>
-            <p class="text-secondary mt-0.5">In <code class="font-mono text-primary">acme/tf-platform</code>, override backend with <code class="font-mono text-primary">terraform init -backend-config=local.tfbackend</code>, revert the offending Access policy or route, and execute <code class="font-mono text-primary">terraform apply</code>.</p>
-          </div>
-        </label>
-
-        <label class="flex items-start gap-3 p-3 rounded-lg bg-canvas border border-subtle cursor-pointer hover:border-strong">
-          <input type="checkbox" class="mt-0.5 accent-emerald-500" />
-          <div class="text-[12px]">
-            <div class="font-medium text-primary">4. Verify control plane &amp; push restored serial back</div>
-            <p class="text-secondary mt-0.5">Confirm <code class="font-mono text-primary">GET https://tf.acme.internal/healthz</code> returns <code class="font-mono">200 OK</code>, restore <code class="font-mono text-primary">cloud {}</code> block, run <code class="font-mono text-primary">terraform state push ./recovered.tfstate</code>, and shred local plaintext state (<code class="font-mono">rm -P recovered.tfstate</code>).</p>
-          </div>
-        </label>
-      </div>
-    </div>
-
-    <div class="px-5 py-3.5 border-t border-subtle bg-elevated/40 flex items-center justify-between">
-      <span class="text-[11.5px] text-muted">Last drill: 2026-12-12 · nick@acme.internal</span>
-      <button onclick="recordRecoveryDrill()" class="btn-accent">Mark Drill Verified Today</button>
-    </div>
-  </aside>
-
-  <!-- ====================================================================== -->
   <!-- MODAL: CONNECT GITHUB REPOSITORY                                       -->
   <!-- ====================================================================== -->
   <div id="connect-repo-modal" class="modal-backdrop wireframe-modal" onclick="closeConnectRepoModal()">
@@ -338,26 +132,26 @@
       </div>
       <div class="p-5 space-y-3.5">
         <div>
-          <label class="block text-[11.5px] font-medium text-secondary mb-1">GitHub Repository</label>
+          <label for="repo-name" class="block text-[11.5px] font-medium text-secondary mb-1">GitHub Repository</label>
           <input id="repo-name" type="text" placeholder="acme/infra-observability" class="w-full px-3 py-1.5 rounded-md bg-canvas border border-strong text-[12.5px] font-mono text-primary outline-none focus:border-emerald-500" />
         </div>
         <div class="grid grid-cols-2 gap-3">
           <div>
-            <label class="block text-[11.5px] font-medium text-secondary mb-1">Mapped Workspace</label>
+            <label for="repo-ws" class="block text-[11.5px] font-medium text-secondary mb-1">Mapped Workspace</label>
             <input id="repo-ws" type="text" placeholder="prod-observability" class="w-full px-3 py-1.5 rounded-md bg-canvas border border-strong text-[12.5px] font-mono text-primary outline-none" />
           </div>
           <div>
-            <label class="block text-[11.5px] font-medium text-secondary mb-1">Default Branch</label>
+            <label for="repo-branch" class="block text-[11.5px] font-medium text-secondary mb-1">Default Branch</label>
             <input id="repo-branch" type="text" value="main" class="w-full px-3 py-1.5 rounded-md bg-canvas border border-strong text-[12.5px] font-mono text-primary outline-none" />
           </div>
         </div>
         <div>
-          <label class="block text-[11.5px] font-medium text-secondary mb-1">Path Filter Glob</label>
+          <label for="repo-path" class="block text-[11.5px] font-medium text-secondary mb-1">Path Filter</label>
           <input id="repo-path" type="text" value="infra/**" class="w-full px-3 py-1.5 rounded-md bg-canvas border border-strong text-[12.5px] font-mono text-primary outline-none" />
         </div>
         <div class="pt-2 flex items-center justify-end gap-2">
           <button onclick="closeConnectRepoModal()" class="btn-secondary">Cancel</button>
-          <button onclick="addRepoBinding()" class="btn-primary">Connect &amp; Register Webhook</button>
+          <button onclick="addRepoBinding()" class="btn-primary">Connect Repository</button>
         </div>
       </div>
     </div>
@@ -365,57 +159,17 @@
 
   <script>
     initAppShell({
-      activeNav: 'integrations',
+      activeNav: 'github',
       breadcrumbs: [
         { label: 'acme-infra', href: './01-overview-workspaces.html' },
-        { label: 'Organization' },
-        { label: 'GitHub VCS & Bootstrap' },
+        { label: 'Organization', href: './11-org-general.html' },
+        { label: 'GitHub' },
       ],
     });
-
-    const RECOVERY_CMD = 'pnpm recovery pull-state --r2-bucket acme-tf-state --workspace platform-bootstrap --kek-slot KEK_V2';
 
     function copyText(text, msg) {
       navigator.clipboard?.writeText(text).catch(() => {});
       showToast(msg || 'Copied to clipboard', 'green');
-    }
-
-    function copyRecoveryCmd() {
-      copyText(RECOVERY_CMD, 'Break-glass recovery command copied');
-    }
-
-    function openBreakGlassDrawer() {
-      document.getElementById('bg-backdrop').classList.add('open');
-      document.getElementById('bg-drawer').classList.add('open');
-    }
-
-    function closeBreakGlassDrawer() {
-      document.getElementById('bg-backdrop').classList.remove('open');
-      document.getElementById('bg-drawer').classList.remove('open');
-    }
-
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') closeBreakGlassDrawer();
-    });
-
-    function recordRecoveryDrill() {
-      document.getElementById('phase3-badge').textContent = 'Verified just now';
-      document.getElementById('phase3-badge').className = 'badge badge-green';
-      closeBreakGlassDrawer();
-      showToast('Break-glass R2 recovery drill recorded in audit log', 'green');
-    }
-
-    function runSelfDriftCheck() {
-      const status = document.getElementById('self-drift-status');
-      const time = document.getElementById('self-drift-time');
-      status.textContent = 'Checking platform-bootstrap...';
-      status.className = 'text-sky-400';
-      setTimeout(() => {
-        status.textContent = 'Zero drift · Serial #38';
-        status.className = 'text-emerald-400';
-        time.textContent = 'Checked just now';
-        showToast('platform-bootstrap drift check passed — 0 changes', 'green');
-      }, 650);
     }
 
     // ------------------------------------------------------------------
@@ -449,7 +203,7 @@
         repo: 'acme/product-api',
         workspaces: ['prod-api-edge', 'dev-api-edge'],
         branch: 'main',
-        pathFilter: 'deploy/cf/**',
+        pathFilter: 'deploy/edge/**',
         prSpeculative: true,
         statusChecks: true,
         autoApply: true,
@@ -510,6 +264,7 @@
 
     function openConnectRepoModal() {
       document.getElementById('connect-repo-modal').classList.add('open');
+      setTimeout(() => document.getElementById('repo-name').focus(), 20);
     }
 
     function closeConnectRepoModal() {
@@ -534,175 +289,96 @@
       });
       renderRepos();
       closeConnectRepoModal();
-      showToast(`Connected ${repo} → ${ws}`, 'green');
+      showToast(`Connected ${repo} -> ${ws}`, 'green');
     }
 
     // ------------------------------------------------------------------
-    // Expandable Webhook Deliveries Log
+    // Recent Webhook Deliveries
     // ------------------------------------------------------------------
     const deliveries = [
       {
-        id: 'del-88f4c1a2',
-        event: 'pull_request.synchronize',
-        repo: 'acme/infra-network',
-        ref: 'PR #482 · feat/vpc-peering',
-        verified: true,
-        sig: 'sha256=8a9c41f0e32d11b8...7e04',
+        time: '4m ago',
+        repoEvent: 'acme/infra-network · PR #482 opened',
         workspace: 'prod-us-east-1',
         runId: 'run-9f3a8c',
+        status: 'Queued',
         latency: '18ms',
-        received: '4m ago',
-        files: ['infra/us-east-1/vpc.tf', 'infra/us-east-1/routes.tf'],
-        outcome: 'Queued speculative plan on PR #482 and posted pending GitHub Commit Status.',
-        expanded: true,
       },
       {
-        id: 'del-88f3b901',
-        event: 'push',
-        repo: 'acme/data-pipelines',
-        ref: 'main · sha 4c91e0b',
-        verified: true,
-        sig: 'sha256=3b10e9a2c44f08d1...2a9c',
+        time: '38m ago',
+        repoEvent: 'acme/data-pipelines · Push to main',
         workspace: 'prod-analytics',
         runId: 'run-9f39a1',
+        status: 'Queued',
         latency: '14ms',
-        received: '38m ago',
-        files: ['terraform/r2_catalog.tf'],
-        outcome: 'Matched terraform/** on main. Auto-Apply enabled — queued plan+apply run.',
-        expanded: false,
       },
       {
-        id: 'del-88f2a77e',
-        event: 'pull_request.opened',
-        repo: 'acme/tf-platform',
-        ref: 'PR #94 · chore/kek-workflow',
-        verified: true,
-        sig: 'sha256=f2017b84aa01e319...90e1',
+        time: '2h ago',
+        repoEvent: 'acme/tf-platform · PR #94 opened',
         workspace: 'platform-bootstrap',
         runId: 'run-9f3812',
+        status: 'Queued',
         latency: '21ms',
-        received: '2h ago',
-        files: ['platform/workers.tf', 'platform/secrets_store.tf'],
-        outcome: 'Queued speculative plan for self-hosted control plane review (Manual apply required).',
-        expanded: false,
       },
       {
-        id: 'del-88f19c04',
-        event: 'push',
-        repo: 'acme/product-api',
-        ref: 'main · sha 9b02a44',
-        verified: true,
-        sig: 'sha256=55c782ab10f293c4...11d0',
+        time: '3h ago',
+        repoEvent: 'acme/product-api · Push to main (docs only)',
         workspace: null,
         runId: null,
+        status: 'Skipped',
         latency: '11ms',
-        received: '3h ago',
-        files: ['README.md', 'src/handlers/health.ts'],
-        outcome: 'Ignored — 0 changed files matched path filter deploy/cf/**.',
-        expanded: false,
       },
       {
-        id: 'del-88e94f11',
-        event: 'pull_request.synchronize',
-        repo: 'acme/infra-network',
-        ref: 'PR #481',
-        verified: false,
-        sig: 'sha256=invalid_digest_mismatch',
-        workspace: null,
-        runId: null,
-        latency: '6ms',
-        received: '6h ago',
-        files: [],
-        outcome: 'HTTP 401 Unauthorized — X-Hub-Signature-256 verification failed against GITHUB_WEBHOOK_SECRET. Rejected at edge.',
-        expanded: false,
+        time: '5h ago',
+        repoEvent: 'acme/infra-network · PR #480 merged',
+        workspace: 'staging-us-east-1',
+        runId: 'run-9f36c0',
+        status: 'Queued',
+        latency: '17ms',
       },
     ];
-
-    function toggleDelivery(id) {
-      const d = deliveries.find((x) => x.id === id);
-      if (!d) return;
-      d.expanded = !d.expanded;
-      renderDeliveries();
-    }
 
     function renderDeliveries() {
       const tbody = document.getElementById('deliveries-tbody');
       tbody.innerHTML = deliveries.map((d) => `
-        <tr onclick="toggleDelivery('${d.id}')" class="row-hover cursor-pointer">
-          <td class="py-3 px-4 text-muted font-mono text-[11px]">${d.expanded ? '▾' : '▸'}</td>
-          <td class="py-3 px-4">
-            <div class="font-mono text-[12px] text-primary font-medium">${d.event}</div>
-            <div class="font-mono text-[11px] text-muted">${d.id}</div>
-          </td>
-          <td class="py-3 px-4">
-            <div class="font-mono text-[12px] text-primary">${d.repo}</div>
-            <div class="text-[11px] text-secondary">${d.ref}</div>
-          </td>
-          <td class="py-3 px-4">
-            ${d.verified
-              ? '<span class="badge badge-green">Verified</span>'
-              : '<span class="badge badge-red">Invalid (401)</span>'
+        <tr class="row-hover">
+          <td class="py-3 px-4 font-mono text-[11.5px] text-muted tabular-nums whitespace-nowrap">${d.time}</td>
+          <td class="py-3 px-4 font-mono text-[12px] text-primary">${d.repoEvent}</td>
+          <td class="py-3 px-4 font-mono text-[12px]">
+            ${d.workspace
+              ? `<a href="./02-workspace-overview.html" class="text-primary hover:underline no-underline">${d.workspace}</a>`
+              : '<span class="text-muted">&mdash;</span>'
             }
           </td>
-          <td class="py-3 px-4 font-mono text-[12px]">
-            ${d.workspace ? `<span class="text-primary">${d.workspace}</span>` : '<span class="text-muted">—</span>'}
-          </td>
-          <td class="py-3 px-4" onclick="event.stopPropagation()">
+          <td class="py-3 px-4">
             ${d.runId
-              ? `<a href="./03-run-detail-streaming.html" class="badge badge-blue font-mono no-underline hover:underline">${d.runId} →</a>`
-              : '<span class="text-[11.5px] text-muted">None</span>'
+              ? `<a href="./03-run-detail-streaming.html" class="badge badge-blue font-mono no-underline hover:underline">${d.runId} &rarr;</a>`
+              : '<span class="text-muted">&mdash;</span>'
+            }
+          </td>
+          <td class="py-3 px-4">
+            ${d.status === 'Queued'
+              ? '<span class="badge badge-green">Queued</span>'
+              : '<span class="badge badge-neutral">Skipped</span>'
             }
           </td>
           <td class="py-3 px-4 text-right font-mono text-[12px] text-secondary tabular-nums">${d.latency}</td>
-          <td class="py-3 px-4 text-right font-mono text-[11.5px] text-muted tabular-nums">${d.received}</td>
         </tr>
-        ${d.expanded ? `
-          <tr class="bg-elevated/35">
-            <td colspan="8" class="px-6 py-3.5">
-              <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 text-[12px]">
-                <div class="lg:col-span-7 space-y-2">
-                  <div class="text-[11px] font-medium uppercase tracking-wider text-muted">Verification &amp; Routing Result</div>
-                  <div class="text-primary">${d.outcome}</div>
-                  <div class="flex flex-wrap items-center gap-2 pt-1 font-mono text-[11px]">
-                    <span class="px-2 py-0.5 rounded bg-canvas border border-subtle text-secondary">X-Hub-Signature-256: ${d.sig}</span>
-                    <span class="px-2 py-0.5 rounded bg-canvas border border-subtle text-secondary">X-GitHub-Delivery: ${d.id}</span>
-                  </div>
-                </div>
-                <div class="lg:col-span-5 space-y-1.5">
-                  <div class="text-[11px] font-medium uppercase tracking-wider text-muted">Changed Files Inspected (${d.files.length})</div>
-                  <div class="p-2.5 rounded-md bg-terminal border border-subtle font-mono text-[11px] text-zinc-300 space-y-0.5">
-                    ${d.files.length ? d.files.map((f) => `<div>+ ${f}</div>`).join('') : '<div class="text-zinc-500">Payload discarded prior to diff evaluation</div>'}
-                  </div>
-                </div>
-              </div>
-            </td>
-          </tr>
-        ` : ''}
       `).join('');
     }
 
     function simulateWebhook() {
-      const randHex = Math.random().toString(16).slice(2, 8);
-      const id = 'del-' + randHex;
       const runId = 'run-' + Math.random().toString(16).slice(2, 8);
-      deliveries.forEach((d) => (d.expanded = false));
       deliveries.unshift({
-        id,
-        event: 'pull_request.synchronize',
-        repo: 'acme/infra-network',
-        ref: 'PR #483 · feat/nat-gateway',
-        verified: true,
-        sig: `sha256=${randHex}91c04a2b...88f1`,
+        time: 'just now',
+        repoEvent: 'acme/infra-network · PR #483 updated',
         workspace: 'prod-us-east-1',
         runId,
+        status: 'Queued',
         latency: '16ms',
-        received: 'just now',
-        files: ['infra/us-east-1/nat.tf'],
-        outcome: `Verified HMAC-SHA256 in 16ms and dispatched speculative plan ${runId} to Cloudflare Queue.`,
-        expanded: true,
       });
       renderDeliveries();
-      showToast(`Received verified webhook ${id} → triggered ${runId}`, 'green');
+      showToast(`Webhook received -> queued ${runId} on prod-us-east-1`, 'green');
     }
 
     renderRepos();

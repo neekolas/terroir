@@ -104,7 +104,7 @@
               <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-secondary">
                 <span>Triggered by <span class="text-primary font-medium">GitHub PR #482</span></span>
                 <span class="text-muted">·</span>
-                <span class="text-primary">feat: add r2 backup lifecycle</span>
+                <span class="text-primary">feat: add backup lifecycle policy</span>
                 <span class="text-muted">·</span>
                 <code class="font-mono text-[12px] text-primary bg-elevated border border-subtle px-1.5 py-0.5 rounded">a4f8c1d</code>
                 <span>by <span class="text-primary">@sarah</span></span>
@@ -122,11 +122,11 @@
 
           <!-- Runtime & OIDC telemetry strip -->
           <div class="flex flex-wrap items-center gap-2 pt-1">
-            <span class="badge badge-neutral font-mono">Cloudflare Container · standard-1 · tf 1.17.2 · linux/amd64</span>
-            <span class="badge badge-green font-mono" title="Workload Identity JWT injected as TFC_AWS_RUN_IDENTITY_TOKEN">OIDC: aws-prod-deploy</span>
-            <span class="badge badge-green font-mono" title="Workload Identity JWT injected for Cloudflare provider">OIDC: cloudflare-ops</span>
-            <span class="badge badge-neutral font-mono">RunWorkflow #wf-781e2c</span>
-            <span class="badge badge-neutral font-mono">Plan Artifact: R2 AES-256-GCM</span>
+            <span class="badge badge-neutral font-mono">Terraform 1.17.2</span>
+            <span class="badge badge-green font-mono" title="Short-lived workload identity token for AWS">OIDC: aws-prod-deploy</span>
+            <span class="badge badge-green font-mono" title="Short-lived workload identity token for Cloudflare">OIDC: cloudflare-ops</span>
+            <span class="badge badge-neutral font-mono">Execution: Remote</span>
+            <span class="badge badge-neutral font-mono">Plan: Encrypted</span>
           </div>
         </section>
 
@@ -149,8 +149,8 @@
             <div class="inline-flex items-center p-0.5 rounded-md bg-surface border border-subtle">
               <button id="view-diff-btn" onclick="setActiveView('diff')" class="seg-btn active">Structured Diff</button>
               <button id="view-console-btn" onclick="setActiveView('console')" class="seg-btn">
-                <span>Live ANSI Console</span>
-                <span id="console-tab-seq" class="font-mono text-[10.5px] text-muted ml-1">#seq=418</span>
+                <span>Live Console</span>
+                <span id="console-tab-seq" class="font-mono text-[10.5px] text-muted ml-1">25 lines</span>
               </button>
             </div>
           </div>
@@ -169,22 +169,22 @@
           <div id="diff-resources-list" class="space-y-2.5"></div>
         </section>
 
-        <!-- VIEW 2: LIVE STREAMING ANSI CONSOLE (RunLogDO) -->
+        <!-- VIEW 2: LIVE STREAMING CONSOLE -->
         <section id="live-console-view" class="hidden rounded-lg border border-strong bg-terminal overflow-hidden shadow-xl">
           <!-- Console Toolbar -->
           <div class="px-3.5 py-2.5 border-b border-zinc-800 bg-zinc-950/90 flex flex-wrap items-center justify-between gap-2.5">
             <div class="flex flex-wrap items-center gap-2">
               <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-400 text-[11px] font-mono">
                 <span id="ws-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-                <span id="ws-status-label">RunLogDO Connected</span>
+                <span id="ws-status-label">Live console</span>
               </span>
-              <span id="log-seq-badge" class="font-mono text-[11px] px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-300 tabular-nums">#seq=418</span>
+              <span id="log-seq-badge" class="font-mono text-[11px] px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-300 tabular-nums">25 lines</span>
               <button
-                onclick="showToast('Logs streamed live via RunLogDO WebSocket and archived to R2 with byte-range indexing', 'neutral')"
+                onclick="showToast('Live console output is streamed during execution and saved to the run log archive.', 'neutral')"
                 class="font-mono text-[11px] px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-zinc-200 cursor-pointer"
-                title="Click for archive details"
+                title="View log archive status"
               >
-                R2 Range Archive
+                Archive
               </button>
             </div>
 
@@ -222,8 +222,8 @@
 
           <!-- Terminal Footer -->
           <div class="px-3.5 py-2 border-t border-zinc-800 bg-zinc-950/90 flex items-center justify-between text-[11px] font-mono text-zinc-500">
-            <span id="term-footer-left">Stream cursor: offset 18.4 KB · chunk size 4 KB · ANSI 256-color</span>
-            <span>Terraform v1.17.2 on linux_amd64</span>
+            <span id="term-footer-left">Live console · 18.4 KB · ANSI 256-color</span>
+            <span>Terraform 1.17.2</span>
           </div>
         </section>
 
@@ -237,7 +237,7 @@
             <input
               id="approval-comment"
               type="text"
-              placeholder="Add approval comment (recorded in D1 audit log)..."
+              placeholder="Add approval comment (recorded in Audit Log)..."
               class="w-full max-w-[440px] px-3 py-1.5 rounded-md bg-canvas border border-strong text-[12.5px] text-primary placeholder:text-muted outline-none"
             />
           </div>
@@ -265,11 +265,11 @@
 
       <div class="p-5 space-y-4">
         <div class="p-3.5 rounded-lg border border-red-500/35 bg-red-500/10 space-y-2 text-[12.5px]">
-          <div class="font-semibold text-primary">Force Cancel immediately executes three irreversible actions:</div>
+          <div class="font-semibold text-primary">Immediately stops the running job, cancels the run, and releases the workspace lock:</div>
           <ul class="list-disc pl-5 space-y-1 text-secondary text-[12px]">
-            <li>Destroys the active <code class="font-mono text-primary">Cloudflare Container</code> (<code class="font-mono">standard-1</code>) without graceful Terraform SIGINT shutdown.</li>
-            <li>Terminates <code class="font-mono text-primary">RunWorkflow #wf-781e2c</code> mid-flight.</li>
-            <li>Releases the write lock on <code class="font-mono text-primary">WorkspaceDO</code>. Any partial state emitted will be staged in R2 for inspection on the State Recovery screen.</li>
+            <li>Immediately stops the running Terraform job without waiting for graceful shutdown.</li>
+            <li>Cancels <code class="font-mono text-primary">run-9f3a8c</code> and records the cancellation in the Audit Log.</li>
+            <li>Releases the workspace lock. Any partial state emitted is staged for inspection on the State &amp; Recovery screen.</li>
           </ul>
         </div>
 
@@ -286,7 +286,7 @@
 
       <div class="px-5 py-3.5 border-t border-subtle bg-elevated/30 flex items-center justify-end gap-2">
         <button onclick="closeForceCancelModal()" class="btn-secondary">Cancel</button>
-        <button onclick="executeForceCancel()" class="btn-danger">Destroy Container &amp; Force Cancel</button>
+        <button onclick="executeForceCancel()" class="btn-danger">Force Cancel Run</button>
       </div>
     </div>
   </div>
@@ -299,7 +299,6 @@
     let wrapLogs = false;
     let streamTimer = null;
     let applyTimer = null;
-    let currentSeq = 418;
 
     const DIFF_RESOURCES = [
       {
@@ -308,22 +307,22 @@
         symbol: '+',
         badge: 'badge-green',
         actionLabel: 'create',
-        address: 'cloudflare_r2_bucket_lifecycle.state_backups',
-        provider: 'cloudflare/cloudflare v5.3.0',
+        address: 'aws_s3_bucket_lifecycle_configuration.backup_archive',
+        provider: 'hashicorp/aws v5.94.0',
         expanded: true,
         lines: [
-          { t: 'add', text: '+ resource "cloudflare_r2_bucket_lifecycle" "state_backups" {' },
-          { t: 'add', text: '+   account_id  = "9a4f2c10e8b34d1189c0f412a8e19b02"' },
-          { t: 'add', text: '+   bucket_name = "acme-prod-r2-mirror"' },
-          { t: 'add', text: '+   rules = [' },
-          { t: 'add', text: '+     {' },
-          { t: 'add', text: '+       id                               = "archive-old-state-blobs"' },
-          { t: 'add', text: '+       enabled                          = true' },
-          { t: 'add', text: '+       prefix                           = "states/core-networking/"' },
-          { t: 'add', text: '+       transition_to_infrequent_access  = 30' },
-          { t: 'add', text: '+       expire_after_days                = 365' },
+          { t: 'add', text: '+ resource "aws_s3_bucket_lifecycle_configuration" "backup_archive" {' },
+          { t: 'add', text: '+   bucket = "acme-prod-backup-mirror"' },
+          { t: 'add', text: '+   rule {' },
+          { t: 'add', text: '+     id     = "archive-old-snapshots"' },
+          { t: 'add', text: '+     status = "Enabled"' },
+          { t: 'add', text: '+     filter { prefix = "snapshots/core-networking/" }' },
+          { t: 'add', text: '+     transition {' },
+          { t: 'add', text: '+       days          = 30' },
+          { t: 'add', text: '+       storage_class = "STANDARD_IA"' },
           { t: 'add', text: '+     }' },
-          { t: 'add', text: '+   ]' },
+          { t: 'add', text: '+     expiration { days = 365 }' },
+          { t: 'add', text: '+   }' },
           { t: 'add', text: '+ }' }
         ]
       },
@@ -357,13 +356,13 @@
         symbol: '+',
         badge: 'badge-green',
         actionLabel: 'create',
-        address: 'aws_iam_role_policy.r2_replication_read',
+        address: 'aws_iam_role_policy.backup_replication_read',
         provider: 'hashicorp/aws v5.94.0',
         expanded: false,
         lines: [
-          { t: 'add', text: '+ resource "aws_iam_role_policy" "r2_replication_read" {' },
+          { t: 'add', text: '+ resource "aws_iam_role_policy" "backup_replication_read" {' },
           { t: 'add', text: '+   id     = (known after apply)' },
-          { t: 'add', text: '+   name   = "r2-backup-read-only"' },
+          { t: 'add', text: '+   name   = "backup-mirror-read-only"' },
           { t: 'add', text: '+   role   = "acme-prod-replication"' },
           { t: 'add', text: '+   policy = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Action = ["s3:GetObject", "s3:ListBucket"] }] })' },
           { t: 'add', text: '+ }' }
@@ -382,8 +381,8 @@
           { t: 'add', text: '+ resource "cloudflare_workers_route" "backup_webhook" {' },
           { t: 'add', text: '+   id      = (known after apply)' },
           { t: 'add', text: '+   zone_id = "023e105f4ecef8ad9ca31a8372d0c353"' },
-          { t: 'add', text: '+   pattern = "hooks.acme.internal/r2-backup/*"' },
-          { t: 'add', text: '+   script  = "r2-backup-notifier-prod"' },
+          { t: 'add', text: '+   pattern = "hooks.acme.internal/backup/*"' },
+          { t: 'add', text: '+   script  = "backup-notifier-prod"' },
           { t: 'add', text: '+ }' }
         ]
       },
@@ -431,13 +430,13 @@
     ];
 
     const PLAN_LOG_LINES = [
-      { ts: '22:14:01.042', tone: 'blue', text: '[tfclone-runner] Container standard-1 ready (linux/amd64) · Terraform v1.17.2' },
-      { ts: '22:14:01.188', tone: 'blue', text: '[tfclone-oidc]   Injected short-lived JWTs: aws-prod-deploy (plan), cloudflare-ops (plan)' },
-      { ts: '22:14:01.310', tone: 'muted', text: '[tfclone-state]  Fetched encrypted state Serial #142 from R2 (AES-256-GCM · KEK_V2) in 41ms' },
+      { ts: '22:14:01.042', tone: 'blue', text: '[tfclone] Runner ready · Terraform 1.17.2' },
+      { ts: '22:14:01.188', tone: 'blue', text: '[tfclone] Injected short-lived OIDC tokens: aws-prod-deploy (plan), cloudflare-ops (plan)' },
+      { ts: '22:14:01.310', tone: 'muted', text: '[tfclone] Loaded encrypted state Serial #142 in 41ms' },
       { ts: '22:14:01.890', tone: 'text', text: '$ terraform init -input=false -no-color=false' },
       { ts: '22:14:02.412', tone: 'text', text: 'Initializing provider plugins...' },
-      { ts: '22:14:02.605', tone: 'muted', text: '- Using hashicorp/aws v5.94.0 from container cache' },
-      { ts: '22:14:02.711', tone: 'muted', text: '- Using cloudflare/cloudflare v5.3.0 from container cache' },
+      { ts: '22:14:02.605', tone: 'muted', text: '- Using hashicorp/aws v5.94.0 from provider cache' },
+      { ts: '22:14:02.711', tone: 'muted', text: '- Using cloudflare/cloudflare v5.3.0 from provider cache' },
       { ts: '22:14:02.840', tone: 'green', text: 'Terraform has been successfully initialized!' },
       { ts: '22:14:03.004', tone: 'text', text: '$ terraform plan -out=/tmp/run-9f3a8c.tfplan -input=false' },
       { ts: '22:14:04.120', tone: 'muted', text: 'aws_vpc.prod_east: Refreshing state... [id=vpc-0a91f4c82b3e11d04]' },
@@ -448,33 +447,33 @@
       { ts: '22:14:11.023', tone: 'amber', warn: true, text: '  on envs/prod/us-east-1/ingress.tf line 44, in resource "aws_security_group" "ingress_edge":' },
       { ts: '22:14:11.024', tone: 'amber', warn: true, text: '  44:   ingress { ... } — inline ingress blocks will be superseded by aws_vpc_security_group_ingress_rule.' },
       { ts: '22:14:13.840', tone: 'text', text: 'Terraform will perform the following actions:' },
-      { ts: '22:14:13.901', tone: 'green', text: '  # cloudflare_r2_bucket_lifecycle.state_backups will be created' },
-      { ts: '22:14:13.944', tone: 'green', text: '  # aws_iam_role_policy.r2_replication_read will be created' },
+      { ts: '22:14:13.901', tone: 'green', text: '  # aws_s3_bucket_lifecycle_configuration.backup_archive will be created' },
+      { ts: '22:14:13.944', tone: 'green', text: '  # aws_iam_role_policy.backup_replication_read will be created' },
       { ts: '22:14:13.988', tone: 'green', text: '  # cloudflare_workers_route.backup_webhook will be created' },
       { ts: '22:14:14.041', tone: 'amber', text: '  # aws_security_group.ingress_edge will be updated in-place' },
       { ts: '22:14:14.092', tone: 'amber', text: '  # cloudflare_zero_trust_tunnel_cloudflared_config.prod_east will be updated in-place' },
       { ts: '22:14:14.135', tone: 'red', text: '  # aws_route53_record.legacy_nat_a will be destroyed' },
       { ts: '22:14:18.920', tone: 'text', text: 'Plan: 3 to add, 2 to change, 1 to destroy.' },
-      { ts: '22:14:19.210', tone: 'blue', text: '[tfclone-workflow] Plan binary encrypted & stored in R2. Entering step.waitForEvent("run_decision")...' }
+      { ts: '22:14:19.210', tone: 'blue', text: '[tfclone] Plan saved and encrypted. Waiting for approval...' }
     ];
 
     const APPLY_LOG_LINES = [
-      { ts: '22:18:04.110', tone: 'blue', text: '[tfclone-workflow] Received run_decision=confirm from nick@acme.internal (RBAC: apply_run)' },
-      { ts: '22:18:04.395', tone: 'blue', text: '[tfclone-oidc]     Minted apply-phase JWTs: aws-prod-deploy (apply), cloudflare-ops (apply)' },
+      { ts: '22:18:04.110', tone: 'blue', text: '[tfclone] Run confirmed by nick@acme.internal' },
+      { ts: '22:18:04.395', tone: 'blue', text: '[tfclone] Issued apply-phase OIDC tokens: aws-prod-deploy (apply), cloudflare-ops (apply)' },
       { ts: '22:18:04.620', tone: 'text', text: '$ terraform apply -input=false -auto-approve /tmp/run-9f3a8c.tfplan' },
       { ts: '22:18:05.104', tone: 'red', text: 'aws_route53_record.legacy_nat_a: Destroying... [id=Z0192837465ACMEEAST_nat-legacy_A]' },
-      { ts: '22:18:05.840', tone: 'green', text: 'cloudflare_r2_bucket_lifecycle.state_backups: Creating...' },
-      { ts: '22:18:06.118', tone: 'green', text: 'aws_iam_role_policy.r2_replication_read: Creating...' },
+      { ts: '22:18:05.840', tone: 'green', text: 'aws_s3_bucket_lifecycle_configuration.backup_archive: Creating...' },
+      { ts: '22:18:06.118', tone: 'green', text: 'aws_iam_role_policy.backup_replication_read: Creating...' },
       { ts: '22:18:06.590', tone: 'amber', text: 'aws_security_group.ingress_edge: Modifying... [id=sg-0842f1c9a3d10b7e2]' },
-      { ts: '22:18:07.412', tone: 'green', text: 'cloudflare_r2_bucket_lifecycle.state_backups: Creation complete after 1s [id=acme-prod-r2-mirror]' },
-      { ts: '22:18:07.980', tone: 'green', text: 'aws_iam_role_policy.r2_replication_read: Creation complete after 2s' },
+      { ts: '22:18:07.412', tone: 'green', text: 'aws_s3_bucket_lifecycle_configuration.backup_archive: Creation complete after 1s [id=acme-prod-backup-mirror]' },
+      { ts: '22:18:07.980', tone: 'green', text: 'aws_iam_role_policy.backup_replication_read: Creation complete after 2s' },
       { ts: '22:18:08.304', tone: 'green', text: 'cloudflare_workers_route.backup_webhook: Creation complete after 1s [id=92f1a0e8]' },
       { ts: '22:18:09.115', tone: 'amber', text: 'aws_security_group.ingress_edge: Modifications complete after 3s' },
       { ts: '22:18:09.780', tone: 'amber', text: 'cloudflare_zero_trust_tunnel_cloudflared_config.prod_east: Modifications complete after 2s' },
       { ts: '22:18:10.422', tone: 'red', text: 'aws_route53_record.legacy_nat_a: Destruction complete after 5s' },
       { ts: '22:18:11.008', tone: 'green', text: 'Apply complete! Resources: 3 added, 2 changed, 1 destroyed.' },
-      { ts: '22:18:11.290', tone: 'blue', text: '[tfclone-state]    Committed encrypted state Serial #143 to R2 (AES-256-GCM · KEK_V2) · WorkspaceDO lock released' },
-      { ts: '22:18:11.410', tone: 'blue', text: '[tfclone-triggers] State delta detected -> queued downstream runs on product-api/prod-us-east-1, data-platform/prod-analytics' }
+      { ts: '22:18:11.290', tone: 'blue', text: '[tfclone] Committed encrypted state Serial #143 · Workspace lock released' },
+      { ts: '22:18:11.410', tone: 'blue', text: '[tfclone] State delta detected -> queued downstream runs on product-api/prod-us-east-1, data-platform/prod-analytics' }
     ];
 
     let renderedLogLines = [...PLAN_LOG_LINES];
@@ -492,11 +491,11 @@
       } else {
         const s3 =
           runState === 'awaiting'
-            ? { label: 'Awaiting Confirmation', meta: 'waiting · 0ms compute', state: 'active-amber' }
+            ? { label: 'Awaiting Confirmation', meta: 'waiting for approval', state: 'active-amber' }
             : runState === 'discarded'
             ? { label: 'Discarded', meta: 'by @nick', state: 'failed' }
             : runState === 'cancelled'
-            ? { label: 'Force Cancelled', meta: 'container killed', state: 'failed' }
+            ? { label: 'Force Cancelled', meta: 'terminated', state: 'failed' }
             : { label: 'Confirmed', meta: 'by @nick', state: 'done' };
 
         const s4 =
@@ -614,7 +613,7 @@
             <input
               id="approval-comment"
               type="text"
-              placeholder="Add approval comment (recorded in D1 audit log)..."
+              placeholder="Add approval comment (recorded in Audit Log)..."
               class="w-full max-w-[440px] px-3 py-1.5 rounded-md bg-canvas border border-strong text-[12.5px] text-primary placeholder:text-muted outline-none"
             />
           </div>
@@ -628,8 +627,8 @@
         inner.innerHTML = `
           <div class="flex items-center gap-2.5 text-[12.5px] text-primary">
             <span class="w-2 h-2 rounded-full bg-emerald-400 pulse-dot"></span>
-            <span class="font-medium">Applying saved plan inside Cloudflare Container (standard-1)...</span>
-            <span class="font-mono text-[11.5px] text-muted">RunLogDO live streaming</span>
+            <span class="font-medium">Applying saved plan...</span>
+            <span class="font-mono text-[11.5px] text-muted">Live console streaming</span>
           </div>
           <div class="flex items-center gap-2 shrink-0">
             <button onclick="openForceCancelModal()" class="btn-danger">Force Cancel</button>
@@ -650,7 +649,7 @@
         inner.innerHTML = `
           <div class="flex items-center gap-2.5 text-[12.5px] text-secondary">
             <span class="badge badge-neutral">Discarded</span>
-            <span>Run discarded before apply. <code class="font-mono text-primary">WorkspaceDO</code> write lock released and next queued run promoted.</span>
+            <span>Run discarded before apply. Workspace lock released and next queued run promoted.</span>
           </div>
           <button onclick="resetDemoState()" class="btn-secondary !text-[12px]">Reset Demo</button>
         `;
@@ -658,7 +657,7 @@
         inner.innerHTML = `
           <div class="flex items-center gap-2.5 text-[12.5px] text-secondary">
             <span class="badge badge-red">Force Cancelled</span>
-            <span>Container destroyed, <code class="font-mono text-primary">RunWorkflow</code> terminated, and <code class="font-mono text-primary">WorkspaceDO</code> unlocked.</span>
+            <span>Running job stopped, run cancelled, and workspace lock released.</span>
           </div>
           <div class="flex items-center gap-2 shrink-0">
             <a href="./04-state-versions-recovery.html" class="btn-secondary !text-[12px] no-underline">Inspect State Recovery</a>
@@ -785,13 +784,14 @@
         .join('');
 
       document.getElementById('log-search-count').textContent = q ? `${matches} hits` : '';
+      updateLineCount(lines.length);
       body.scrollTop = body.scrollHeight;
     }
 
-    function updateSeq(seq) {
-      currentSeq = seq;
-      document.getElementById('log-seq-badge').textContent = `#seq=${seq}`;
-      document.getElementById('console-tab-seq').textContent = `#seq=${seq}`;
+    function updateLineCount(count) {
+      const label = `${count} lines`;
+      document.getElementById('log-seq-badge').textContent = label;
+      document.getElementById('console-tab-seq').textContent = label;
     }
 
     function replayLiveStream() {
@@ -800,8 +800,7 @@
       const source = runState === 'applied' ? [...PLAN_LOG_LINES, ...APPLY_LOG_LINES] : [...PLAN_LOG_LINES];
       renderedLogLines = [];
       let idx = 0;
-      let seq = 390;
-      document.getElementById('ws-status-label').textContent = 'Streaming chunks...';
+      document.getElementById('ws-status-label').textContent = 'Streaming...';
       document.getElementById('ws-dot').classList.add('pulse-dot');
       renderTerminal([]);
 
@@ -809,15 +808,13 @@
         if (idx >= source.length) {
           clearInterval(streamTimer);
           streamTimer = null;
-          document.getElementById('ws-status-label').textContent = 'RunLogDO Connected';
+          document.getElementById('ws-status-label').textContent = runState === 'applied' ? 'Archived' : 'Live console';
           document.getElementById('ws-dot').classList.remove('pulse-dot');
-          showToast(`Replay complete (#seq=${seq})`, 'neutral');
+          showToast(`Replay complete (${source.length} lines)`, 'neutral');
           return;
         }
         renderedLogLines.push(source[idx]);
         idx++;
-        seq += 1;
-        updateSeq(seq);
         renderTerminal(renderedLogLines, document.getElementById('log-search-input').value);
       }, 95);
     }
@@ -858,7 +855,7 @@
       setActiveView('console');
 
       showToast(
-        comment ? `Confirmed ("${comment}") · Starting Apply container` : 'Run confirmed · Starting Apply in Cloudflare Container',
+        comment ? `Confirmed ("${comment}") · Starting apply` : 'Run confirmed · Starting apply',
         'green'
       );
 
@@ -868,7 +865,6 @@
       renderedLogLines = [...PLAN_LOG_LINES];
       renderTerminal(renderedLogLines);
       let idx = 0;
-      let seq = 419;
       document.getElementById('ws-status-label').textContent = 'Streaming apply...';
       document.getElementById('ws-dot').classList.add('pulse-dot');
 
@@ -877,7 +873,7 @@
           clearInterval(applyTimer);
           applyTimer = null;
           runState = 'applied';
-          document.getElementById('ws-status-label').textContent = 'RunLogDO Archived to R2';
+          document.getElementById('ws-status-label').textContent = 'Archived';
           document.getElementById('ws-dot').classList.remove('pulse-dot');
           renderHeaderStatus();
           renderStepper();
@@ -887,8 +883,6 @@
         }
         renderedLogLines.push(APPLY_LOG_LINES[idx]);
         idx++;
-        seq += 2;
-        updateSeq(seq);
         renderTerminal(renderedLogLines, document.getElementById('log-search-input').value);
       }, 180);
     }
@@ -899,7 +893,7 @@
       renderHeaderStatus();
       renderStepper();
       renderApprovalBar();
-      showToast('Run run-9f3a8c discarded · WorkspaceDO lock released', 'neutral');
+      showToast('Run run-9f3a8c discarded · Workspace lock released', 'neutral');
     }
 
     function openForceCancelModal() {
@@ -925,7 +919,7 @@
       renderHeaderStatus();
       renderStepper();
       renderApprovalBar();
-      showToast('Force Cancel executed · Container destroyed & WorkspaceDO unlocked', 'red');
+      showToast('Run cancelled and workspace lock released', 'red');
     }
 
     function resetDemoState() {
@@ -933,8 +927,7 @@
       if (applyTimer) clearInterval(applyTimer);
       runState = 'awaiting';
       renderedLogLines = [...PLAN_LOG_LINES];
-      updateSeq(418);
-      document.getElementById('ws-status-label').textContent = 'RunLogDO Connected';
+      document.getElementById('ws-status-label').textContent = 'Live console';
       document.getElementById('ws-dot').classList.remove('pulse-dot');
       renderHeaderStatus();
       renderStepper();

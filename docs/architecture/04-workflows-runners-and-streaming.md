@@ -31,12 +31,12 @@ flowchart TB
     subgraph RunnerPort["packages/runner-port (Portable RunnerProvider Port)"]
         PORT["RunnerProvider Interface<br/>(v1.0: CloudflareContainerRunner · Future: Agent Pool / K8s / ECS)"]
         RUNNERDO["RunnerDO (Container DO per phase)<br/>schedulingPolicy: durable-object · standard-1 (4 GiB)"]
-        CTR["containers/tf-runner (linux/amd64)<br/>Stock terraform (backend 'http' + -json)<br/>Non-root · Baked Mirror · Zero Ambient Creds"]
+        CTR["containers/tf-runner (Single lean linux/amd64)<br/>Startup TF >1.17 install (SHA-256 + sig verified)<br/>Optional R2 binary cache · backend 'http' + -json · Zero Creds"]
     end
 
     subgraph Storage["R2 (Native SSE-C) + Secrets Store + D1"]
-        R2["Cloudflare R2 (ssecKey Zero-Copy)<br/>Raw .tfstate JSON · Plans · Workdirs · Configs<br/>Archived Logs (.log.blk + .idx) · Audit JSONL"]
-        SS["Secrets Store<br/>SSE-C / KEK_V1 / KEK_V2 (256-bit)"]
+        R2["Cloudflare R2 (ssecKey Zero-Copy)<br/>Raw .tfstate JSON · Plans · Workdirs · Configs<br/>Optional TF Binary Cache · Archived Logs · Audit JSONL"]
+        SS["Secrets Store (v1.0 single active slot)<br/>PQ_KEK_PRIV_V1 (X-Wing: ML-KEM-768 + X25519)<br/>v1.1 rotation-ready via pq_kek_id"]
         D1["D1 (withSession)<br/>Org/RBAC/Dir/VarSet Index"]
     end
 
@@ -198,7 +198,7 @@ export interface RunnerProvider {
 
 ### 3.1 `cloudflare.config.ts` Container Declaration
 
-Using `@cloudflare/config` (`cf` CLI v1.1+) with **`schedulingPolicy: "durable-object"`** allows a single `RunnerDO` class to dynamically select from a multi-version map of `linux/amd64` Terraform `>1.17` images and per-workspace instance tiers without deploying separate Worker classes per version:
+Using `@cloudflare/config` (`cf` CLI v1.1+) with **`schedulingPolicy: "durable-object"`**, `tfclone` builds and deploys **ONE single lean runner container image** (`containers/tf-runner/Dockerfile`). Instead of maintaining a static multi-image map (`tf-1.17`, `tf-1.18`, ...) that requires Docker rebuilds and `cf deploy` for every patch release, `RunnerDO` dynamically selects the workspace's `instanceType` (`standard-1` .. `standard-4`) and passes the workspace's pinned `terraform_version` (`>1.17`, e.g., `1.17.2`, `1.18.0`) to `runner-daemon` on startup:
 
 ```typescript
 // cloudflare.config.ts (excerpt)
@@ -208,10 +208,7 @@ export const tfRunner = defineContainer({
   name: "tfclone-runner",
   schedulingPolicy: "durable-object",
   observability: { enabled: true },
-  images: {
-    "tf-1.17": { dockerfile: "./containers/tf-runner/Dockerfile", buildArgs: { TF_VERSION: "1.17.2", TF_SHA256: "<sha256>" } },
-    "tf-1.18": { dockerfile: "./containers/tf-runner/Dockerfile", buildArgs: { TF_VERSION: "1.18.0", TF_SHA256: "<sha256>" } },
-  },
+  dockerfile: "./containers/tf-runner/Dockerfile",
 });
 
 // Inside worker.exports:
@@ -226,37 +223,32 @@ cf deploy --mode production \
   --containers-rollout gradual
 ```
 
-### 3.2 Hardened Multi-Version `linux/amd64` Container Image (`containers/tf-runner/Dockerfile`)
+### 3.2 Single Lean `linux/amd64` Runner Image (`containers/tf-runner/Dockerfile`) & Startup Version Installer
 
 ```dockerfile
 # syntax=docker/dockerfile:1
-FROM --platform=linux/amd64 alpine:3.21 AS tf-fetch
-ARG TF_VERSION=1.17.2
-ARG TF_SHA256
-RUN apk add --no-cache curl unzip \
-  && curl -fsSL "https://releases.hashicorp.com/terraform/${TF_VERSION}/terraform_${TF_VERSION}_linux_amd64.zip" -o /tmp/tf.zip \
-  && echo "${TF_SHA256}  /tmp/tf.zip" | sha256sum -c - \
-  && unzip /tmp/tf.zip -d /usr/local/bin \
-  && chmod 0755 /usr/local/bin/terraform
-
-# Pre-bake read-only filesystem mirror for common org providers (AWS, GCP, Cloudflare, GitHub, Random)
+# Optional: pre-bake read-only filesystem mirror for common org providers (AWS, GCP, Cloudflare, GitHub, Random)
 FROM --platform=linux/amd64 alpine:3.21 AS provider-mirror
-COPY --from=tf-fetch /usr/local/bin/terraform /usr/local/bin/terraform
+ARG MIRROR_TF_VERSION=1.17.2
+RUN apk add --no-cache curl unzip \
+  && curl -fsSL "https://releases.hashicorp.com/terraform/${MIRROR_TF_VERSION}/terraform_${MIRROR_TF_VERSION}_linux_amd64.zip" -o /tmp/tf.zip \
+  && unzip /tmp/tf.zip -d /tmp/bin && chmod 0755 /tmp/bin/terraform
 COPY ./mirror-providers.tf /tmp/mirror/main.tf
 RUN cd /tmp/mirror \
-  && terraform providers mirror -platform=linux_amd64 /opt/tf/provider-mirror
+  && /tmp/bin/terraform providers mirror -platform=linux_amd64 /opt/tf/provider-mirror
 
 FROM --platform=linux/amd64 alpine:3.21
-RUN apk add --no-cache ca-certificates git openssh-client zstd tar
-COPY --from=tf-fetch /usr/local/bin/terraform /usr/local/bin/terraform
+RUN apk add --no-cache ca-certificates curl unzip gnupg git openssh-client zstd tar
 COPY --from=provider-mirror /opt/tf/provider-mirror /opt/tf/provider-mirror
+COPY ./hashicorp-release-key.asc /opt/tf/hashicorp-release-key.asc
 COPY ./terraform.tfrc /opt/tf/terraform.tfrc
 COPY ./bin/runner-daemon /usr/local/bin/runner-daemon
 
-# Root-owned read-only binaries & provider mirror; unprivileged UID 10001 runtime user
-RUN chmod -R a-w /opt/tf/provider-mirror /opt/tf/terraform.tfrc \
+# Root-owned read-only signing key, provider mirror & daemon; unprivileged UID 10001 runtime user
+RUN gpg --batch --no-default-keyring --keyring /opt/tf/hashicorp.gpg --import /opt/tf/hashicorp-release-key.asc \
+  && chmod -R a-w /opt/tf/provider-mirror /opt/tf/terraform.tfrc /opt/tf/hashicorp.gpg \
   && adduser -D -u 10001 -h /work runner \
-  && mkdir -p /work/run /work/cache && chown -R runner:runner /work && chmod 0700 /work
+  && mkdir -p /work/run /work/cache /work/bin && chown -R runner:runner /work && chmod 0700 /work
 
 USER runner
 WORKDIR /work
@@ -271,6 +263,18 @@ EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/runner-daemon"]
 ```
 
+#### Startup Terraform Installation, Integrity Verification & Cold-Start Tradeoff
+
+On every phase startup (`POST http://container/execute`), before running `terraform init`:
+1. **Strict Version Guard:** `runner-daemon` validates `spec.terraformVersion` against strict semver (`>1.17`, e.g., `1.17.2`, `1.18.0`; rejects path traversal or `<1.17` versions).
+2. **Trusted Download (HashiCorp Releases or Optional R2 Binary Cache):**
+   - By default, downloads `terraform_<ver>_linux_amd64.zip`, `terraform_<ver>_SHA256SUMS`, and `terraform_<ver>_SHA256SUMS.sig` from HashiCorp's trusted release repository (`https://releases.hashicorp.com/terraform/<ver>/...`) or a configured trusted mirror URL.
+   - **Optional R2 Binary Cache (`ARTIFACTS_BUCKET`):** When enabled, `RunnerDO` passes a short-lived signed Worker relay URL pointing to `ARTIFACTS_BUCKET` (`tf-binaries/<ver>/terraform_<ver>_linux_amd64.zip`, populated lazily on first fetch by the control plane) so the container pulls from Cloudflare's edge network with zero R2 credentials inside the microVM.
+3. **Mandatory Cryptographic Integrity Check:** Before unzipping or executing, `runner-daemon` verifies:
+   - The detached GPG signature (`terraform_<ver>_SHA256SUMS.sig`) against the read-only baked HashiCorp release signing keyring (`/opt/tf/hashicorp.gpg`), AND
+   - The SHA-256 digest of `terraform_<ver>_linux_amd64.zip` against the verified `terraform_<ver>_SHA256SUMS` manifest.
+   - Any checksum or signature mismatch aborts the phase immediately (`infra_error`) without unpacking or executing the binary.
+4. **Explicit Tradeoff:** Installing Terraform on startup adds **~1–3 seconds** to phase cold start (mitigated to sub-second when the optional R2 binary cache in `ARTIFACTS_BUCKET` is enabled), in exchange for **maximum version flexibility**: workspaces can pin or upgrade to any Terraform `>1.17` release immediately with **zero container image rebuilds and zero `cf deploy` rollouts**.
 - **Baseline Sizing:** Default `instanceType` is **`standard-1`** (`0.5 vCPU`, **`4 GiB RAM`**, `8 GB` ephemeral disk) — sufficient for large providers (`hashicorp/aws` alone exceeds 300 MiB RSS). Workspaces can override up to `standard-4` (`4 vCPU`, `12 GiB RAM`, `20 GB` disk).
 - **Provider Mirror (`terraform.tfrc`):** Configures `filesystem_mirror { path = "/opt/tf/provider-mirror" }` with `direct {}` fallback, cutting `terraform init` cold start from ~15s to `<2s`.
 
@@ -364,14 +368,13 @@ export class RunnerDO extends Container<Env> {
     this.ensureSchema();
     this.upsertReceipt(spec.runId, spec.phase, "preparing");
 
-    const imageKey = resolveImageKey(spec.terraformVersion); // e.g. "tf-1.17"
     const runStub = this.ctx.exports.RunDO.getByName(spec.runId);
 
-    // 1. Boot isolated microVM with exact pinned image & workspace instance tier
+    // 1. Boot isolated microVM using the single lean tf-runner image & workspace instance tier
+    //    (runner-daemon downloads & SHA-256/signature verifies spec.terraformVersion on startup)
     await this.startAndWaitForPorts({
       ports: 8080,
       startOptions: {
-        image: this.ctx.container.images[imageKey],
         instanceType: spec.instanceTier, // baseline "standard-1" (4 GiB)
         enableInternet: true,
         envVars: { ...this.envVars, RUNNER_PHASE: spec.phase },

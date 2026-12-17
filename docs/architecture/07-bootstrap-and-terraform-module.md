@@ -19,13 +19,13 @@ The **Cloudflare Terraform Provider v5** (`cloudflare/cloudflare ~> 5.x`, genera
 | **DNS & Custom Domain** | **Yes** (`cloudflare_dns_record`, `cloudflare_workers_custom_domain`) | **Terraform (`cloudflare`)** | Maps `tf.<domain>` cleanly to the Control Plane Worker. |
 | **Scoped Account API Tokens** | **Yes** (`cloudflare_account_token`) | **Terraform (`cloudflare`)** | Creates non-user-owned, least-privilege tokens for future `platform-bootstrap` applies and CI `cf deploy` runs—survives employee offboarding and supports scheduled rotation. |
 | **Secrets Store Vault & Slot Metadata** | **Yes** (`cloudflare_secrets_store`, `cloudflare_secrets_store_secret`) | **Hybrid: Vault via Terraform; Root Seed Value via `cf secrets-store` (or Write-Only `*_wo`)** | **Critical Secret-Hygiene Rule:** Never write the plaintext `PQ_KEK_PRIV_V1` X-Wing master seed into `terraform.tfstate`! Create the Secrets Store vault in Terraform, and populate the 32-byte X-Wing seed out-of-band via `cf secrets-store` during `bootstrap init` (or via a write-only `value_wo` attribute if supported by the exact provider patch) so the state file never contains its own decryption key. |
-| **Worker Code + Static Assets + 8 SQLite DO Migrations + 4 Workflows + `linux/amd64` Container Images** | Partial (`cloudflare_worker` / `cloudflare_worker_version` exist, but do **not** build/push Dockerfiles, bundle TanStack Start assets, or consume `cloudflare.config.ts`) | **`cf deploy`** | `cloudflare.config.ts` (`defineConfig`, `defineContainer`, `ctx.exports`, `--durable-objects-code-update-mode=deferred`, `--containers-rollout=gradual`) is the authoritative deploy engine for code & containers. Fighting `cf deploy` with raw `cloudflare_worker_version` HCL creates severe drift and breaks container image builds. |
+| **Worker Code + Static Assets + 8 SQLite DO Migrations + 3 v1.0 Workflows + Single Lean `tf-runner` `linux/amd64` Container Image** | Partial (`cloudflare_worker` / `cloudflare_worker_version` exist, but do **not** build/push Dockerfiles, bundle TanStack Start assets, or consume `cloudflare.config.ts`) | **`cf deploy`** | `cloudflare.config.ts` (`defineConfig`, `defineContainer`, `ctx.exports`, `--durable-objects-code-update-mode=deferred`, `--containers-rollout=gradual`) is the authoritative deploy engine for code & the single lean `tf-runner` image. (Workspaces upgrading Terraform `>1.17` versions never require container rebuilds or `cf deploy`, because `tf-runner` downloads and SHA-256/signature-verifies the pinned Terraform binary on startup.) |
 | **D1 SQL Schema Migrations** | No | **`cf d1 migrations apply`** (invoked during `bootstrap` & CI release pipeline) | Keeps SQL schema evolution transactional and versioned alongside Worker releases. |
 
 ### 1.2 Key Architectural Takeaway
 **Separate Infrastructure & Org Config (Terraform) from Application Code & Container Releases (`cf deploy`):**
 - **Terraform** is the single source of truth for **stateful Cloudflare resources, Zero Trust Access policies, scoped API tokens, Projects, Teams, RBAC, Variable Sets, OIDC templates, GitHub repo bindings, and Workspaces**.
-- **`cf deploy`** ships immutable Worker + Static Assets + Terraform `>1.17` Container image releases from `cloudflare.config.ts`.
+- **`cf deploy`** ships immutable Worker + Static Assets + single lean `tf-runner` (`linux/amd64`) Container releases from `cloudflare.config.ts` (new Terraform `>1.17` releases require zero container rebuilds or `cf deploy` because `tf-runner` installs and verifies the pinned binary on startup).
 
 ---
 
@@ -490,11 +490,21 @@ module "payments_aws_roles" {
 
 ---
 
-## 4. Governance Model: What Lives in `bootstrap` vs. Workspace Factories vs. Runtime?
+## 4. Governance Model: What Lives in `bootstrap` vs. Workspace Factories vs. Web UI / Runtime?
+
+### 4.1 Explicit Project & Workspace Management Policy
+
+**Projects and Workspaces can be created, edited, and moved either:**
+1. **Declaratively in Terraform** (`platform-bootstrap` or per-project Workspace Factory workspaces via `hashicorp/tfe`), **OR**
+2. **Interactively via the Web UI or `/api/v2/*` API.**
+
+Both workflows are first-class citizens in v1.0 — the Web UI does **not** lock out Project or Workspace CRUD. When a Project or Workspace is managed declaratively by Terraform (`managed_by_iac = true`), the Web UI displays a clear **`"IaC-Managed"`** badge to signal declarative ownership and discourage accidental out-of-band console edits.
+
+### 4.2 Recommended 3-Tier Ownership Split
 
 A critical operational question for any self-hosted Terraform Cloud is: **Should literally everything live in the `bootstrap` repo?**
 
-**No — putting users, ephemeral tokens, and 200 application workspaces into a single `bootstrap` state file creates merge bottlenecks and secret leakage.** Instead, use a clean **3-Tier Ownership Model**:
+**No — putting users, ephemeral tokens, and 200 application workspaces into a single `bootstrap` state file creates merge bottlenecks and secret leakage.** Instead, organizations that want declarative governance can adopt a clean **3-Tier Ownership Model** (while still retaining full Web UI / `/api/v2/*` creation and management whenever needed):
 
 | Tier | Owned By | What Belongs Here | UI Edit Behavior |
 | --- | --- | --- | --- |
@@ -526,7 +536,7 @@ Because the `tfclone` control plane does not exist yet on Minute 0, Phase 1 exec
    cf secrets-store secret create --store-id "$STORE_ID" --name "tfclone-pq-kek-priv-v1" --value-file "$SEED_FILE"
    # Apply initial D1 schema & seed org + public PQ key + 2-hour one-time `tfc_boot_` token
    cf d1 migrations apply tfclone-org-db --remote
-   # Build linux/amd64 tf-1.17 container, bundle TanStack Start UI, deploy Worker + 8 Noun DOs + 4 Workflows
+   # Build single lean linux/amd64 tf-runner container, bundle TanStack Start UI, deploy Worker + 8 Noun DOs + 3 v1.0 Workflows
    cf deploy --mode production
    ```
 4. **Pass 1C — Configure the Running Service (`hashicorp/tfe` + Admin API):**
@@ -558,7 +568,9 @@ Because the `tfclone` control plane does not exist yet on Minute 0, Phase 1 exec
    ```
 3. Push `my-org-tf-platform` to GitHub (`main`), open a test PR, and verify a **zero-change speculative plan** runs inside a Cloudflare Container with live commit status checks. From this point onward, every platform change flows through GitHub PRs and human-approved applies.
 
-### Phase 3 — Break-Glass Recovery (Total Control-Plane or Access Lockout)
+### Phase 3 — Break-Glass Recovery (Total Control-Plane or Access Lockout — Operator CLI / Runbook Only)
+
+> **UI Boundary:** Break-Glass R2 recovery is strictly an **operator CLI and runbook procedure** — it is never surfaced in the Web UI (the Organization `General` screen displays only simple `Local Bootstrap` vs `Cutover` status).
 
 If a bad Cloudflare Access policy or Worker deploy ever locks out all administrators:
 1. Retrieve the offline escrowed 32-byte `PQ_KEK_PRIV_Vx` X-Wing seed from the hardware vault and Cloudflare R2 S3 credentials.

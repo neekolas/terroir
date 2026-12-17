@@ -650,21 +650,33 @@ sequenceDiagram
 
 ### 6.3 `RepoDO` SQLite Schema & Responsibilities
 
-`RepoDO` maintains strictly bounded operational tables (never storing raw webhook bodies in SQLite or D1):
+`RepoDO` maintains strictly bounded operational tables (never storing raw webhook bodies in SQLite or D1), cleanly separating internal ingress deduplication from the simplified Web UI / API delivery log:
 
 ```sql
 -- RepoDO SQLite schema (one DO instance per "owner/repo")
-CREATE TABLE IF NOT EXISTS deliveries (
-  delivery_id TEXT PRIMARY KEY,
-  event_type TEXT NOT NULL,
-  action TEXT,
-  commit_sha TEXT,
-  pr_number INTEGER,
-  r2_archive_key TEXT NOT NULL,
-  matched_workspace_count INTEGER NOT NULL DEFAULT 0,
+
+-- Internal ingress idempotency table ONLY (delivery_id is NEVER exposed in Web UI delivery logs)
+CREATE TABLE IF NOT EXISTS webhook_dedup (
+  delivery_id TEXT PRIMARY KEY,          -- Internal X-GitHub-Delivery UUID deduplication
   received_at INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_webhook_dedup_received ON webhook_dedup(received_at);
+
+-- Simplified Webhook Delivery Log exposed to Web UI / API:
+-- Strictly lean fields: timestamp, repo/event, matched workspace, triggered run, status, latency.
+-- Signature digests, delivery IDs, and changed-file lists are intentionally NOT stored or exposed here.
+CREATE TABLE IF NOT EXISTS webhook_delivery_log (
+  log_id TEXT PRIMARY KEY,               -- ULID
+  received_at INTEGER NOT NULL,          -- Timestamp (epoch ms)
+  repo_full_name TEXT NOT NULL,          -- e.g. "acme/infra-network"
+  event_type TEXT NOT NULL,              -- e.g. "pull_request.opened", "push"
+  matched_workspace_id TEXT,             -- Matched workspace ID (NULL if none)
+  matched_workspace_name TEXT,           -- Matched workspace display name
+  triggered_run_id TEXT,                 -- Triggered run ID (NULL if ignored/rejected)
+  status TEXT NOT NULL,                  -- queued | ignored | rejected | error
+  latency_ms INTEGER NOT NULL            -- End-to-end ingress processing latency
 );
-CREATE INDEX IF NOT EXISTS idx_deliveries_received ON deliveries(received_at);
+CREATE INDEX IF NOT EXISTS idx_webhook_log_received ON webhook_delivery_log(received_at DESC);
 
 CREATE TABLE IF NOT EXISTS bound_workspaces (
   workspace_id TEXT PRIMARY KEY,
@@ -703,7 +715,7 @@ CREATE TABLE IF NOT EXISTS pr_comments (
 );
 ```
 
-- **Rolling Retention:** A periodic `RepoDO` alarm (daily) prunes `deliveries` rows older than 30 days and `commit_statuses`/`pr_comments` older than 90 days; the permanent immutable webhook archive remains in R2 under `webhooks/<owner>/<repo>/<yyyy>/<mm>/<dd>/<deliveryId>.json.gz` (subject to R2 bucket lifecycle policy).
+- **Rolling Retention & Simplified UI Contract:** A periodic `RepoDO` alarm (daily) prunes `webhook_dedup` and `webhook_delivery_log` rows older than 30 days and `commit_statuses`/`pr_comments` older than 90 days; optional permanent webhook archives remain in R2 under `webhooks/<owner>/<repo>/<yyyy>/<mm>/<dd>/<deliveryId>.json.gz` (subject to R2 bucket lifecycle policy). The Web UI `GitHub` delivery log API returns **only** `{ timestamp, repo, event, matchedWorkspace, triggeredRun, status, latencyMs }` — never exposing signature digests, delivery IDs, or changed-file lists.
 
 ### 6.4 Branch & Path Filtering Rules
 

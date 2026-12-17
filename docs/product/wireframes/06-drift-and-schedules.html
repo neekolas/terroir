@@ -48,8 +48,8 @@
       <div class="max-w-[1440px] mx-auto flex flex-wrap items-start justify-between gap-4">
         <div>
           <div class="flex items-center gap-2.5 flex-wrap">
-            <h1 class="text-[17px] font-semibold tracking-tight text-primary m-0">Drift Detection &amp; Workflow Schedules</h1>
-            <span class="badge badge-neutral font-mono">Cloudflare Workflows · schedules</span>
+            <h1 class="text-[17px] font-semibold tracking-tight text-primary m-0">Drift Detection &amp; Schedules</h1>
+            <span class="badge badge-neutral">Scheduled checks</span>
           </div>
           <p class="text-[12px] text-secondary mt-1 mb-0">
             Non-locking <span class="font-mono text-primary">-refresh-only</span> drift sweeps and scheduled plans. Known drift persists across errored checks; schedules auto-pause after consecutive failures.
@@ -103,11 +103,11 @@
           <button onclick="setHealthFilter('all')" class="text-left rounded-lg bg-surface border border-subtle hover:border-[var(--border-strong)] px-4 py-3 cursor-pointer transition-colors">
             <div class="flex items-center justify-between">
               <span class="text-[11px] text-muted uppercase tracking-wider font-medium">Active Schedules</span>
-              <span class="badge badge-green !py-0 !px-1.5 !text-[10px] font-mono">Workflows</span>
+              <span class="badge badge-green !py-0 !px-1.5 !text-[10px]">Scheduled</span>
             </div>
             <div class="flex items-baseline gap-2 mt-1.5">
               <span id="kpi-schedules" class="text-[20px] font-semibold font-mono tabular-nums text-primary">12</span>
-              <span class="text-[11.5px] text-secondary">native cron triggers</span>
+              <span class="text-[11.5px] text-secondary">recurring checks</span>
             </div>
           </button>
         </section>
@@ -124,7 +124,7 @@
                 <span class="badge badge-red font-mono">5/5 consecutive failures</span>
               </div>
               <p class="text-[12px] text-secondary mt-0.5 mb-0">
-                Last failure: <span class="font-mono text-primary">GCP Workload Identity token audience mismatch</span>. Circuit breaker halted container runs to prevent burn; resume after fixing OIDC config.
+                Last failure: <span class="font-mono text-primary">GCP Workload Identity token audience mismatch</span>. Circuit breaker paused scheduled runs to prevent repeated errors; resume after fixing OIDC config.
               </p>
             </div>
           </div>
@@ -185,7 +185,7 @@
     <div class="w-full max-w-[520px] mx-4 rounded-xl bg-surface border border-strong shadow-2xl overflow-hidden" onclick="event.stopPropagation()">
       <div class="px-5 py-3.5 border-b border-subtle flex items-center justify-between">
         <div>
-          <h3 class="text-[14px] font-semibold text-primary m-0">Edit Workflow Schedule</h3>
+          <h3 class="text-[14px] font-semibold text-primary m-0">Edit Schedule</h3>
           <p id="sched-modal-ws" class="text-[11.5px] font-mono text-emerald-400 m-0 mt-0.5"></p>
         </div>
         <button onclick="closeEditScheduleModal()" class="text-muted hover:text-primary bg-transparent border-0 cursor-pointer text-[16px]">&times;</button>
@@ -195,7 +195,7 @@
         <div class="flex items-center justify-between p-3 rounded-lg bg-elevated border border-subtle">
           <div>
             <div class="text-[12.5px] font-medium text-primary">Schedule Enabled</div>
-            <div class="text-[11px] text-muted">Managed by Cloudflare Workflow native cron trigger</div>
+            <div class="text-[11px] text-muted">Runs automatically on the configured UTC cron schedule</div>
           </div>
           <label class="inline-flex items-center gap-2 cursor-pointer">
             <input id="sched-enabled" type="checkbox" class="accent-emerald-500 w-4 h-4" />
@@ -515,7 +515,7 @@
     }
 
     function runNow(project, ws) {
-      showToast(`Dispatched Cloudflare Workflow drift check (-refresh-only) for ${project}/${ws}`, 'neutral');
+      showToast(`Started scheduled check (-refresh-only) for ${project}/${ws}`, 'neutral');
     }
 
     function runAllDriftChecks() {
@@ -530,7 +530,7 @@
       w.enabled = true;
       w.lastCheck = 'Resumed · queued';
       renderTable();
-      showToast(`Resumed Workflow schedule for ${w.project}/${w.name} (failure counter reset to 0/${w.threshold})`, 'green');
+      showToast(`Resumed schedule for ${w.project}/${w.name} (failure counter reset to 0/${w.threshold})`, 'green');
     }
 
     function openEditScheduleModal(id) {
@@ -584,7 +584,7 @@
       }
       closeEditScheduleModal();
       renderTable();
-      showToast(`Updated Cloudflare Workflow schedule for ${w.project}/${w.name} (${cron})`, 'green');
+      showToast(`Updated schedule for ${w.project}/${w.name} (${cron})`, 'green');
     }
 
     document.addEventListener('DOMContentLoaded', () => {

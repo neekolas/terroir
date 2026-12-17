@@ -98,11 +98,11 @@
         <section class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div class="space-y-1.5 min-w-0">
             <div class="flex flex-wrap items-center gap-2">
-              <a href="./01-overview-workspaces.html?project=core-networking" class="font-mono text-[12px] text-muted hover:text-primary no-underline">core-networking</a>
+              <a id="header-project-link" href="./01-overview-workspaces.html?project=core-networking" class="font-mono text-[12px] text-muted hover:text-primary no-underline">core-networking</a>
               <span class="text-muted">/</span>
-              <h1 class="text-[19px] font-semibold tracking-tight text-primary">prod-us-east-1</h1>
-              <span class="badge badge-neutral font-mono">tf 1.17.2</span>
-              <span class="badge badge-neutral font-mono">remote</span>
+              <h1 id="header-ws-name" class="text-[19px] font-semibold tracking-tight text-primary">prod-us-east-1</h1>
+              <span id="header-tf-badge" class="badge badge-neutral font-mono">Terraform 1.17.2</span>
+              <span id="header-mode-badge" class="badge badge-neutral font-mono">remote</span>
               <button
                 id="lock-status-btn"
                 onclick="openLockModal()"
@@ -112,18 +112,23 @@
                 <span id="lock-status-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
                 <span id="lock-status-text">Unlocked</span>
               </button>
+              <span id="header-iac-badge" class="badge badge-blue font-mono !text-[10.5px]" title="Managed via platform-bootstrap Terraform">IaC-managed</span>
             </div>
 
-            <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-secondary">
+            <p id="header-ws-desc" class="text-[12.5px] text-secondary m-0">
+              Primary AWS VPC, Transit Gateway, and edge ingress networking for US East production.
+            </p>
+
+            <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12px] text-secondary pt-0.5">
               <span class="font-mono">VCS: <span class="text-primary">acme/infra-network@main</span></span>
-              <span class="font-mono text-muted">dir: envs/prod/us-east-1</span>
-              <span class="font-mono text-muted">State: Serial #142 (R2 AES-256-GCM)</span>
-              <span id="header-autoapply-tag" class="font-mono text-muted">Apply: Manual gate</span>
+              <span class="font-mono text-muted">dir: <span id="header-workdir-text">envs/prod/us-east-1</span></span>
+              <div id="header-tags-list" class="flex flex-wrap items-center gap-1"></div>
             </div>
           </div>
 
           <!-- Header Actions -->
-          <div class="flex items-center gap-2 shrink-0">
+          <div class="flex flex-wrap items-center gap-2 shrink-0">
+            <button onclick="switchWorkspaceTab('settings')" class="btn-secondary !text-[12px]">Edit Workspace</button>
             <button onclick="openLockModal()" class="btn-secondary !text-[12px]">Lock / Force-Unlock</button>
 
             <div class="relative">
@@ -157,8 +162,8 @@
             <span class="w-2 h-2 rounded-full bg-amber-400 shrink-0 mt-1.5 sm:mt-0"></span>
             <div class="text-[12.5px] min-w-0">
               <span class="font-semibold text-primary">2 resources drifted</span>
-              <span class="text-secondary"> · Checked 12m ago via Workflow cron · </span>
-              <span class="font-mono text-[11.5px] text-secondary">aws_security_group.ingress_edge, cloudflare_r2_bucket_lifecycle.state_backups</span>
+              <span class="text-secondary"> · Checked 12m ago via scheduled check · </span>
+              <span class="font-mono text-[11.5px] text-secondary">aws_security_group.ingress_edge, aws_s3_bucket_lifecycle_configuration.backup_archive</span>
             </div>
           </div>
           <div class="flex items-center gap-2 shrink-0">
@@ -207,7 +212,7 @@
               <div class="p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div class="space-y-1.5 min-w-0">
                   <div class="text-[13.5px] font-medium text-primary truncate">
-                    PR #482 · feat: add r2 backup lifecycle
+                    PR #482 · feat: add backup lifecycle policy
                   </div>
                   <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-secondary">
                     <span class="font-mono">a4f8c1d</span>
@@ -215,7 +220,7 @@
                     <span>·</span>
                     <span class="tabular-nums">Plan completed in 18.2s</span>
                     <span>·</span>
-                    <span class="font-mono text-[11.5px] text-muted">step.waitForEvent (0ms idle compute)</span>
+                    <span class="text-muted">Waiting for human approval</span>
                   </div>
                   <div class="flex flex-wrap items-center gap-2 pt-1">
                     <span class="font-mono text-[11.5px] px-2 py-0.5 rounded bg-elevated border border-subtle tabular-nums">
@@ -239,7 +244,7 @@
               <div class="px-4 py-3 border-b border-subtle flex items-center justify-between gap-3">
                 <div>
                   <h2 class="text-[13px] font-semibold text-primary">Active Run Queue</h2>
-                  <p class="text-[11.5px] text-muted">Mutating runs execute strictly FIFO via <code class="font-mono">WorkspaceDO</code> lock; speculative PR plans run concurrently without blocking.</p>
+                  <p class="text-[11.5px] text-muted">Mutating runs execute strictly FIFO while holding the workspace lock; speculative PR plans run concurrently without blocking.</p>
                 </div>
                 <span id="queue-count-badge" class="badge badge-neutral font-mono tabular-nums">3 active</span>
               </div>
@@ -291,7 +296,7 @@
                 <!-- Upstream Node -->
                 <div class="space-y-1">
                   <div class="text-[10.5px] uppercase tracking-wider text-muted font-mono">Upstream source</div>
-                  <a href="./09-github-vcs-and-bootstrap.html" class="dag-node block no-underline text-primary hover:border-strong">
+                  <a href="./11-org-general.html" class="dag-node block no-underline text-primary hover:border-strong">
                     <div class="flex items-center justify-between gap-2">
                       <span class="font-mono text-[11.5px] text-muted">platform-bootstrap</span>
                       <span class="badge badge-green !text-[10px] !py-0">Applied</span>
@@ -312,10 +317,10 @@
                 <!-- Current Workspace Node -->
                 <div class="dag-node current">
                   <div class="flex items-center justify-between gap-2">
-                    <span class="font-mono text-[11px] text-emerald-400">core-networking · current</span>
+                    <span id="dag-current-project" class="font-mono text-[11px] text-emerald-400">core-networking · current</span>
                     <span class="badge badge-amber !text-[10px] !py-0">Awaiting</span>
                   </div>
-                  <div class="font-semibold text-[13px] text-primary mt-0.5">prod-us-east-1</div>
+                  <div id="dag-current-name" class="font-semibold text-[13px] text-primary mt-0.5">prod-us-east-1</div>
                   <div class="text-[11px] text-muted font-mono mt-1">serial #142 -&gt; pending #143</div>
                 </div>
 
@@ -351,27 +356,31 @@
                         <span class="badge badge-amber !text-[10px] !py-0 font-mono">drifted</span>
                       </div>
                       <div class="font-medium text-[12.5px] mt-0.5">prod-analytics</div>
-                      <div class="text-[11px] text-muted mt-0.5">Reads <code class="font-mono">r2_backup_bucket_arn</code></div>
+                      <div class="text-[11px] text-muted mt-0.5">Reads <code class="font-mono">backup_bucket_arn</code></div>
                     </a>
                   </div>
                 </div>
               </div>
             </section>
 
-            <!-- Runtime & Governance Summary Card -->
+            <!-- Workspace Summary Card -->
             <section class="border border-subtle rounded-lg bg-surface overflow-hidden">
               <div class="px-4 py-3 border-b border-subtle flex items-center justify-between">
-                <h2 class="text-[13px] font-semibold text-primary">Workspace Runtime</h2>
-                <button onclick="switchWorkspaceTab('settings')" class="text-[11.5px] text-secondary hover:text-primary bg-transparent border-0 cursor-pointer">Configure -&gt;</button>
+                <h2 class="text-[13px] font-semibold text-primary">Workspace Summary</h2>
+                <button onclick="switchWorkspaceTab('settings')" class="text-[11.5px] text-secondary hover:text-primary bg-transparent border-0 cursor-pointer">Edit Settings -&gt;</button>
               </div>
               <dl class="divide-y divide-[var(--border-subtle)] text-[12px]">
                 <div class="px-4 py-2.5 flex items-center justify-between gap-2">
-                  <dt class="text-muted">Container Profile</dt>
-                  <dd class="font-mono text-primary">standard-1 · linux/amd64</dd>
+                  <dt class="text-muted">Terraform Version</dt>
+                  <dd id="runtime-tf-ver" class="font-mono text-primary">1.17.2</dd>
                 </div>
                 <div class="px-4 py-2.5 flex items-center justify-between gap-2">
-                  <dt class="text-muted">State Encryption</dt>
-                  <dd class="font-mono text-primary">R2 AES-256-GCM · KEK_V2</dd>
+                  <dt class="text-muted">Execution Mode</dt>
+                  <dd id="runtime-exec-mode" class="font-mono text-primary">Remote</dd>
+                </div>
+                <div class="px-4 py-2.5 flex items-center justify-between gap-2">
+                  <dt class="text-muted">State Storage</dt>
+                  <dd class="font-mono text-primary">Encrypted · Serial #142</dd>
                 </div>
                 <div class="px-4 py-2.5 flex items-center justify-between gap-2">
                   <dt class="text-muted">Drift Schedule</dt>
@@ -391,49 +400,155 @@
           </div>
         </div>
 
-        <!-- TAB PANEL 2: INLINE INTERACTIVE SETTINGS -->
-        <div id="panel-settings" class="hidden max-w-[820px] space-y-5">
-          <section class="border border-subtle rounded-lg bg-surface overflow-hidden">
-            <div class="px-5 py-3.5 border-b border-subtle flex items-center justify-between">
-              <div>
-                <h2 class="text-[13.5px] font-semibold text-primary">Execution &amp; Working Directory</h2>
-                <p class="text-[12px] text-muted">Controls how runs are scheduled in Cloudflare Containers and where Terraform invokes.</p>
+        <!-- TAB PANEL 2: INTERACTIVE WORKSPACE SETTINGS -->
+        <div id="panel-settings" class="hidden max-w-[840px] space-y-5">
+
+          <!-- IaC-Managed Notice Banner -->
+          <section id="iac-managed-notice" class="rounded-lg border border-blue-500/35 bg-blue-500/[0.07] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div class="space-y-0.5 min-w-0">
+              <div class="flex items-center gap-2 flex-wrap">
+                <span class="badge badge-blue font-mono !text-[10.5px]">IaC-Managed</span>
+                <span class="text-[12.5px] font-medium text-primary">Managed via <code class="font-mono">platform-bootstrap</code> Terraform — UI edits may be overwritten on next apply.</span>
               </div>
-              <span class="badge badge-neutral font-mono">WorkspaceDO config</span>
+              <p class="text-[11.5px] text-secondary m-0">
+                Both UI editing and Terraform (<code class="font-mono">tfe_workspace</code>) are supported. For permanent changes on IaC-managed workspaces, mirror updates in your bootstrap repository.
+              </p>
+            </div>
+            <button type="button" onclick="toggleIacNoticePreview()" class="btn-secondary !py-1 !text-[11.5px] shrink-0">
+              Switch to UI-only mode
+            </button>
+          </section>
+
+          <section id="ui-managed-notice" class="hidden rounded-lg border border-subtle bg-surface px-4 py-2.5 flex items-center justify-between gap-3 text-[12px] text-secondary">
+            <div>
+              <span class="badge badge-neutral font-mono !text-[10.5px] mr-1.5">UI-Managed</span>
+              <span>Settings edited here take effect immediately and can also be imported into Terraform at any time.</span>
+            </div>
+            <button type="button" onclick="toggleIacNoticePreview()" class="btn-secondary !py-1 !text-[11.5px] shrink-0">
+              Preview IaC-managed notice
+            </button>
+          </section>
+
+          <!-- Card 1: General Workspace Settings -->
+          <section class="border border-subtle rounded-lg bg-surface overflow-hidden">
+            <div class="px-5 py-3.5 border-b border-subtle flex items-center justify-between gap-3">
+              <div>
+                <h2 class="text-[13.5px] font-semibold text-primary">General</h2>
+                <p class="text-[12px] text-muted">Rename workspace, move between projects, manage tags, description, and pinned Terraform version.</p>
+              </div>
+              <span id="settings-mgmt-pill" class="badge badge-blue font-mono !text-[10.5px]">IaC-managed</span>
             </div>
 
             <div class="p-5 space-y-4">
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label class="block text-[12px] font-medium text-primary mb-1.5">Execution Mode</label>
-                  <select id="set-exec-mode" class="w-full px-3 py-2 rounded-md bg-canvas border border-strong text-[12.5px] text-primary outline-none">
-                    <option value="remote" selected>Remote (Cloudflare Containers + RunWorkflow)</option>
-                    <option value="local">Local (Encrypted R2 State &amp; Locking only)</option>
-                  </select>
+                  <label for="set-ws-name" class="block text-[12px] font-medium text-primary mb-1.5">Workspace Name</label>
+                  <input
+                    id="set-ws-name"
+                    type="text"
+                    value="prod-us-east-1"
+                    class="w-full px-3 py-2 rounded-md bg-canvas border border-strong text-[12.5px] font-mono text-primary outline-none focus:border-emerald-500/60"
+                  />
+                  <p class="text-[11px] text-muted mt-1">Lowercase letters, numbers, and hyphens. Unique within project.</p>
                 </div>
+
                 <div>
-                  <label class="block text-[12px] font-medium text-primary mb-1.5">Terraform Version</label>
-                  <select id="set-tf-ver" class="w-full px-3 py-2 rounded-md bg-canvas border border-strong text-[12.5px] font-mono text-primary outline-none">
-                    <option value="1.17.2" selected>1.17.2</option>
-                    <option value="1.17.1">1.17.1</option>
-                    <option value="1.17.0">1.17.0</option>
+                  <label for="set-ws-project" class="block text-[12px] font-medium text-primary mb-1.5">Project</label>
+                  <select
+                    id="set-ws-project"
+                    class="w-full px-3 py-2 rounded-md bg-canvas border border-strong text-[12.5px] font-mono text-primary outline-none focus:border-emerald-500/60 cursor-pointer"
+                  >
+                    <option value="core-networking" selected>core-networking</option>
+                    <option value="data-platform">data-platform</option>
+                    <option value="product-api">product-api</option>
+                    <option value="platform-bootstrap">platform-bootstrap</option>
                   </select>
+                  <p class="text-[11px] text-muted mt-1">Moving projects updates inherited Variable Sets and Project RBAC.</p>
                 </div>
               </div>
 
               <div>
-                <label class="block text-[12px] font-medium text-primary mb-1.5">Working Directory</label>
+                <label for="set-ws-desc" class="block text-[12px] font-medium text-primary mb-1.5">Description</label>
                 <input
-                  id="set-workdir"
+                  id="set-ws-desc"
                   type="text"
-                  value="envs/prod/us-east-1"
-                  class="w-full px-3 py-2 rounded-md bg-canvas border border-strong text-[12.5px] font-mono text-primary outline-none"
+                  value="Primary AWS VPC, Transit Gateway, and edge ingress networking for US East production."
+                  placeholder="Briefly describe what infrastructure this workspace manages..."
+                  class="w-full px-3 py-2 rounded-md bg-canvas border border-strong text-[12.5px] text-primary placeholder:text-muted outline-none focus:border-emerald-500/60"
                 />
-                <p class="text-[11px] text-muted mt-1">Relative path inside <code class="font-mono">acme/infra-network</code> where Terraform runs.</p>
               </div>
+
+              <div>
+                <label class="block text-[12px] font-medium text-primary mb-1.5">Tags</label>
+                <p class="text-[11.5px] text-muted mb-2">Organize and filter workspaces across projects using tags.</p>
+                <div id="settings-tag-chips" class="flex flex-wrap items-center gap-1.5 mb-2.5"></div>
+                <div class="flex items-center gap-2">
+                  <input
+                    id="new-tag-input"
+                    type="text"
+                    placeholder="Add tag (e.g. tier-1, pci, aws)..."
+                    class="flex-1 px-3 py-1.5 rounded-md bg-canvas border border-strong text-[12px] font-mono text-primary placeholder:text-muted outline-none focus:border-emerald-500/60"
+                  />
+                  <button type="button" onclick="addWorkspaceTag()" class="btn-secondary !py-1.5 !text-[12px]">Add Tag</button>
+                </div>
+              </div>
+
+              <div class="max-w-[360px]">
+                <label for="set-tf-ver" class="block text-[12px] font-medium text-primary mb-1.5">Terraform Version</label>
+                <input
+                  id="set-tf-ver"
+                  type="text"
+                  list="tf-version-suggestions"
+                  value="1.17.2"
+                  placeholder="e.g. 1.17.2"
+                  class="w-full px-3 py-2 rounded-md bg-canvas border border-strong text-[12.5px] font-mono text-primary outline-none focus:border-emerald-500/60"
+                />
+                <datalist id="tf-version-suggestions">
+                  <option value="1.17.2"></option>
+                  <option value="1.17.1"></option>
+                  <option value="1.17.0"></option>
+                  <option value="1.18.0"></option>
+                </datalist>
+                <p class="text-[11px] text-muted mt-1">Supports any pinned version &gt;1.17. Installed on startup from trusted release repository.</p>
+              </div>
+            </div>
+
+            <div class="px-5 py-3.5 border-t border-subtle bg-elevated/30 flex items-center justify-end">
+              <button type="button" onclick="saveGeneralSettings()" class="btn-accent">Save General Settings</button>
             </div>
           </section>
 
+          <!-- Card 2: Execution & Working Directory -->
+          <section class="border border-subtle rounded-lg bg-surface overflow-hidden">
+            <div class="px-5 py-3.5 border-b border-subtle">
+              <h2 class="text-[13.5px] font-semibold text-primary">Execution &amp; Working Directory</h2>
+              <p class="text-[12px] text-muted">Controls how runs execute and which directory Terraform uses inside your repository.</p>
+            </div>
+
+            <div class="p-5 space-y-4">
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label for="set-exec-mode" class="block text-[12px] font-medium text-primary mb-1.5">Execution Mode</label>
+                  <select id="set-exec-mode" class="w-full px-3 py-2 rounded-md bg-canvas border border-strong text-[12.5px] text-primary outline-none cursor-pointer">
+                    <option value="remote" selected>Remote (Managed runs &amp; OIDC)</option>
+                    <option value="local">Local (Encrypted state &amp; locking only)</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="set-workdir" class="block text-[12px] font-medium text-primary mb-1.5">Working Directory</label>
+                  <input
+                    id="set-workdir"
+                    type="text"
+                    value="envs/prod/us-east-1"
+                    class="w-full px-3 py-2 rounded-md bg-canvas border border-strong text-[12.5px] font-mono text-primary outline-none focus:border-emerald-500/60"
+                  />
+                </div>
+              </div>
+              <p class="text-[11px] text-muted m-0">Relative path inside <code class="font-mono">acme/infra-network</code> where Terraform runs.</p>
+            </div>
+          </section>
+
+          <!-- Card 3: VCS Triggers & Auto-Apply -->
           <section class="border border-subtle rounded-lg bg-surface overflow-hidden">
             <div class="px-5 py-3.5 border-b border-subtle">
               <h2 class="text-[13.5px] font-semibold text-primary">VCS Triggers &amp; Auto-Apply</h2>
@@ -444,7 +559,7 @@
               <div class="flex items-center justify-between p-3.5 rounded-md bg-elevated/40 border border-subtle">
                 <div class="pr-4">
                   <div class="text-[12.5px] font-medium text-primary">Auto-apply on merge to <code class="font-mono">main</code></div>
-                  <div class="text-[11.5px] text-muted mt-0.5">When disabled, mutating runs pause at <code class="font-mono">step.waitForEvent</code> for manual approval.</div>
+                  <div class="text-[11.5px] text-muted mt-0.5">When disabled, mutating runs pause after plan for manual confirmation.</div>
                 </div>
                 <button type="button" id="set-autoapply-switch" onclick="toggleSettingsAutoApply()" class="switch-track" aria-pressed="false">
                   <span class="switch-thumb"></span>
@@ -469,7 +584,7 @@
                   <input
                     id="new-prefix-input"
                     type="text"
-                    placeholder="e.g. modules/r2-lifecycle/"
+                    placeholder="e.g. modules/backup-lifecycle/"
                     class="flex-1 px-3 py-1.5 rounded-md bg-canvas border border-strong text-[12px] font-mono text-primary placeholder:text-muted outline-none"
                   />
                   <button type="button" onclick="addTriggerPrefix()" class="btn-secondary !py-1.5 !text-[12px]">Add Prefix</button>
@@ -477,9 +592,25 @@
               </div>
             </div>
 
-            <div class="px-5 py-3.5 border-t border-subtle bg-elevated/30 flex items-center justify-between">
-              <span class="text-[11.5px] text-muted">Changes audit-logged to D1 &amp; propagated to <code class="font-mono">OrgHubDO</code>.</span>
-              <button type="button" onclick="saveWorkspaceSettings()" class="btn-accent">Save Settings</button>
+            <div class="px-5 py-3.5 border-t border-subtle bg-elevated/30 flex items-center justify-end">
+              <button type="button" onclick="saveExecutionSettings()" class="btn-accent">Save Execution &amp; VCS Settings</button>
+            </div>
+          </section>
+
+          <!-- Card 4: Danger Zone -->
+          <section class="border border-red-500/35 rounded-lg bg-surface overflow-hidden">
+            <div class="px-5 py-3.5 border-b border-red-500/25 bg-red-500/[0.05]">
+              <h2 class="text-[13.5px] font-semibold text-red-400">Danger Zone</h2>
+              <p class="text-[12px] text-secondary">Irreversible workspace actions.</p>
+            </div>
+            <div class="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div class="space-y-1">
+                <div class="text-[13px] font-medium text-primary">Delete Workspace</div>
+                <p class="text-[12px] text-secondary m-0">
+                  Permanently deletes this workspace configuration, run history, and variables. Destroy managed cloud resources first to avoid orphaned infrastructure.
+                </p>
+              </div>
+              <button type="button" onclick="openDeleteWorkspaceModal()" class="btn-danger shrink-0">Delete Workspace</button>
             </div>
           </section>
         </div>
@@ -494,7 +625,7 @@
       <div class="px-5 py-4 border-b border-subtle flex items-center justify-between">
         <div>
           <h2 class="text-[14px] font-semibold text-primary">Workspace Lock &amp; Force-Unlock</h2>
-          <p class="text-[11.5px] text-muted font-mono mt-0.5">core-networking / prod-us-east-1 · WorkspaceDO</p>
+          <p id="lock-modal-subtitle" class="text-[11.5px] text-muted font-mono mt-0.5">core-networking / prod-us-east-1</p>
         </div>
         <button onclick="closeLockModal()" class="btn-secondary !px-2 !py-1 !text-[11px]">ESC</button>
       </div>
@@ -530,7 +661,7 @@
         <!-- Force-Unlock Form (when locked) -->
         <div id="unlock-action-panel" class="hidden space-y-3">
           <div class="p-3 rounded-md border border-red-500/35 bg-red-500/10 text-[12px] text-secondary">
-            <span class="font-semibold text-primary">Audited Force-Unlock:</span> Releasing a held lock while a remote apply or CLI operation is active can cause state divergence. An audit reason is mandatory and recorded in D1.
+            <span class="font-semibold text-primary">Audited Force-Unlock:</span> Releasing a held lock while a remote apply or CLI operation is active can cause state divergence. An audit reason is mandatory and recorded in the Audit Log.
           </div>
           <div>
             <label class="block text-[12px] font-medium text-primary mb-1.5">Required Audit Reason <span class="text-red-400">*</span></label>
@@ -556,7 +687,7 @@
       <div class="px-5 py-4 border-b border-subtle flex items-center justify-between">
         <div>
           <h2 id="run-modal-title" class="text-[14px] font-semibold text-primary">Start Plan &amp; Apply Run</h2>
-          <p id="run-modal-subtitle" class="text-[11.5px] text-muted mt-0.5">Queues in WorkspaceDO FIFO mutating queue</p>
+          <p id="run-modal-subtitle" class="text-[11.5px] text-muted mt-0.5">Queues in the FIFO mutating run queue</p>
         </div>
         <button onclick="closeRunModal()" class="btn-secondary !px-2 !py-1 !text-[11px]">ESC</button>
       </div>
@@ -579,7 +710,51 @@
     </div>
   </div>
 
+  <!-- Delete Workspace Confirmation Modal -->
+  <div id="delete-ws-modal" class="modal-backdrop wireframe-modal" onclick="closeDeleteWorkspaceModal()">
+    <div class="w-full max-w-[460px] mx-4 rounded-xl bg-surface border border-strong shadow-2xl overflow-hidden" onclick="event.stopPropagation()">
+      <div class="px-5 py-4 border-b border-subtle flex items-center justify-between">
+        <div>
+          <h2 class="text-[14px] font-semibold text-primary">Delete Workspace</h2>
+          <p class="text-[11.5px] text-muted mt-0.5">This action cannot be undone.</p>
+        </div>
+        <button onclick="closeDeleteWorkspaceModal()" class="btn-secondary !px-2 !py-1 !text-[11px]">ESC</button>
+      </div>
+
+      <div class="p-5 space-y-3.5">
+        <div class="p-3 rounded-md border border-red-500/35 bg-red-500/10 text-[12px] text-secondary">
+          Deleting <strong id="delete-ws-target-label" class="font-mono text-primary">prod-us-east-1</strong> will permanently remove workspace settings, variables, and run history. This workspace currently manages <strong class="text-primary">148 resources</strong>.
+        </div>
+        <div>
+          <label class="block text-[12px] font-medium text-primary mb-1.5">Type <code id="delete-ws-expected" class="font-mono text-red-400">prod-us-east-1</code> to confirm</label>
+          <input
+            id="delete-ws-confirm-input"
+            type="text"
+            placeholder="prod-us-east-1"
+            class="w-full px-3 py-2 rounded-md bg-canvas border border-strong text-[12.5px] font-mono text-primary placeholder:text-muted outline-none"
+          />
+        </div>
+      </div>
+
+      <div class="px-5 py-3.5 border-t border-subtle bg-elevated/30 flex items-center justify-end gap-2">
+        <button onclick="closeDeleteWorkspaceModal()" class="btn-secondary">Cancel</button>
+        <button onclick="confirmDeleteWorkspace()" class="btn-danger">Delete Workspace</button>
+      </div>
+    </div>
+  </div>
+
   <script>
+    const WS = {
+      name: 'prod-us-east-1',
+      project: 'core-networking',
+      description: 'Primary AWS VPC, Transit Gateway, and edge ingress networking for US East production.',
+      tfVersion: '1.17.2',
+      execMode: 'remote',
+      workDir: 'envs/prod/us-east-1',
+      tags: ['prod', 'us-east-1', 'network'],
+      iacManaged: true
+    };
+
     let workspaceLocked = false;
     let lockMeta = '';
     let selectedRunMode = 'plan-apply';
@@ -590,7 +765,7 @@
       { name: 'vpc_id', type: 'string', value: 'vpc-0a91f4c82b3e11d04', sensitive: false, revealed: false },
       { name: 'nat_gateway_ips', type: 'list(string)', value: '["54.210.18.42", "54.210.19.107"]', sensitive: false, revealed: false },
       { name: 'cloudflare_tunnel_id', type: 'string', value: 'c8f3b21a-9d1e-4b02-8871-4a92f01c8e21', sensitive: false, revealed: false },
-      { name: 'r2_backup_bucket_arn', type: 'string', value: 'arn:aws:s3:::acme-prod-r2-mirror', sensitive: false, revealed: false },
+      { name: 'backup_bucket_arn', type: 'string', value: 'arn:aws:s3:::acme-prod-backup-mirror', sensitive: false, revealed: false },
       { name: 'vpn_preshared_key', type: 'string', value: 'psk_live_99a1e8f02bc4492d71ea3810', sensitive: true, revealed: false },
       { name: 'transit_gw_auth_token', type: 'string', value: 'tgw_tok_04f18d99a2bc7103e841f92a', sensitive: true, revealed: false }
     ];
@@ -600,7 +775,7 @@
         id: 'run-9f3a8c',
         kind: 'mutating',
         position: 'Active · Holds Write Lock',
-        title: 'PR #482 · feat: add r2 backup lifecycle',
+        title: 'PR #482 · feat: add backup lifecycle policy',
         ref: 'main · a4f8c1d',
         actor: '@sarah',
         status: 'Awaiting Confirmation',
@@ -627,6 +802,114 @@
         tone: 'blue'
       }
     ];
+
+    function syncWorkspaceHeader() {
+      document.title = `${WS.name} · ${WS.project} — tfclone`;
+      const projLink = document.getElementById('header-project-link');
+      projLink.textContent = WS.project;
+      projLink.href = `./01-overview-workspaces.html?project=${encodeURIComponent(WS.project)}`;
+      document.getElementById('header-ws-name').textContent = WS.name;
+      document.getElementById('header-tf-badge').textContent = `Terraform ${WS.tfVersion}`;
+      document.getElementById('header-mode-badge').textContent = WS.execMode;
+      document.getElementById('header-ws-desc').textContent = WS.description || 'No description provided.';
+      document.getElementById('header-workdir-text').textContent = WS.workDir;
+      document.getElementById('header-iac-badge').classList.toggle('hidden', !WS.iacManaged);
+
+      document.getElementById('dag-current-project').textContent = `${WS.project} · current`;
+      document.getElementById('dag-current-name').textContent = WS.name;
+      document.getElementById('runtime-tf-ver').textContent = WS.tfVersion;
+      document.getElementById('runtime-exec-mode').textContent = WS.execMode === 'remote' ? 'Remote' : 'Local';
+      document.getElementById('lock-modal-subtitle').textContent = `${WS.project} / ${WS.name}`;
+
+      document.getElementById('header-tags-list').innerHTML = WS.tags
+        .map((t) => `<span class="px-1.5 py-0.5 rounded bg-surface border border-subtle font-mono text-[10.5px] text-secondary">#${t}</span>`)
+        .join('');
+
+      document.getElementById('iac-managed-notice').classList.toggle('hidden', !WS.iacManaged);
+      document.getElementById('ui-managed-notice').classList.toggle('hidden', WS.iacManaged);
+      const pill = document.getElementById('settings-mgmt-pill');
+      pill.textContent = WS.iacManaged ? 'IaC-managed' : 'UI-managed';
+      pill.className = WS.iacManaged ? 'badge badge-blue font-mono !text-[10.5px]' : 'badge badge-neutral font-mono !text-[10.5px]';
+    }
+
+    function renderSettingsTags() {
+      const host = document.getElementById('settings-tag-chips');
+      if (WS.tags.length === 0) {
+        host.innerHTML = '<span class="text-[11.5px] text-muted">No tags assigned.</span>';
+        return;
+      }
+      host.innerHTML = WS.tags
+        .map(
+          (t, i) => `
+          <span class="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-elevated border border-strong font-mono text-[11.5px] text-primary">
+            <span>#${t}</span>
+            <button type="button" onclick="removeWorkspaceTag(${i})" class="text-muted hover:text-red-400 bg-transparent border-0 cursor-pointer px-0.5" title="Remove tag">x</button>
+          </span>
+        `
+        )
+        .join('');
+    }
+
+    function addWorkspaceTag() {
+      const input = document.getElementById('new-tag-input');
+      const val = input.value.trim().toLowerCase().replace(/^#+/, '').replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '');
+      if (!val) return;
+      if (!WS.tags.includes(val)) {
+        WS.tags.push(val);
+        renderSettingsTags();
+        syncWorkspaceHeader();
+      }
+      input.value = '';
+    }
+
+    function removeWorkspaceTag(idx) {
+      WS.tags.splice(idx, 1);
+      renderSettingsTags();
+      syncWorkspaceHeader();
+    }
+
+    function toggleIacNoticePreview() {
+      WS.iacManaged = !WS.iacManaged;
+      syncWorkspaceHeader();
+    }
+
+    function saveGeneralSettings() {
+      const nameRaw = document.getElementById('set-ws-name').value.trim().toLowerCase().replace(/[^a-z0-9-]/g, '-');
+      const project = document.getElementById('set-ws-project').value;
+      const desc = document.getElementById('set-ws-desc').value.trim();
+      const tfVer = document.getElementById('set-tf-ver').value.trim();
+
+      if (!nameRaw) {
+        showToast('Workspace name is required', 'amber');
+        document.getElementById('set-ws-name').focus();
+        return;
+      }
+      if (!/^1\.(1[7-9]|[2-9]\d)\.\d+/.test(tfVer) && !/^[2-9]\.\d+\.\d+/.test(tfVer)) {
+        showToast('Terraform version must be >1.17 (e.g. 1.17.2)', 'amber');
+        document.getElementById('set-tf-ver').focus();
+        return;
+      }
+
+      WS.name = nameRaw;
+      WS.project = project;
+      WS.description = desc;
+      WS.tfVersion = tfVer;
+      document.getElementById('set-ws-name').value = WS.name;
+
+      syncWorkspaceHeader();
+      const topbarHost = document.getElementById('app-topbar');
+      if (topbarHost) {
+        topbarHost.innerHTML = renderTopbar(
+          [
+            { label: 'acme-infra', href: './01-overview-workspaces.html' },
+            { label: WS.project, href: `./01-overview-workspaces.html?project=${encodeURIComponent(WS.project)}` },
+            { label: WS.name }
+          ],
+          '<a href="./03-run-detail-streaming.html" class="btn-secondary !py-1 !text-[12px] no-underline">Active Run #run-9f3a8c -&gt;</a>'
+        );
+      }
+      showToast(`Saved workspace settings (${WS.project} / ${WS.name})`, 'green');
+    }
 
     function renderRunQueue() {
       const host = document.getElementById('run-queue-list');
@@ -747,12 +1030,12 @@
       lockMeta = reason ? `nick · ${reason}` : 'nick@acme.internal';
       renderLockUI();
       closeLockModal();
-      showToast('Workspace locked in WorkspaceDO', 'amber');
+      showToast('Workspace locked', 'amber');
     }
 
     function simulateContendedLock() {
       workspaceLocked = true;
-      lockMeta = 'run-9e81a0 (stalled container)';
+      lockMeta = 'run-9e81a0 (interrupted run)';
       renderLockUI();
       showToast('Simulated stuck run lock — enter an audit reason to force-unlock', 'amber');
     }
@@ -770,7 +1053,7 @@
       reasonEl.value = '';
       renderLockUI();
       closeLockModal();
-      showToast('Force-unlock committed · Audit record written to D1', 'green');
+      showToast('Force-unlock committed · Event recorded in Audit Log', 'green');
     }
 
     /* Start Run menu & modal */
@@ -783,7 +1066,7 @@
       selectedRunMode = mode;
       document.getElementById('start-run-menu').classList.remove('open');
       const titles = {
-        'plan-apply': ['Start Plan & Apply Run', 'Enqueues in WorkspaceDO FIFO mutating queue'],
+        'plan-apply': ['Start Plan & Apply Run', 'Enqueues in the FIFO mutating run queue'],
         'refresh-only': ['Start Refresh-Only Drift Check', 'Non-blocking terraform plan -refresh-only -json'],
         'speculative': ['Start Speculative Plan', 'Read-only dry run · bypasses write lock']
       };
@@ -837,7 +1120,7 @@
       showToast(`Remediation run ${id} added to FIFO queue`, 'green');
     }
 
-    /* Inline Settings */
+    /* Execution & VCS Settings */
     function renderPrefixes() {
       const host = document.getElementById('prefix-chips');
       host.innerHTML = triggerPrefixes
@@ -875,11 +1158,36 @@
       sw.setAttribute('aria-pressed', String(settingsAutoApply));
     }
 
-    function saveWorkspaceSettings() {
-      document.getElementById('header-autoapply-tag').textContent = settingsAutoApply
-        ? 'Apply: Auto-apply on merge'
-        : 'Apply: Manual gate';
-      showToast('Workspace settings saved to WorkspaceDO', 'green');
+    function saveExecutionSettings() {
+      WS.execMode = document.getElementById('set-exec-mode').value;
+      WS.workDir = document.getElementById('set-workdir').value.trim() || '.';
+      syncWorkspaceHeader();
+      showToast('Execution and VCS settings saved', 'green');
+    }
+
+    /* Delete Workspace modal */
+    function openDeleteWorkspaceModal() {
+      document.getElementById('delete-ws-target-label').textContent = WS.name;
+      document.getElementById('delete-ws-expected').textContent = WS.name;
+      const input = document.getElementById('delete-ws-confirm-input');
+      input.placeholder = WS.name;
+      input.value = '';
+      document.getElementById('delete-ws-modal').classList.add('open');
+      setTimeout(() => input.focus(), 20);
+    }
+
+    function closeDeleteWorkspaceModal() {
+      document.getElementById('delete-ws-modal').classList.remove('open');
+    }
+
+    function confirmDeleteWorkspace() {
+      const val = document.getElementById('delete-ws-confirm-input').value.trim();
+      if (val !== WS.name) {
+        showToast(`Type "${WS.name}" to confirm deletion`, 'red');
+        return;
+      }
+      closeDeleteWorkspaceModal();
+      showToast(`Deleted workspace ${WS.project} / ${WS.name} (prototype preview)`, 'red');
     }
 
     document.addEventListener('click', () => {
@@ -891,16 +1199,36 @@
         activeNav: 'workspace-detail',
         breadcrumbs: [
           { label: 'acme-infra', href: './01-overview-workspaces.html' },
-          { label: 'core-networking', href: './01-overview-workspaces.html?project=core-networking' },
-          { label: 'prod-us-east-1' }
+          { label: WS.project, href: `./01-overview-workspaces.html?project=${WS.project}` },
+          { label: WS.name }
         ],
         rightSlotHtml: '<a href="./03-run-detail-streaming.html" class="btn-secondary !py-1 !text-[12px] no-underline">Active Run #run-9f3a8c -&gt;</a>'
       });
 
+      document.getElementById('new-tag-input').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          addWorkspaceTag();
+        }
+      });
+
+      document.getElementById('new-prefix-input').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          addTriggerPrefix();
+        }
+      });
+
+      syncWorkspaceHeader();
+      renderSettingsTags();
       renderRunQueue();
       renderOutputs();
       renderPrefixes();
       renderLockUI();
+
+      if (window.location.hash === '#settings' || new URLSearchParams(window.location.search).get('tab') === 'settings') {
+        switchWorkspaceTab('settings');
+      }
     });
   </script>
 </body>

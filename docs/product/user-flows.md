@@ -8,18 +8,21 @@ This document maps the web UI navigation architecture, URL structure, and end-to
 
 All routes run under TanStack Start with persistent left navigation, top breadcrumb + live sync indicator, and global `⌘K` Command Palette.
 
-| Section | Route | Primary Screen / Wireframe | Key Real-Time Data (TanStack DB / `RunLogDO`) |
+**Organization Sidebar Navigation:** The Organization section in the left sidebar exposes six focused destinations: `General` (simple `Local Bootstrap` vs `Cutover` status), `Projects & Permissions` (labeled `Permissions` without Tier 1/2/3 jargon), `OIDC` (Issuer/JWKS URLs + provider configs only; no mint-rate, custody, or rotation metrics), `API Tokens`, `Audit Log`, and `GitHub` (repos + simplified webhook log). **CLI Login** (`/oauth/authorize`) is a standalone consent screen (never in the sidebar), and **Break-Glass R2 recovery** is strictly an operator CLI/runbook procedure (never exposed in the Web UI).
+
+| Section | Route | Primary Screen / Wireframe | Key Real-Time Data (TanStack DB / `RunDO`) |
 | --- | --- | --- | --- |
 | **Workspaces** | `/` & `/workspaces` | [01-overview-workspaces.html](./wireframes/01-overview-workspaces.html) | `projects`, `workspaces`, `runs` (latest), `driftStatus`, `locks` |
 | **Workspace Detail** | `/projects/:project/workspaces/:workspace` | [02-workspace-overview.html](./wireframes/02-workspace-overview.html) | Workspace metadata, lock owner, drift health, outputs, run triggers DAG |
-| **Run Detail & Console** | `/runs/:runId` | [03-run-detail-streaming.html](./wireframes/03-run-detail-streaming.html) | Run state machine (`OrgHubDO`) + live streaming ANSI/JSON logs (`RunLogDO` / R2) |
-| **State & Recovery** | `/workspaces/:workspace/state` | [04-state-versions-recovery.html](./wireframes/04-state-versions-recovery.html) | State versions (`serial`, `lineage`, KEK id), server-redacted diff, rollback, refused-state staging |
+| **Run Detail & Console** | `/runs/:runId` | [03-run-detail-streaming.html](./wireframes/03-run-detail-streaming.html) | Run state machine (`OrgHubDO`) + live streaming ANSI/JSON logs (`RunDO` / R2) |
+| **State & Recovery** | `/workspaces/:workspace/state` | [04-state-versions-recovery.html](./wireframes/04-state-versions-recovery.html) | State versions (`serial`, `lineage`), server-redacted diff, non-destructive rollback, refused-state staging *(break-glass is CLI/runbook-only)* |
 | **Variables & Sets** | `/workspaces/:workspace/variables` & `/variable-sets` | [05-variables-and-sets.html](./wireframes/05-variables-and-sets.html) | Merged precedence view, write-only sensitive vars, Global/Project/Workspace sets |
 | **Drift & Schedules** | `/drift` | [06-drift-and-schedules.html](./wireframes/06-drift-and-schedules.html) | Org-wide drift health, drifted resource list, Workflow cron schedules, auto-pause alerts |
-| **Projects & RBAC** | `/settings/access` | [07-rbac-teams-projects.html](./wireframes/07-rbac-teams-projects.html) | Cloudflare Access group mappings, 3-tier `Team -> Project -> Workspace` permissions, effective access inspector |
-| **OIDC, Keys & Tokens** | `/settings/security` | [08-oidc-security-keys.html](./wireframes/08-oidc-security-keys.html) | TFC OIDC issuer/JWKS, AWS/GCP/Anthropic/OpenAI/Custom templates, Secrets Store KEK rotation Workflow, API tokens |
-| **GitHub & Bootstrap** | `/settings/integrations` | [09-github-vcs-and-bootstrap.html](./wireframes/09-github-vcs-and-bootstrap.html) | GitHub webhook deliveries, PR check config, self-hosting bootstrap status & break-glass recovery guide |
-| **CLI OAuth Login** | `/oauth/authorize` | [10-cli-login-device-auth.html](./wireframes/10-cli-login-device-auth.html) | Cloudflare Access identity + `terraform login` PKCE consent & loopback redirect |
+| **Org -> General** | `/settings/general` | [09-github-vcs-and-bootstrap.html](./wireframes/09-github-vcs-and-bootstrap.html) | Organization metadata & simple `Local Bootstrap` vs `Cutover` status *(no Break-Glass UI)* |
+| **Org -> Projects & Permissions** | `/settings/permissions` | [07-rbac-teams-projects.html](./wireframes/07-rbac-teams-projects.html) | Cloudflare Access group mappings, `Permissions` grants across projects/workspaces (no Tier 1/2/3 jargon), effective access inspector |
+| **Org -> OIDC / API Tokens / Audit Log** | `/settings/oidc`, `/settings/tokens`, `/settings/audit` | [08-oidc-security-keys.html](./wireframes/08-oidc-security-keys.html) | TFC OIDC Issuer/JWKS URLs + AWS/GCP/Anthropic/OpenAI/Custom provider configs (no mint-rate/custody/rotation metrics; KEK rotation deferred to v1.1), User/Team/Org API tokens, R2 Audit Log |
+| **Org -> GitHub** | `/settings/github` | [09-github-vcs-and-bootstrap.html](./wireframes/09-github-vcs-and-bootstrap.html) | Connected GitHub repositories + simplified webhook delivery log (`timestamp`, `repo/event`, `matched workspace`, `triggered run`, `status`, `latency`) |
+| **CLI OAuth Login** *(Standalone)* | `/oauth/authorize` | [10-cli-login-device-auth.html](./wireframes/10-cli-login-device-auth.html) | Standalone PKCE consent screen (not in sidebar): Cloudflare Access identity + loopback redirect |
 
 ---
 
@@ -145,7 +148,7 @@ Open [docs/product/wireframes/index.html](./wireframes/index.html) in any browse
   4. [04-state-versions-recovery.html](./wireframes/04-state-versions-recovery.html) — State Versions, Redacted Diff & Rollback Recovery
   5. [05-variables-and-sets.html](./wireframes/05-variables-and-sets.html) — Variables, Precedence Inspector & Variable Sets
   6. [06-drift-and-schedules.html](./wireframes/06-drift-and-schedules.html) — Drift Detection Dashboard & Workflow Schedules
-  7. [07-rbac-teams-projects.html](./wireframes/07-rbac-teams-projects.html) — Projects, Teams & 3-Tier Granular RBAC Matrix
-  8. [08-oidc-security-keys.html](./wireframes/08-oidc-security-keys.html) — OIDC Workload Identity, Secrets Store KEK Rotation & Tokens
-  9. [09-github-vcs-and-bootstrap.html](./wireframes/09-github-vcs-and-bootstrap.html) — GitHub Webhooks & Self-Hosting Bootstrap / Break-Glass
-  10. [10-cli-login-device-auth.html](./wireframes/10-cli-login-device-auth.html) — `terraform login` PKCE Authorization Flow
+  7. [07-rbac-teams-projects.html](./wireframes/07-rbac-teams-projects.html) — Projects, Teams & Permissions (`Projects & Permissions`, no Tier 1/2/3 jargon)
+  8. [08-oidc-security-keys.html](./wireframes/08-oidc-security-keys.html) — OIDC (Issuer/JWKS + Provider Configs), API Tokens & Audit Log *(KEK rotation deferred to v1.1)*
+  9. [09-github-vcs-and-bootstrap.html](./wireframes/09-github-vcs-and-bootstrap.html) — Organization `General` (`Local Bootstrap` vs `Cutover` status) & `GitHub` (Repos + Simplified Webhook Log)
+  10. [10-cli-login-device-auth.html](./wireframes/10-cli-login-device-auth.html) — Standalone `terraform login` PKCE Authorization Flow *(not in sidebar)*

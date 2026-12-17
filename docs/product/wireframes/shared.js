@@ -4,17 +4,20 @@
  */
 
 const WIREFRAME_ROUTES = [
-  { id: 'gallery', label: 'Wireframe Index & Flow Guide', href: './index.html', group: 'Meta', hint: 'All 10 screens' },
+  { id: 'gallery', label: 'Wireframe Index & Flow Guide', href: './index.html', group: 'Meta', hint: 'All 13 screens' },
   { id: 'workspaces', label: 'Workspaces', href: './01-overview-workspaces.html', group: 'Operate', hint: '12 workspaces · 2 drifted' },
-  { id: 'workspace-detail', label: 'prod-us-east-1 (core-networking)', href: './02-workspace-overview.html', group: 'Operate', hint: 'Workspace overview' },
+  { id: 'workspace-detail', label: 'prod-us-east-1 (core-networking)', href: './02-workspace-overview.html', group: 'Operate', hint: 'Workspace overview & settings' },
   { id: 'runs', label: 'Run #run-9f3a8c · PR #482', href: './03-run-detail-streaming.html', group: 'Operate', hint: 'Live streaming + approval' },
-  { id: 'state', label: 'State & Recovery (Serial #142)', href: './04-state-versions-recovery.html', group: 'Operate', hint: 'R2 AES-256-GCM · Rollback' },
-  { id: 'variables', label: 'Variables & Variable Sets', href: './05-variables-and-sets.html', group: 'Configure', hint: 'Precedence + encrypted secrets' },
+  { id: 'state', label: 'State & Recovery (Serial #142)', href: './04-state-versions-recovery.html', group: 'Operate', hint: 'Version history & rollback' },
+  { id: 'variables', label: 'Variables & Variable Sets', href: './05-variables-and-sets.html', group: 'Configure', hint: 'Precedence + sensitive vars' },
   { id: 'drift', label: 'Drift & Schedules', href: './06-drift-and-schedules.html', group: 'Operate', hint: '2 drifted · 1 paused' },
-  { id: 'rbac', label: 'Projects, Teams & RBAC', href: './07-rbac-teams-projects.html', group: 'Settings', hint: '3-tier Access matrix' },
-  { id: 'security', label: 'OIDC, Encryption & Tokens', href: './08-oidc-security-keys.html', group: 'Settings', hint: 'KEK_V2 · AWS/GCP/Anthropic' },
-  { id: 'integrations', label: 'GitHub VCS & Bootstrap', href: './09-github-vcs-and-bootstrap.html', group: 'Settings', hint: 'Webhooks · Break-glass R2' },
-  { id: 'cli-login', label: 'CLI Login (terraform login PKCE)', href: './10-cli-login-device-auth.html', group: 'Flows', hint: 'Cloudflare Access SSO' },
+  { id: 'general', label: 'Organization General', href: './11-org-general.html', group: 'Organization', hint: 'Bootstrap status & defaults' },
+  { id: 'rbac', label: 'Projects & Permissions', href: './07-rbac-teams-projects.html', group: 'Organization', hint: 'Projects, teams & access' },
+  { id: 'oidc', label: 'OIDC', href: './08-oidc-security-keys.html', group: 'Organization', hint: 'Workload identity providers' },
+  { id: 'tokens', label: 'API Tokens', href: './12-api-tokens.html', group: 'Organization', hint: 'User, team & org tokens' },
+  { id: 'audit', label: 'Audit Log', href: './13-audit-log.html', group: 'Organization', hint: 'Activity & security events' },
+  { id: 'github', label: 'GitHub', href: './09-github-vcs-and-bootstrap.html', group: 'Organization', hint: 'Connected repos & webhooks' },
+  { id: 'cli-login', label: 'CLI Login (terraform login)', href: './10-cli-login-device-auth.html', group: 'Standalone', hint: 'SSO consent screen' },
 ];
 
 function safeStorageGet(key) {
@@ -98,7 +101,10 @@ function renderSidebar(activeNav) {
 
         <!-- Projects quick list -->
         <div class="px-2.5 py-1 space-y-0.5 mt-1">
-          <div class="px-2.5 pt-2 pb-1 text-[10.5px] font-medium uppercase tracking-wider text-muted">Projects</div>
+          <div class="px-2.5 pt-2 pb-1 flex items-center justify-between">
+            <span class="text-[10.5px] font-medium uppercase tracking-wider text-muted">Projects</span>
+            <a href="./07-rbac-teams-projects.html#projects" class="text-[11px] text-muted hover:text-primary no-underline" title="Manage projects">+ New</a>
+          </div>
           ${navLink('workspace-detail', './02-workspace-overview.html', 'core-networking', '<span class="text-[11px] font-mono text-muted">4</span>')}
           <a href="./01-overview-workspaces.html?project=data-platform" class="nav-item">
             <span class="truncate">data-platform</span>
@@ -108,19 +114,21 @@ function renderSidebar(activeNav) {
             <span class="truncate">product-api</span>
             <span class="text-[11px] font-mono text-muted">4</span>
           </a>
-          <a href="./09-github-vcs-and-bootstrap.html" class="nav-item">
+          <a href="./01-overview-workspaces.html?project=platform-bootstrap" class="nav-item">
             <span class="truncate">platform-bootstrap</span>
             <span class="text-[10px] font-mono text-emerald-400">self</span>
           </a>
         </div>
 
-        <!-- Settings -->
+        <!-- Organization Settings -->
         <div class="px-2.5 py-1 space-y-0.5 mt-1">
           <div class="px-2.5 pt-2 pb-1 text-[10.5px] font-medium uppercase tracking-wider text-muted">Organization</div>
-          ${navLink('rbac', './07-rbac-teams-projects.html', 'Projects, Teams & RBAC')}
-          ${navLink('security', './08-oidc-security-keys.html', 'OIDC, Keys & Tokens')}
-          ${navLink('integrations', './09-github-vcs-and-bootstrap.html', 'GitHub VCS & Bootstrap')}
-          ${navLink('cli-login', './10-cli-login-device-auth.html', 'CLI Login Flow')}
+          ${navLink('general', './11-org-general.html', 'General')}
+          ${navLink('rbac', './07-rbac-teams-projects.html', 'Projects & Permissions')}
+          ${navLink('oidc', './08-oidc-security-keys.html', 'OIDC')}
+          ${navLink('tokens', './12-api-tokens.html', 'API Tokens')}
+          ${navLink('audit', './13-audit-log.html', 'Audit Log')}
+          ${navLink('github', './09-github-vcs-and-bootstrap.html', 'GitHub')}
         </div>
       </div>
 
@@ -128,14 +136,14 @@ function renderSidebar(activeNav) {
       <div class="p-2.5 border-t border-subtle space-y-2">
         <a href="./index.html" class="nav-item !py-1.5 text-[11.5px] border border-subtle bg-surface">
           <span>← All Wireframes</span>
-          <span class="font-mono text-[10px] text-muted">10</span>
+          <span class="font-mono text-[10px] text-muted">13</span>
         </a>
         <div class="flex items-center justify-between px-2 py-1">
           <div class="flex items-center gap-2 min-w-0">
             <span class="w-6 h-6 rounded-full bg-elevated border border-strong flex items-center justify-center text-[11px] font-medium text-primary shrink-0">NM</span>
             <div class="min-w-0">
               <div class="text-[12px] font-medium text-primary truncate">nick@acme.internal</div>
-              <div class="text-[10.5px] text-muted truncate">Cloudflare Access · Owner</div>
+              <div class="text-[10.5px] text-muted truncate">Owner</div>
             </div>
           </div>
           <button onclick="toggleTheme()" class="btn-secondary !px-2 !py-1 !text-[11px]" title="Toggle Light/Dark theme">
@@ -164,10 +172,9 @@ function renderTopbar(breadcrumbs = [], rightSlotHtml = '') {
         ${crumbHtml}
       </div>
       <div class="flex items-center gap-3 shrink-0">
-        <div class="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-surface border border-subtle text-[11px] text-secondary" title="Local-first reactive state via TanStack DB over OrgHubDO Hibernated WebSocket">
+        <div class="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-surface border border-subtle text-[11px] text-secondary" title="Connected for real-time updates">
           <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-          <span>Live sync</span>
-          <span class="text-muted font-mono tabular-nums">12ms</span>
+          <span>Live</span>
         </div>
         ${rightSlotHtml}
       </div>
