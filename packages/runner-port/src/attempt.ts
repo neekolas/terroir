@@ -9,6 +9,7 @@ interface Recovery {
 
 export interface Dispatch {
   startup: number;
+  dispatchedAt?: number;
   configKey: string;
   savedPlan?: SavedPlan;
   relayHash: string;

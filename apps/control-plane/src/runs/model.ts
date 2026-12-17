@@ -31,6 +31,8 @@ export interface Receipt {
   id: string;
   started?: number;
   grantedAt?: number;
+  preparingAt?: number;
+  deferred?: true;
   dispatched?: boolean;
   sent?: boolean;
   dispatchedAt?: number;

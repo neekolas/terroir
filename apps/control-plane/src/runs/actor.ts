@@ -27,11 +27,41 @@ import {
   tryTransition,
   triggerApprovalCurrent,
   waiting,
+  type Receipt,
   type RunRecord,
 } from "./model";
 
 const day = 86_400_000;
 const workflowStartLimit = 2 * 60 * 60_000;
+const preparationLimit = 3 * 60_000;
+
+// Older dispatched receipts lack a sent marker. Treat them as ambiguous.
+function sent(receipt: Receipt) {
+  return receipt.sent ?? !!receipt.dispatched;
+}
+
+function claimed(receipt: Receipt) {
+  return (
+    receipt.preparingAt !== undefined ||
+    receipt.started !== undefined ||
+    !!receipt.dispatched ||
+    !!receipt.sent ||
+    !!receipt.result
+  );
+}
+
+function preparationExpired(r: RunRecord) {
+  const receipt = r[r.phase];
+  const start = receipt.preparingAt ?? receipt.started ?? 0;
+  return (
+    Date.now() >=
+    Math.min(
+      start + preparationLimit,
+      (receipt.grantedAt ?? start) + workflowStartLimit,
+      receipt.dispatched ? executionDeadline(r) : Infinity,
+    )
+  );
+}
 
 // A person may approve or cancel a run started by GitHub. Preserve the
 // actual decision actor and identify the originating workflow separately.
@@ -249,44 +279,74 @@ export class RunDO extends DurableObject<Env> {
       this.save(r);
     }
   }
-  private saveResult(job: Job, result: PhaseResult) {
+  private saveResult(job: Job, result: PhaseResult | "interrupted") {
     const r = this.current();
     if (
       r.phase !== job.phase ||
       r[job.phase].id !== job.receiptId ||
+      r.stop ||
       terminal(r) ||
       r[job.phase].result
     )
       return;
+    if (result === "interrupted") {
+      this.fail("The runner did not return a result. Check for changes before retrying.");
+      return;
+    }
     r[job.phase].result = result;
     this.save(r);
   }
-  async execute(job: Job) {
+  private activePreparation(job: Job) {
+    const r = this.current();
+    const receipt = r[job.phase];
+    if (
+      r.stop ||
+      terminal(r) ||
+      r.phase !== job.phase ||
+      receipt.id !== job.receiptId ||
+      receipt.preparingAt === undefined ||
+      sent(receipt)
+    )
+      return null;
+    if (!preparationExpired(r)) return r;
+    this.fail("Execution preparation exceeded its deadline.");
+    return null;
+  }
+  execute(job: Job) {
+    return this.prepare(job, false);
+  }
+  private async prepare(job: Job, resume: boolean) {
     const { phase, receiptId, runId } = job;
     const r = this.current();
+    const receipt = r[phase];
     if (
       r.id !== runId ||
       r.phase !== phase ||
-      r[phase].id !== receiptId ||
+      receipt.id !== receiptId ||
+      receipt.grantedAt === undefined ||
       r.stop ||
       terminal(r) ||
       waiting(r)
     )
       return;
-    if (r[phase].started) {
-      // A replay can reconcile the original receipt, never repeat dispatch.
-      if (r[phase].dispatched && !r[phase].result) {
-        const outcome = await runner(this.env, runId, phase).inspect(receiptId);
+    if (claimed(receipt) || !!receipt.deferred !== resume) {
+      // A replay can inspect the same attempt. Only the alarm may resume
+      // after explicit deferral and a fresh workspace grant.
+      if (sent(receipt) && !receipt.result) {
+        const outcome = await runner(this.env, runId, phase)
+          .inspect(receiptId)
+          .catch(() => null);
         if (outcome) this.saveResult(job, outcome);
       }
       await this.wake();
       return;
     }
-    if (!tryTransition(r, { type: "begin", phase })) return;
-    r[phase].started = Date.now();
+    delete receipt.deferred;
+    receipt.preparingAt = Date.now();
     this.save(r);
-    await this.wake(30_000);
     try {
+      await this.wake(30_000);
+      if (!this.activePreparation(job)) return;
       const pins = await checkPins(this.env, r, phase);
       if (!pins) {
         this.fail("The plan is stale or authorization has changed. Queue a fresh plan.");
@@ -316,32 +376,41 @@ export class RunDO extends DurableObject<Env> {
           this.fail("The trigger destination changed. Queue a fresh plan for manual approval.");
           return;
         }
-        const queued = this.current();
+        const queued = this.activePreparation(job);
+        if (!queued) return;
         queued.autoApply = false;
         this.save(queued);
       }
-      if (this.current().stop) return;
-      if (
-        !(await store.dispatch(
-          runId,
-          phase,
-          receiptId,
-          pins.head?.id ?? null,
-          await sha256(token),
-          pins.generation,
-          timeoutMinutes,
-          r.bootstrap || variables.some((variable) => variable.sensitive),
-        ))
-      ) {
+      const tokenHash = await sha256(token);
+      if (!this.activePreparation(job)) return;
+      const decision = await store.dispatch(
+        runId,
+        phase,
+        receiptId,
+        pins.head?.id ?? null,
+        tokenHash,
+        pins.generation,
+        timeoutMinutes,
+        r.bootstrap || variables.some((variable) => variable.sensitive),
+      );
+      const active = this.activePreparation(job);
+      if (!active) return;
+      if (decision === "deferred") {
+        delete active[phase].preparingAt;
+        active[phase].deferred = true;
+        this.save(active);
+        return;
+      }
+      if (decision !== "dispatched") {
         this.fail("Workspace lease or state has changed. Queue a fresh plan.");
         return;
       }
-      const active = this.current();
-      if (active.stop || terminal(active)) return;
+      transition(active, { type: "begin", phase });
       active.pins = pins;
       active[phase].dispatched = true;
       active[phase].sent = false;
-      active[phase].dispatchedAt = Date.now();
+      active[phase].started = Date.now();
+      active[phase].dispatchedAt = active[phase].started;
       this.save(active);
       const managementToken = r.bootstrap
         ? await issueManagement(
@@ -355,11 +424,13 @@ export class RunDO extends DurableObject<Env> {
           )
         : undefined;
       const policy = await store.executionPolicy(runId, phase, receiptId);
-      if (!policy || this.current().stop) {
+      const dispatch = this.activePreparation(job);
+      if (!dispatch) return;
+      if (!policy) {
         this.fail("Workspace lease expired.");
         return;
       }
-      const dispatch = this.current();
+      delete dispatch[phase].preparingAt;
       dispatch[phase].sent = true;
       this.save(dispatch);
       const result = await runner(this.env, runId, phase).execute({
@@ -386,10 +457,9 @@ export class RunDO extends DurableObject<Env> {
     } catch {
       // A lost RPC can leave Terraform running. The alarm inspects this exact
       // receipt until it has a result or the execution deadline expires.
-      const latest = this.current();
-      if (latest.phase === phase && !latest[phase].sent) this.fail("The runner could not start.");
+      if (this.activePreparation(job)) this.fail("The runner could not start.");
     } finally {
-      await this.wake();
+      await this.wake(this.current()[phase].deferred ? 5_000 : 1);
     }
   }
 
@@ -454,15 +524,15 @@ export class RunDO extends DurableObject<Env> {
         } else await this.complete(r);
         return;
       }
-      if (receipt.started) {
-        const result =
-          receipt.dispatched && receipt.sent !== false
-            ? await runner(this.env, r.id, phase)
-                .inspect(receipt.id)
-                .catch(() => null)
-            : null;
-        if (result) {
-          this.saveResult({ runId: r.id, phase, receiptId: receipt.id }, result);
+      if (sent(receipt)) {
+        const started = receipt.dispatchedAt ?? receipt.started ?? 0;
+        const startupDeadline = Math.min(started + preparationLimit, executionDeadline(r));
+        const result = await runner(this.env, r.id, phase)
+          .inspect(receipt.id, receipt.sent === true && Date.now() >= startupDeadline)
+          .catch(() => null);
+        if (result) this.saveResult({ runId: r.id, phase, receiptId: receipt.id }, result);
+        const latest = this.current();
+        if (latest.stop || latest[phase].result) {
           await this.wake();
           return;
         }
@@ -470,11 +540,25 @@ export class RunDO extends DurableObject<Env> {
         if (remaining <= 0) {
           this.fail("Execution deadline exceeded.", true);
           await this.finishStopped(this.current());
-        } else if (receipt.sent) {
-          const elapsed = Date.now() - receipt.started;
+        } else {
+          const elapsed = Date.now() - started;
           const interval = elapsed < 10_000 ? 750 : elapsed < 60_000 ? 3_000 : 10_000;
-          await this.wake(this.current().stop ? 1 : Math.min(interval, remaining));
+          await this.wake(Math.min(interval, remaining));
         }
+        return;
+      }
+      if (claimed(receipt)) {
+        // An interrupted preparation might have bound the workspace slot,
+        // but the runner RPC cannot leave before the durable sent marker.
+        if (preparationExpired(r)) {
+          this.fail("Execution preparation exceeded its deadline.");
+          await this.finishStopped(this.current());
+        }
+        return;
+      }
+      if (receipt.grantedAt !== undefined && Date.now() - receipt.grantedAt >= workflowStartLimit) {
+        this.fail("The phase could not start within two hours. Queue a fresh plan.");
+        await this.finishStopped(this.current());
         return;
       }
       const store = workspace(this.env, r.workspaceId);
@@ -503,25 +587,29 @@ export class RunDO extends DurableObject<Env> {
         await this.wake();
         return;
       }
-      if (granted[phase].started) return;
-      if (!receipt.grantedAt) {
-        granted[phase].grantedAt = Date.now();
-        this.save(granted);
-      } else if (Date.now() - receipt.grantedAt >= workflowStartLimit) {
-        this.fail("The execution workflow did not start before its deadline.");
-        await this.wake();
+      if (claimed(granted[phase])) return;
+      const params = { runId: r.id, phase, receiptId: receipt.id };
+      if (granted[phase].deferred) {
+        // The Workflow already completed. Claim the same receipt before
+        // yielding and leave the alarm free to enforce deadlines and stops.
+        this.ctx.waitUntil(this.prepare(params, true));
         return;
       }
-      const params = { runId: r.id, phase, receiptId: receipt.id };
+      if (receipt.grantedAt === undefined) {
+        granted[phase].grantedAt = Date.now();
+        this.save(granted);
+      }
       try {
         await this.env.RUN_WORKFLOW.create({ id: receipt.id, params });
       } catch {
         // Creation may have committed before acknowledgement.
         const instance = await this.env.RUN_WORKFLOW.get(receipt.id);
         const status = await instance.status();
+        const latest = this.current()[phase];
         if (
           ["errored", "terminated", "complete"].includes(status.status) &&
-          !this.current()[phase].started
+          !claimed(latest) &&
+          !latest.deferred
         ) {
           this.fail("Unable to start execution.");
           await this.wake();
@@ -600,11 +688,11 @@ export class RunDO extends DurableObject<Env> {
     await store.close(r.id, "apply", r.apply.id);
     if (r.bootstrap) await revokeManagement(this.env, receipt.id);
     // A replay after a lost release reply need not stop the same runner again.
-    const sent = !!receipt.dispatched && receipt.sent !== false;
-    const pending = phase === "apply" && sent ? await store.recovery() : null;
+    const requested = sent(receipt);
+    const pending = phase === "apply" && requested ? await store.recovery() : null;
     const verified = pending?.receiptId === receipt.id && pending.stopped;
     let stopped = true;
-    if (sent && !receipt.result && !verified) {
+    if (requested && !receipt.result && !verified) {
       // Keep the staging permit alive during a bounded interrupt on timeout.
       const hardDeadline = executionDeadline(r) + 60_000;
       const force =
@@ -630,7 +718,7 @@ export class RunDO extends DurableObject<Env> {
       await this.wake(5_000);
       return;
     }
-    const uncertain = phase === "apply" && sent && (!receipt.result || receipt.result.started);
+    const uncertain = phase === "apply" && requested && (!receipt.result || receipt.result.started);
     await store.release(r.id, "plan", r.plan.id, false);
     const recovery = await store.release(r.id, "apply", r.apply.id, uncertain, stopped);
     const fresh = this.current();

@@ -230,11 +230,9 @@ export class Admission extends Records {
         if (item.state === "dispatched") return "granted";
         const granted =
           !draining &&
+          !this.blocked &&
           (speculative ||
-            (!this.holder &&
-              !this.blocked &&
-              !this.recovery() &&
-              this.active?.receiptId === receiptId));
+            (!this.holder && !this.recovery() && this.active?.receiptId === receiptId));
         const state = granted ? "granted" : "waiting";
         this.sql.exec(
           "UPDATE admission SET state=?,expires=max(expires,?) WHERE receiptId=?",
@@ -287,24 +285,32 @@ export class Admission extends Records {
     expectedGeneration: number,
     timeoutMinutes = 120,
     sensitiveInputs = false,
-  ) {
+  ): Promise<"dispatched" | "deferred" | "rejected"> {
     return this.guardAdmission((draining) =>
       this.tx(() => {
-        if (this.generation() !== expectedGeneration) return false;
+        if (this.generation() !== expectedGeneration) return "rejected";
         const item = this.slot(receiptId);
         if (!item || item.runId !== runId || item.phase !== phase || item.expires <= Date.now())
-          return false;
+          return "rejected";
         if (item.state === "dispatched")
-          return item.tokenHash === tokenHash && item.headId === expectedHeadId;
+          return item.tokenHash === tokenHash && item.headId === expectedHeadId
+            ? "dispatched"
+            : "rejected";
+        if (item.state !== "granted" && item.state !== "waiting") return "rejected";
+        const changed = (this.current?.id ?? null) !== expectedHeadId;
+        // Speculative plans can sample a new head. An approved apply cannot.
+        if (changed && !item.speculative) return "rejected";
         if (
           draining ||
-          item.state !== "granted" ||
+          changed ||
+          item.state === "waiting" ||
           this.blocked ||
           (!item.speculative &&
-            (this.holder || this.recovery() || this.active?.receiptId !== receiptId)) ||
-          (this.current?.id ?? null) !== expectedHeadId
-        )
-          return false;
+            (this.holder || this.recovery() || this.active?.receiptId !== receiptId))
+        ) {
+          this.sql.exec("UPDATE admission SET state='waiting' WHERE receiptId=?", receiptId);
+          return "deferred";
+        }
         // Terraform can copy a sensitive input into an unmarked computed
         // attribute. A future plan can print it after the input is removed.
         // Record the boundary before the first possible provider mutation.
@@ -316,7 +322,7 @@ export class Admission extends Records {
           Date.now() + (timeoutMinutes + 5) * 60_000,
           receiptId,
         );
-        return true;
+        return "dispatched";
       }),
     );
   }

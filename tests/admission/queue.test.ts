@@ -3,7 +3,10 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import * as fc from "fast-check";
 import { test, vi } from "vitest";
-import { Admission, type Phase } from "../../apps/control-plane/src/state/admission";
+import { RunDO } from "../../apps/control-plane/src/runs/actor";
+import { sha256 } from "../../apps/control-plane/src/runs/model";
+import type { Phase } from "../../apps/control-plane/src/state/admission";
+import { WorkspaceDO } from "../../apps/control-plane/src/state/actor";
 import { id, type Env } from "../../apps/control-plane/src/platform";
 
 const schema = readFileSync(
@@ -18,18 +21,28 @@ vi.mock("cloudflare:workers", () => ({
       readonly env: Env,
     ) {}
   },
+  WorkerEntrypoint: class {},
+  WorkflowEntrypoint: class {},
 }));
 
-// Only the host bindings are adapted. Admission installs its own SQL tables
-// and triggers, and the gate lookup uses the production migration above.
-function workspace(db: DatabaseSync) {
-  db.exec(schema);
-  const kv = new Map<string, unknown>();
+// Keep permissions and input revisions stable across the drain.
+vi.mock("../../apps/control-plane/src/runs/dispatch", () => ({
+  checkPins: () => ({ generation: 0, head: null, variables: "", gateway: "" }),
+}));
+vi.mock("../../apps/control-plane/src/variables", () => ({ resolveVariables: () => [] }));
+
+function host(db: DatabaseSync) {
+  let values = new Map<string, unknown>();
+  let barrier: Promise<unknown> = Promise.resolve();
+  const work: Promise<unknown>[] = [];
   const storage = {
-    kv: Object.assign(kv, {
-      put: kv.set,
-      list: ({ prefix }: { prefix: string }) => [...kv].filter(([key]) => key.startsWith(prefix)),
-    }),
+    kv: {
+      get: (key: string) => structuredClone(values.get(key)),
+      put: (key: string, value: unknown) => values.set(key, structuredClone(value)),
+      delete: (key: string) => values.delete(key),
+      list: ({ prefix }: { prefix: string }) =>
+        [...values].filter(([key]) => key.startsWith(prefix)),
+    },
     sql: {
       exec(text: string, ...params: SQLInputValue[]) {
         if (text.trimStart().startsWith("CREATE")) return db.exec(text);
@@ -38,23 +51,44 @@ function workspace(db: DatabaseSync) {
       },
     },
     transactionSync(fn: () => unknown) {
+      const saved = new Map(values);
       db.exec("BEGIN");
-      const result = fn();
-      db.exec("COMMIT");
-      return result;
+      try {
+        const result = fn();
+        db.exec("COMMIT");
+        return result;
+      } catch (error) {
+        db.exec("ROLLBACK");
+        values = saved;
+        throw error;
+      }
+    },
+    setAlarm: async () => {},
+  };
+  const ctx = {
+    storage,
+    getWebSockets: () => [],
+    waitUntil: (pending: Promise<unknown>) => work.push(pending),
+    blockConcurrencyWhile(fn: () => Promise<unknown>) {
+      barrier = barrier.then(fn, fn);
+      return barrier;
     },
   };
-  const ctx = { storage, blockConcurrencyWhile: (fn: () => Promise<unknown>) => fn() };
+  return { ctx: ctx as unknown as DurableObjectState, work };
+}
+
+function workspace(db: DatabaseSync) {
+  db.exec(schema);
   const session = { prepare: (text: string) => ({ first: () => db.prepare(text).get() }) };
   const env = { DB: { withSession: () => session } };
-  return new Admission(ctx as unknown as DurableObjectState, env as unknown as Env);
+  return new WorkspaceDO(host(db).ctx, env as unknown as Env);
 }
 
 // Poll a FIFO independently of the SQLite positions and persisted statuses.
 // Cancellation can target any live position or arrive before admission.
 const operation = fc.oneof(
   fc.constant("enqueue"),
-  fc.constantFrom("complete", "force-stop", "plan-timeout", "cancel-early", "drain"),
+  fc.constantFrom("complete", "force-stop", "plan-timeout", "cancel-early", "drain", "speculate"),
   fc.record({ cancel: fc.nat({ max: 10 }) }),
 );
 
@@ -73,8 +107,8 @@ test("only the FIFO head can mutate, and canceled or superseded receipts stay cl
       const fifo: Job[] = [];
       const terminal: Job[] = [];
       let generation = 0;
-      const dispatch = (item: Job, phase: Phase, fence = generation) =>
-        q.dispatch(item.run, phase, item[phase], null, phase + "-token", fence);
+      const dispatch = (item: Job, phase: Phase, fence = generation, head: string | null = null) =>
+        q.dispatch(item.run, phase, item[phase], head, phase + "-token", fence);
       const checkClosed = async (item: Job) => {
         for (const phase of ["plan", "apply"] as const)
           assert.equal(await q.admit(item.run, phase, item[phase]), "closed");
@@ -84,7 +118,7 @@ test("only the FIFO head can mutate, and canceled or superseded receipts stay cl
         for (const item of [...fifo].reverse()) {
           const first = !blocked && fifo[0] === item;
           assert.equal(await q.admit(item.run, "plan", item.plan), first ? "granted" : "waiting");
-          if (!first) assert.equal(await dispatch(item, "plan"), false);
+          if (!first) assert.equal(await dispatch(item, "plan"), "deferred");
         }
       };
       try {
@@ -95,9 +129,20 @@ test("only the FIFO head can mutate, and canceled or superseded receipts stay cl
             fifo.push(job());
             continue;
           }
+          if (command === "speculate") {
+            const reader = job();
+            const { run, plan, apply } = reader;
+            assert.equal(await q.admit(run, "plan", plan, true), "granted");
+            assert.equal(await dispatch(reader, "plan", generation, "prior"), "deferred");
+            assert.equal(await q.admit(run, "plan", plan, true), "granted");
+            assert.equal(await dispatch(reader, "plan"), "dispatched");
+            assert.equal(q.transfer(run, plan, apply), false);
+            q.release(run, "plan", plan, false);
+            continue;
+          }
           if (command === "drain") {
             db.exec("UPDATE deployment_gate SET enabled=1");
-            assert.equal(await dispatch(fifo[0], "plan"), false);
+            assert.equal(await dispatch(fifo[0], "plan"), "deferred");
             await checkQueue(true);
             db.exec("UPDATE deployment_gate SET enabled=0");
             continue;
@@ -107,7 +152,7 @@ test("only the FIFO head can mutate, and canceled or superseded receipts stay cl
           const { run, plan, apply } = item;
           terminal.push(item);
           if (command === "plan-timeout") {
-            assert.equal(await dispatch(item, "plan"), true);
+            assert.equal(await dispatch(item, "plan"), "dispatched");
             db.exec("UPDATE admission SET expires=0 WHERE state='dispatched'");
             assert.equal(q.executor(run, "plan-token"), null);
             assert.equal(q.busy(), true);
@@ -116,14 +161,16 @@ test("only the FIFO head can mutate, and canceled or superseded receipts stay cl
             q.close(run, "apply", apply);
             q.release(run, "plan", plan, false);
           } else if (command === "complete" || command === "force-stop") {
-            if (generation > 0) assert.equal(await dispatch(item, "plan", generation - 1), false);
-            assert.equal(await dispatch(item, "plan"), true);
+            if (generation > 0)
+              assert.equal(await dispatch(item, "plan", generation - 1), "rejected");
+            assert.equal(await dispatch(item, "plan"), "dispatched");
             assert.equal(q.transfer(run, plan, apply), true);
             assert.equal(q.transfer(run, plan, apply), true); // Lost reply
             assert.equal(q.transfer(run, apply, apply), false);
             assert.equal(q.executor(run, "plan-token"), null);
             await checkQueue(true);
-            assert.equal(await dispatch(item, "apply"), true);
+            assert.equal(await dispatch(item, "apply", generation, "prior"), "rejected");
+            assert.equal(await dispatch(item, "apply"), "dispatched");
             assert.equal(q.executor(run, "apply-token")?.receiptId, apply);
             if (command === "force-stop") {
               q.close(run, "apply", apply);
@@ -148,7 +195,7 @@ test("only the FIFO head can mutate, and canceled or superseded receipts stay cl
           } else {
             q.close(run, "plan", plan);
             q.close(run, "apply", apply);
-            assert.equal(await dispatch(item, "plan"), false);
+            assert.equal(await dispatch(item, "plan"), "rejected");
           }
           await checkClosed(item);
         }
@@ -170,4 +217,53 @@ test("only the FIFO head can mutate, and canceled or superseded receipts stay cl
     }),
     { seed: 517, numRuns: 40 },
   );
+});
+
+// Owner: execution. A deployment between approval and dispatch must drain
+// and resume the same approval, even when its Workflow already returned.
+test("a deferred apply keeps its approval across restart and resumes under the same fence", async () => {
+  using db = new DatabaseSync(":memory:");
+  const q = workspace(db);
+  const { run, plan, apply } = job();
+  assert.equal(await q.admit(run, "plan", plan), "granted");
+  assert.equal(await q.dispatch(run, "plan", plan, null, "proof", 0), "dispatched");
+  assert.equal(q.transfer(run, plan, apply), true);
+  const { ctx, work } = host(db);
+  ctx.storage.kv.put("indexed", true);
+  ctx.storage.kv.put("run", {
+    id: run,
+    workspaceId: "ws-test",
+    phase: "apply",
+    status: "confirmed",
+    admissionGeneration: 0,
+    plan: { id: plan },
+    apply: { id: apply, grantedAt: Date.now() },
+    timestamps: {},
+    config: {},
+  });
+  let authorized: string | undefined;
+  const receiver = {
+    async execute({ token }: { token: string }) {
+      authorized = q.executor(run, await sha256(token))?.receiptId;
+      return null;
+    },
+  };
+  const env = {
+    WORKSPACES: { getByName: () => q },
+    RUNNERS: { getByName: () => receiver },
+  } as unknown as Env;
+  db.exec("UPDATE deployment_gate SET enabled=1");
+  const jobRef = { runId: run, phase: "apply", receiptId: apply } as const;
+  const actor = new RunDO(ctx, env);
+  await actor.execute(jobRef);
+  await actor.alarm();
+  assert.equal(actor.snapshot()?.status, "confirmed");
+  assert.equal(q.deploymentBlocker(), null);
+  assert.equal(authorized, undefined);
+  db.exec("UPDATE deployment_gate SET enabled=0");
+  const resumed = new RunDO(ctx, env);
+  await resumed.alarm();
+  await Promise.all(work);
+  assert.equal(resumed.snapshot()?.status, "applying");
+  assert.equal(authorized, apply);
 });

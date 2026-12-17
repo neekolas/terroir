@@ -27,6 +27,8 @@ async function digest(value: Uint8Array<ArrayBuffer> | string) {
 const wait = (delay: number) => new Promise<void>((resolve) => setTimeout(resolve, delay));
 
 const inactivity = 10 * 60_000;
+const requestTimeout = 30_000;
+type Outcome = PhaseResult | "interrupted" | null;
 
 export class RunnerDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
@@ -56,11 +58,11 @@ export class RunnerDO extends DurableObject<Env> {
     return next;
   }
 
-  private async request(path: string, body?: string) {
+  private async request(path: string, body?: string, timeout = requestTimeout) {
     const init: RequestInit = {
       method: body === undefined ? "GET" : "POST",
       body,
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(timeout),
       redirect: "manual",
     };
     if (this.env.LOCAL_RUNNER_ORIGIN) {
@@ -144,7 +146,24 @@ export class RunnerDO extends DurableObject<Env> {
     };
   }
 
-  async execute(spec: PhaseSpec): Promise<PhaseResult | null> {
+  private async startupFailed(receiptId: string) {
+    const result: PhaseResult = {
+      started: false,
+      exitCode: 1,
+      hasChanges: false,
+      resourceAdditions: 0,
+      resourceChanges: 0,
+      resourceDestructions: 0,
+      resourceImports: 0,
+      resourceReplacements: 0,
+      error: "Runner startup failed or authorization changed. Queue a fresh plan.",
+    };
+    if (!this.advance(receiptId, { type: "finish", result })) throw new Error("Phase canceled");
+    await this.destroy();
+    return result;
+  }
+
+  async execute(spec: PhaseSpec): Promise<Outcome> {
     const { receiptId } = spec;
     const prior = this.attempt();
     if (prior) {
@@ -165,24 +184,11 @@ export class RunnerDO extends DurableObject<Env> {
     try {
       prepared = await this.prepare(spec, relaySecret);
     } catch {
-      const result: PhaseResult = {
-        started: false,
-        exitCode: 1,
-        hasChanges: false,
-        resourceAdditions: 0,
-        resourceChanges: 0,
-        resourceDestructions: 0,
-        resourceImports: 0,
-        resourceReplacements: 0,
-        error: "Runner startup failed or authorization changed. Queue a fresh plan.",
-      };
-      if (!this.advance(receiptId, { type: "finish", result })) throw new Error("Phase canceled");
-      await this.destroy();
-      return result;
+      return this.startupFailed(receiptId);
     }
     // Keep dispatch outside prepare. An ambiguous POST can only be inspected.
-    if (!this.advance(receiptId, { type: "dispatch", inputs: prepared.inputs }))
-      throw new Error("Phase canceled");
+    const inputs = { ...prepared.inputs, dispatchedAt: Date.now() };
+    if (!this.advance(receiptId, { type: "dispatch", inputs })) throw new Error("Phase canceled");
     const sent = await this.request("/execute", JSON.stringify(prepared.command));
     if (!sent.ok) throw new Error("Runner refused dispatch");
     // The RunDO alarm owns reconciliation. One RPC must not stay open or
@@ -190,13 +196,37 @@ export class RunnerDO extends DurableObject<Env> {
     return null;
   }
 
-  async inspect(receiptId: string): Promise<PhaseResult | null> {
+  async inspect(receiptId: string, startupExpired = false): Promise<Outcome> {
     const current = this.attempt();
-    if (!current || current.receiptId !== receiptId) return null;
+    if (current && current.receiptId !== receiptId) return null;
+    if (startupExpired && (!current || current.status === "starting")) {
+      // Finish synchronously before a delayed claim or startup can dispatch.
+      // Only a receipt that never crossed the POST fence can take this path.
+      if (!current && !this.advance(receiptId, { type: "claim" })) return null;
+      return this.startupFailed(receiptId);
+    }
+    if (!current) return null;
     if (current.status === "finished") return current.result;
+    if (current.status === "stopped") return "interrupted";
     if (current.status !== "dispatched") return null;
+    if (!this.env.LOCAL_RUNNER_ORIGIN && this.ctx.container?.running === false)
+      return "interrupted";
+    const queriedAt = Date.now();
     const response = await this.request("/result/" + encodeURIComponent(receiptId));
     if (response.status === 202) return null;
+    // A Workflow replay and an alarm can inspect together. A durable
+    // result outranks a late response from the retiring container.
+    const latest = this.attempt();
+    if (latest?.status === "finished") return latest.result;
+    if (latest?.status !== "dispatched") return null;
+    // An early GET can outrun the execute POST. After the request budget
+    // plus grace, a missing command warrants a stop, never a safe retry.
+    if (response.status === 410) return "interrupted";
+    if (response.status === 404)
+      return current.dispatchedAt !== undefined &&
+        queriedAt >= current.dispatchedAt + 2 * requestTimeout
+        ? "interrupted"
+        : null;
     if (!response.ok) throw new Error("Runner outcome unknown");
     const result = await response.json<PhaseResult>();
     result.timing = { ...result.timing, startup: current.startup };
@@ -214,6 +244,8 @@ export class RunnerDO extends DurableObject<Env> {
   async cancel(receiptId: string, force: boolean): Promise<boolean> {
     const next = this.advance(receiptId, { type: "stop", force, now: Date.now() });
     if (!next) return false;
+    if (next.status === "stopping" && !this.env.LOCAL_RUNNER_ORIGIN && !this.ctx.container)
+      return false;
     if (
       next.status === "stopping" &&
       (this.env.LOCAL_RUNNER_ORIGIN || (this.ctx.container?.running && !next.force))
@@ -221,6 +253,8 @@ export class RunnerDO extends DurableObject<Env> {
       const response = await this.request(
         "/cancel/" + encodeURIComponent(receiptId),
         JSON.stringify({ force: next.force }),
+        // Check for escalation while the original interrupt drains.
+        next.force ? requestTimeout : 5_000,
       ).catch(() => null);
       // A timeout is not termination evidence. Keep only the recovery permit
       // while the daemon drains, until the next cancel call or hard deadline.
