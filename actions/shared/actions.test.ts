@@ -36,7 +36,7 @@ test("only the first approval opportunity can request an apply", async () => {
 
 // Actions owner. Exercise the shipped entrypoints and runner files. The API
 // suite cannot detect a manifest pointing to stale or missing client logic.
-test("installed actions keep plan-only and owner handoff distinct", async () => {
+test("installed actions leave manual plans for review and never retry a lost approval", async () => {
   const cwd = mkdtempSync(resolve(tmpdir(), "terroir-actions-"));
   const text = (name: string) => readFileSync(resolve(cwd, name), "utf8");
   const write = (name: string, value: string) => writeFileSync(resolve(cwd, name), value);
@@ -49,6 +49,10 @@ test("installed actions keep plan-only and owner handoff distinct", async () => 
       .trim();
   const actions = resolve(import.meta.dirname, "..");
   const token = "tfc_ci_test";
+  const start = Date.now();
+  let now = start;
+  const exchange = "/api/v1/ci/token-exchange";
+  const approvals: (string | undefined)[] = [];
   let origin = "";
   const bodies: Record<string, string> = {};
   const headers: Record<string, string | undefined> = {};
@@ -100,24 +104,33 @@ test("installed actions keep plan-only and owner handoff distinct", async () => 
         path === "/jwt?audience=" + encodeURIComponent(origin) &&
         req.headers.authorization === "Bearer proof"
       )
-        return reply({ value: "signed.jwt.test" });
+        return reply({ value: "signed.jwt." + now });
       if (
-        path === "/api/v1/ci/token-exchange" &&
+        path === exchange &&
         !req.headers.authorization &&
-        JSON.parse(bodies[path]).jwt === "signed.jwt.test"
+        JSON.parse(bodies[path]).jwt === "signed.jwt." + now
       )
         return reply({
-          token,
-          token_id: "at-id",
+          token: now === start ? token : token + "_renewed",
+          token_id: "at-" + now,
           subject_id: "ci-" + "a".repeat(64),
           ttl_seconds: 900,
-          expires_at: new Date(Date.now() + 900_000).toISOString(),
+          expires_at: new Date(now + 900_000).toISOString(),
           granted_permission: JSON.parse(bodies[path]).permission,
           scope: { organization: "org", workspace_id: "ws-a" },
         });
       if (path === upload && req.method === "PUT") {
         archive = bytes;
         return res.end();
+      }
+      if (path === "plans/plan-a" && JSON.parse(bodies[exchange]).permission === "apply") {
+        // Leave 20 seconds on the original grant just before confirmation.
+        now = start + 880_000;
+        write("clock", String(now));
+      }
+      if (path === "runs/run-a/actions/apply" && req.method === "POST") {
+        approvals.push(req.headers.authorization);
+        return res.destroy(); // Accepted, but no response headers reached the job.
       }
       if (req.method === "GET" && path === "runs/run-a") {
         const planOnly = JSON.parse(bodies.runs).data.attributes["plan-only"];
@@ -199,15 +212,27 @@ test("installed actions keep plan-only and owner handoff distinct", async () => 
     expect((await run("auth")).stdout).toContain("::add-mask::" + token);
     expect(text("out")).toContain(token);
     let previous: Buffer | undefined;
-    for (const mode of ["plan", "apply"]) {
+    for (const permission of ["plan", "queue", "apply"]) {
       for (const file of ["state", "out", "summary"]) write(file, "");
       archive = Buffer.alloc(0);
-      env.INPUT_MODE = mode;
-      const { stdout } = await run("run");
-      const plan = mode === "plan";
-      expect(JSON.parse(bodies["/api/v1/ci/token-exchange"]).permission).toBe(
-        plan ? "plan" : "queue",
-      );
+      const plan = permission === "plan";
+      env.INPUT_MODE = plan ? "plan" : "apply";
+      if (permission === "apply") {
+        write("clock", String(now));
+        write(
+          "clock.cjs",
+          "const fs = require('node:fs'); Date.now = () => Number(fs.readFileSync('clock', 'utf8'));",
+        );
+        env.NODE_OPTIONS = "--require=./clock.cjs";
+        env["INPUT_AUTO-APPROVE"] = "true";
+        await expect(run("run")).rejects.toMatchObject({ code: 1 });
+        expect(approvals).toEqual(["Bearer " + token + "_renewed"]);
+        expect(text("out")).toMatch(/^status(?:=|<<.+\n)incomplete$/m);
+      } else {
+        expect((await run("run")).stdout).not.toContain("unsafe");
+        expect(text("summary")).toContain(plan ? "planned_and_finished" : "Waiting for review");
+      }
+      expect(JSON.parse(bodies[exchange]).permission).toBe(permission);
       expect(
         JSON.parse(bodies["workspaces/ws-a/configuration-versions"]).data.attributes.speculative,
       ).toBe(plan);
@@ -218,15 +243,14 @@ test("installed actions keep plan-only and owner handoff distinct", async () => 
         "plan-only": plan,
         "auto-apply": false,
       });
-      expect(text("summary")).toContain(plan ? "planned_and_finished" : "Waiting for review");
       expect(text("summary")).toContain("/workspaces/ws-a/runs/run-a");
       expect(text("summary")).toContain("https://github.com/owner/repo/commit/" + sha);
       expect(text("out")).toContain("| 2 |");
       expect(text("state") + text("out") + text("summary")).not.toContain(token);
-      expect(stdout + text("summary") + text("out")).not.toContain("unsafe");
+      expect(text("summary") + text("out")).not.toContain("unsafe");
       if (previous) expect(archive).toEqual(previous);
       previous = archive;
-      if (!plan) {
+      if (permission === "queue") {
         expect(text("state")).toBe("");
         expect((await run("run", "post")).stdout).toBe("");
       }
