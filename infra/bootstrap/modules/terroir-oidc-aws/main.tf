@@ -59,9 +59,7 @@ resource "aws_iam_role" "phase" {
 }
 
 output "grants" {
-  value = { for phase in local.phases : "${var.workspace}/${phase}" => {
-    workspace = var.workspace
-    phase     = phase
-    aws       = { roleArn = aws_iam_role.phase[phase].arn }
+  value = { for phase in local.phases : phase => {
+    aws = { roleArn = aws_iam_role.phase[phase].arn }
   } }
 }

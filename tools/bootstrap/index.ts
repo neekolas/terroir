@@ -349,7 +349,7 @@ async function cutover(env: Bindings) {
   const raw = readFileSync(join(root, "terraform.tfstate"), "utf8");
   if (hash(raw) !== read("org.sha256"))
     throw new Halt("Local state changed after the organization apply. Keep writers fenced.");
-  const workspace = capture(["output", "-json", "workspace_ids"])["platform-bootstrap"];
+  const workspace = capture(["output", "-json", "bootstrap_workspace_id"]);
   if (typeof workspace !== "string" || !/^ws-[a-zA-Z0-9_-]+$/.test(workspace))
     throw new Halt("Complete the organization apply before migrating.");
   const hostname = new URL(env.APP_ORIGIN).hostname;
@@ -415,7 +415,7 @@ async function verify() {
   }
   if (backendType() !== "cloud") throw new Halt("Expected an active cloud backend.");
   const env = before.outputs.bindings.value;
-  const workspace = before.outputs.workspace_ids.value["platform-bootstrap"];
+  const workspace = before.outputs.bootstrap_workspace_id.value;
   const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
   if (
     env.APP_ORIGIN !== JSON.parse(read("seeded")).APP_ORIGIN ||
@@ -448,7 +448,7 @@ async function verify() {
     head.lineage !== after.lineage ||
     !uuid.test(after.lineage) ||
     after.lineage === before.lineage ||
-    (has("org.sha256") && hash(raw) !== read("org.sha256")) ||
+    hash(raw) !== read("org.sha256") ||
     !isDeepStrictEqual({ ...before, serial: 1, lineage: after.lineage }, after)
   )
     throw new Halt(
@@ -496,7 +496,7 @@ function observe() {
     (r) => r.type === "cloudflare_workers_custom_domain" && r.name === "platform",
   )?.instances[0]?.attributes;
   const workspace = resources.find(
-    (r) => r.module === "module.org" && r.type === "tfe_workspace" && r.name === "bootstrap",
+    (r) => !r.module && r.type === "tfe_workspace" && r.name === "bootstrap",
   )?.instances[0]?.attributes.id;
   const secrets = has("boot") && has("worker.json") ? JSON.parse(read("worker.json")) : {};
   const expiry = Number(secrets.BOOTSTRAP_TOKEN_EXPIRES_AT);
@@ -546,14 +546,12 @@ async function release() {
   const auth = ownerToken(JSON.parse(read("seeded")));
   const env = checkedBindings(true);
   const receipt = JSON.parse(read("migration.json"));
-  // Once verified, the org apply digest can stand in for the raw local state.
-  // Check both when both survive. Older vaults may retain only the backup.
-  const localDigest = has("before.tfstate") ? hash(read("before.tfstate")) : read("org.sha256");
-  const workspace = capture(["output", "-json", "workspace_ids"])["platform-bootstrap"];
+  const localDigest = read("org.sha256");
+  const workspace = capture(["output", "-json", "bootstrap_workspace_id"]);
   if (
     !/^[a-f0-9]{64}$/.test(localDigest) ||
     localDigest !== receipt.local.sha256 ||
-    (has("org.sha256") && localDigest !== read("org.sha256")) ||
+    (has("before.tfstate") && hash(read("before.tfstate")) !== localDigest) ||
     workspace !== receipt.workspace ||
     !/^ws-[\w-]+$/.test(workspace) ||
     receipt.cloud.serial !== 1 ||

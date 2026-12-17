@@ -69,9 +69,7 @@ resource "google_service_account_iam_member" "phase" {
 }
 
 output "grants" {
-  value = { for phase in local.phases : "${var.workspace}/${phase}" => {
-    workspace = var.workspace
-    phase     = phase
+  value = { for phase in local.phases : phase => {
     gcp = {
       provider       = google_iam_workload_identity_pool_provider.cloudflare.name
       serviceAccount = google_service_account.phase[phase].email
