@@ -1,0 +1,692 @@
+import { useState } from "react";
+import { Link } from "@tanstack/react-router";
+import { Activity, ShieldCheck } from "lucide-react";
+import { api, body, matches, org, rel, text, useOrg, useRead, when, type Resource } from "./api";
+import {
+  Action,
+  Badge,
+  CheckBox,
+  Data,
+  Field,
+  Head,
+  Modal,
+  Panel,
+  Remove,
+  SearchBox,
+  Select,
+  Table,
+  choices,
+} from "./ui";
+
+export function General() {
+  const { session, projects } = useOrg();
+  const path = org(session);
+  const result = useRead(path);
+  return (
+    <>
+      <Head title="General" description="Organization settings" />
+      <Panel title={session.organization}>
+        <Data result={result}>
+          {({ data }) => (
+            <>
+              <dl>
+                <div>
+                  <dt>Bootstrap</dt>
+                  <dd>{session.bootstrap === "cutover" ? "Cutover" : "Local bootstrap"}</dd>
+                </div>
+                <div>
+                  <dt>Owner</dt>
+                  <dd>{data.attributes.email}</dd>
+                </div>
+                <div>
+                  <dt>Default project</dt>
+                  <dd>
+                    {projects.find((p) => p.id === rel(data, "default-project"))?.attributes.name}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Default execution</dt>
+                  <dd>{data.attributes["default-execution-mode"]}</dd>
+                </div>
+                <div>
+                  <dt>Created</dt>
+                  <dd>{when(data.attributes["created-at"])}</dd>
+                </div>
+              </dl>
+              {data.attributes.permissions?.["can-update"] && (
+                <div className="line">
+                  <Action
+                    label="Change default execution"
+                    title="Default execution"
+                    submit={(f) =>
+                      api(
+                        path,
+                        "PATCH",
+                        body(
+                          "organizations",
+                          { "default-execution-mode": text(f, "mode") },
+                          undefined,
+                          data.id,
+                        ),
+                      )
+                    }
+                  >
+                    <Select
+                      name="mode"
+                      label="Execution mode"
+                      options={["remote", "local"]}
+                      value={data.attributes["default-execution-mode"]}
+                    />
+                  </Action>
+                </div>
+              )}
+            </>
+          )}
+        </Data>
+      </Panel>
+    </>
+  );
+}
+export type Drift = {
+  id: string;
+  name: string;
+  enabled: boolean;
+  cron: string;
+  status: string;
+  paused: boolean;
+  failures: number;
+  lastCheckedAt: string | null;
+  runId: string | null;
+  scheduledCron: string | null;
+  autoApply: boolean;
+};
+export function DriftPage() {
+  const { workspaces } = useOrg();
+  const result = useRead<{ workspaces: Drift[] }>("/drift");
+  const [query, change] = useState("");
+  return (
+    <>
+      <Head
+        title="Drift & schedules"
+        description="Check for changes against the last committed configuration without applying them."
+      />
+      <Panel
+        title={
+          <>
+            <Activity />
+            Workspace health
+          </>
+        }
+        tools={<SearchBox label="Filter by name or status" value={query} change={change} />}
+      >
+        <Data result={result}>
+          {({ workspaces: rows }) => (
+            <Table
+              headers={[
+                "Workspace",
+                "Health",
+                "Schedule (UTC)",
+                "Last check",
+                "Failures",
+                "Actions",
+              ]}
+            >
+              {rows
+                .filter((row) => matches(query, row.name, row.status))
+                .map((row) => {
+                  const path = "/drift/" + row.id;
+                  const permissions = workspaces.find((w) => w.id === row.id)?.attributes
+                    .permissions;
+                  return (
+                    <tr key={row.id}>
+                      <td>
+                        <Link to={"/workspaces/" + row.id} className="strong">
+                          {row.name}
+                        </Link>
+                      </td>
+                      <td>
+                        <Badge status={row.status} />
+                      </td>
+                      <td>
+                        {row.enabled ? <code>{row.cron}</code> : "Disabled"}{" "}
+                        {row.paused && <Badge status="Paused" />}
+                        {row.scheduledCron && (
+                          <p>
+                            Run · {row.scheduledCron}
+                            {row.autoApply ? " · Auto-apply" : ""}
+                          </p>
+                        )}
+                      </td>
+                      <td>
+                        {row.runId ? (
+                          <Link to={"/workspaces/" + row.id + "/runs/" + row.runId}>
+                            {when(row.lastCheckedAt)}
+                          </Link>
+                        ) : (
+                          when(row.lastCheckedAt)
+                        )}
+                      </td>
+                      <td>{row.failures}</td>
+                      <td>
+                        <div className="row">
+                          {permissions?.["can-queue-run"] && (
+                            <Action
+                              label="Check now"
+                              title={"Check " + row.name + " for drift?"}
+                              submit={() => api(path + "/check", "POST", {})}
+                            >
+                              <p>Queue a refresh-only check.</p>
+                            </Action>
+                          )}
+                          {permissions?.["can-update"] && (
+                            <Action
+                              label="Schedule"
+                              title={"Drift schedule · " + row.name}
+                              submit={(f) =>
+                                api(path, "PATCH", {
+                                  enabled: f.has("enabled"),
+                                  paused: f.has("paused"),
+                                  cron: text(f, "cron"),
+                                  scheduledCron: text(f, "scheduledCron") || null,
+                                  autoApply: f.has("autoApply"),
+                                })
+                              }
+                            >
+                              <Field
+                                name="cron"
+                                label="Cron expression (UTC)"
+                                defaultValue={row.cron || "0 6 * * *"}
+                              />
+                              <CheckBox
+                                name="enabled"
+                                label="Enable scheduled checks"
+                                checked={row.enabled}
+                              />
+                              <Field
+                                name="scheduledCron"
+                                label="Scheduled run (UTC cron, blank to disable)"
+                                optional
+                                defaultValue={row.scheduledCron ?? ""}
+                              />
+                              <CheckBox
+                                name="autoApply"
+                                label="Apply scheduled changes automatically"
+                                checked={row.autoApply}
+                              />
+                              <CheckBox
+                                name="paused"
+                                label="Pause schedules"
+                                checked={row.paused}
+                              />
+                            </Action>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+            </Table>
+          )}
+        </Data>
+      </Panel>
+    </>
+  );
+}
+type AuditEvent = {
+  id: string;
+  at: string;
+  actor: string;
+  action: string;
+  target: string;
+  details?: Record<string, unknown>;
+};
+export function Audit({ github = false }: { github?: boolean }) {
+  const [history, set] = useState<string[]>([]);
+  const cursor = history.at(-1);
+  const [query, change] = useState("");
+  const result = useRead<{ events: AuditEvent[]; next: string | null }>(
+    "/audit" + (cursor ? "?before=" + encodeURIComponent(cursor) : ""),
+  );
+  return (
+    <>
+      {!github && (
+        <Head title="Audit log" description="Access and activity across the organization." />
+      )}
+      <Panel
+        title={github ? "GitHub Actions activity" : "Events"}
+        tools={<SearchBox label="Filter this page" value={query} change={change} />}
+      >
+        <Data result={result}>
+          {({ events, next }) => {
+            const shown = events.filter(
+              (row) =>
+                (!github || row.action.startsWith("ci.")) &&
+                matches(query, row.actor, row.action, row.target, JSON.stringify(row.details)),
+            );
+            return (
+              <>
+                {shown.length ? (
+                  <Table headers={["Time", "Actor", "Action", "Target", "Details"]}>
+                    {shown.map((row) => (
+                      <tr key={row.id}>
+                        <td>{when(row.at)}</td>
+                        <td>
+                          {typeof row.actor === "string" ? row.actor : JSON.stringify(row.actor)}
+                        </td>
+                        <td>
+                          <code>{row.action}</code>
+                        </td>
+                        <td>{row.target}</td>
+                        <td>
+                          {row.details && (
+                            <details>
+                              <summary>Inspect</summary>
+                              <pre>{JSON.stringify(row.details, null, 2)}</pre>
+                            </details>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </Table>
+                ) : (
+                  <p className="pad">No matching events on this page.</p>
+                )}
+                <footer className="row">
+                  <button disabled={!cursor} onClick={() => set(history.slice(0, -1))}>
+                    Newer
+                  </button>
+                  <button disabled={!next} onClick={() => next && set([...history, next])}>
+                    Older
+                  </button>
+                </footer>
+              </>
+            );
+          }}
+        </Data>
+      </Panel>
+    </>
+  );
+}
+
+type GatewayConfig = {
+  issuer: string | null;
+  digest: string | null;
+  grants: {
+    workspaceId: string;
+    projectId: string;
+    phase: string;
+    audience: string;
+    aws: { roleArn: string } | null;
+    gcp: { provider: string; serviceAccount: string } | null;
+    enabled: boolean;
+    needsRevocation: boolean;
+  }[];
+};
+export function Gateway({ workspace }: { workspace?: Resource }) {
+  const { workspaces, session } = useOrg();
+  const result = useRead<{ data: GatewayConfig }>(
+    "/gateway" + (workspace ? "/" + workspace.id : ""),
+  );
+  return (
+    <>
+      {!workspace && (
+        <Head title="OIDC" description="Short-lived credentials for Terraform plans and applies." />
+      )}
+      <Panel
+        title={
+          <>
+            <ShieldCheck />
+            Workload identity
+          </>
+        }
+      >
+        <Data result={result}>
+          {({ data }) => (
+            <>
+              <dl>
+                <div>
+                  <dt>Issuer</dt>
+                  <dd>
+                    <code>{data.issuer ?? "No issuer configured"}</code>
+                  </dd>
+                </div>
+                <div>
+                  <dt>Deployed digest</dt>
+                  <dd>
+                    <code>{data.digest ?? "—"}</code>
+                  </dd>
+                </div>
+              </dl>
+              {data.grants.map((g) => {
+                const path = "/gateway/" + g.workspaceId + "/" + g.phase;
+                const revoke = g.enabled || g.needsRevocation;
+                return (
+                  <div key={path} className="line stack">
+                    <div className="spread">
+                      <strong>
+                        {workspaces.find((w) => w.id === g.workspaceId)?.attributes.name ??
+                          g.workspaceId}{" "}
+                        · {g.phase}
+                      </strong>
+                      <div className="row">
+                        <Badge
+                          status={
+                            g.needsRevocation
+                              ? "Revocation required"
+                              : g.enabled
+                                ? "Enabled"
+                                : "Disabled"
+                          }
+                        />
+                        {session.principal.owner && (
+                          <Action
+                            danger={revoke}
+                            label={revoke ? "Revoke" : "Verify & enable"}
+                            title={g.audience}
+                            confirm={revoke ? undefined : (data.digest ?? undefined)}
+                            submit={() =>
+                              api(
+                                path + (revoke ? "" : "/" + data.digest),
+                                revoke ? "DELETE" : "POST",
+                              )
+                            }
+                          >
+                            <p>
+                              {revoke
+                                ? "Prevent future sessions. Existing cloud credentials may remain valid until they expire."
+                                : "Compare the deployed digest with your build. A successful live token exchange enables this grant."}
+                            </p>
+                          </Action>
+                        )}
+                      </div>
+                    </div>
+                    <code>{g.audience}</code>
+                    {g.aws && <p>AWS · {g.aws.roleArn}</p>}
+                    {g.gcp && (
+                      <p>
+                        Google Cloud · {g.gcp.provider} · {g.gcp.serviceAccount}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+              {!data.grants.length && <p className="pad">No provider grants configured.</p>}
+            </>
+          )}
+        </Data>
+      </Panel>
+    </>
+  );
+}
+
+const rulesPath = "/github-oidc-trust-rules";
+const events = [
+  "push",
+  "pull_request",
+  "pull_request_target",
+  "merge_group",
+  "workflow_dispatch",
+  "schedule",
+];
+const scopes = ["read", "plan", "queue", "apply"];
+type Rule = {
+  id: string;
+  name: string;
+  workspace_id?: string;
+  project_id?: string;
+  repository_pattern: string;
+  repository_id: string;
+  repository_owner_id: string;
+  workflow_ref_pattern: string;
+  ref_pattern: string;
+  environment?: string;
+  events: string[];
+  max_permission: string;
+  token_ttl_seconds: number;
+  enabled: boolean;
+};
+function Caller({ workspace, rule }: { workspace?: Resource; rule?: Rule }) {
+  const { workspaces, projects } = useOrg();
+  return (
+    <Action
+      title={rule ? "Edit caller" : "Allow caller"}
+      label={rule ? "Edit" : "Allow caller"}
+      primary={!rule}
+      save="Save rule"
+      submit={(f) => {
+        const target = text(f, "target");
+        const payload = {
+          name: text(f, "name"),
+          workspace_id: target.startsWith("ws-") ? target : null,
+          project_id: target.startsWith("prj-") ? target : null,
+          repository_pattern: text(f, "repo"),
+          repository_id: text(f, "repoId"),
+          repository_owner_id: text(f, "ownerId"),
+          workflow_ref_pattern: text(f, "workflow"),
+          ref_pattern: text(f, "ref"),
+          environment: text(f, "environment") || null,
+          events: f.getAll("event"),
+          max_permission: text(f, "scope"),
+          token_ttl_seconds: Number(text(f, "ttl")),
+          enabled: f.has("enabled"),
+        };
+        return api(rulesPath + "/" + (rule?.id ?? crypto.randomUUID()), "PUT", payload);
+      }}
+    >
+      <p className="warning">
+        Plan code can access secrets and state. Protect allowed branches, workflows and
+        environments. A pull request can include untrusted code.
+      </p>
+      <Field name="name" label="Name" defaultValue={rule?.name} />
+      <Select
+        name="target"
+        label="Grant access to"
+        value={rule?.workspace_id ?? rule?.project_id ?? workspace?.id}
+        options={[
+          ["", "Choose workspace or project"],
+          ...choices(workspace ? [workspace] : workspaces),
+          ...(workspace
+            ? []
+            : projects.map((p) => [p.id, "Project · " + p.attributes.name] as [string, string])),
+        ]}
+      />
+      <Field
+        name="repo"
+        label="Repository pattern"
+        placeholder="owner/repo"
+        defaultValue={rule?.repository_pattern}
+      />
+      <div className="columns">
+        <Field
+          name="repoId"
+          label="Repository ID"
+          pattern="[0-9]+"
+          defaultValue={rule?.repository_id}
+        />
+        <Field
+          name="ownerId"
+          label="Owner ID"
+          pattern="[0-9]+"
+          defaultValue={rule?.repository_owner_id}
+        />
+      </div>
+      <Field
+        name="workflow"
+        label="Workflow ref pattern"
+        placeholder="owner/repo/.github/workflows/plan.yml@refs/heads/main"
+        defaultValue={rule?.workflow_ref_pattern}
+      />
+      <Field
+        name="ref"
+        label="Git ref pattern"
+        placeholder="refs/heads/main"
+        defaultValue={rule?.ref_pattern}
+      />
+      <Field name="environment" optional label="Environment" defaultValue={rule?.environment} />
+      <div className="row">
+        {events.map((e) => (
+          <label className="check" key={e}>
+            <input
+              type="checkbox"
+              name="event"
+              value={e}
+              defaultChecked={rule?.events.includes(e)}
+            />
+            {e}
+          </label>
+        ))}
+      </div>
+      <div className="columns">
+        <Select
+          name="scope"
+          label="Maximum permission"
+          value={rule?.max_permission}
+          options={scopes}
+        />
+        <Field
+          type="number"
+          name="ttl"
+          label="Lifetime in seconds"
+          defaultValue={rule?.token_ttl_seconds ?? 900}
+          min={60}
+          max={900}
+        />
+      </div>
+      <CheckBox name="enabled" label="Enable this rule" checked={rule?.enabled} />
+    </Action>
+  );
+}
+function Simulate({ workspace }: { workspace?: Resource }) {
+  const { workspaces } = useOrg();
+  const [response, set] = useState<{ matched: boolean }>();
+  return (
+    <>
+      <Action
+        label="Test claims"
+        title="Test GitHub claims"
+        submit={async (f) => {
+          const claims = JSON.parse(text(f, "claims"));
+          set(
+            await api(rulesPath + "/test", "POST", {
+              workspace_id: text(f, "ws"),
+              requested_permission: text(f, "scope"),
+              requested_ttl_seconds: 900,
+              claims,
+            }),
+          );
+        }}
+      >
+        <Select
+          name="ws"
+          label="Workspace"
+          options={choices(workspace ? [workspace] : workspaces)}
+        />
+        <Select name="scope" label="Requested permission" options={scopes} />
+        <label>
+          Decoded claims (JSON)
+          <textarea
+            name="claims"
+            rows={11}
+            required
+            defaultValue={JSON.stringify(
+              {
+                sub: "",
+                repository: "",
+                repository_id: "",
+                repository_owner_id: "",
+                workflow_ref: "",
+                ref: "",
+                event_name: "",
+              },
+              null,
+              2,
+            )}
+          />
+        </label>
+        <p>
+          Use decoded claims only. Never paste a signed token. This test does not issue credentials.
+        </p>
+      </Action>
+      {response && (
+        <Modal
+          title={response.matched ? "Access allowed" : "Access denied"}
+          close={() => set(undefined)}
+        >
+          <pre>{JSON.stringify(response, null, 2)}</pre>
+        </Modal>
+      )}
+    </>
+  );
+}
+export function GitHub({ workspace }: { workspace?: Resource }) {
+  const { projects, workspaces } = useOrg();
+  const result = useRead<Rule[]>(rulesPath);
+  return (
+    <>
+      {!workspace && (
+        <Head
+          title="GitHub Actions"
+          description="Control which workflows can request workspace access."
+        />
+      )}
+      <Panel
+        title="GitHub Actions callers"
+        tools={
+          <>
+            <Simulate workspace={workspace} />
+            <Caller workspace={workspace} />
+          </>
+        }
+      >
+        <div className="pad">
+          <p>Issuer · https://token.actions.githubusercontent.com</p>
+          <p>Audience · {location.origin}</p>
+        </div>
+        <Data result={result} empty="No callers allowed">
+          {(rows) =>
+            rows
+              .filter(
+                (r) =>
+                  !workspace ||
+                  r.workspace_id === workspace.id ||
+                  (!r.workspace_id && r.project_id === rel(workspace, "project")),
+              )
+              .map((r) => (
+                <div key={r.id} className="line stack">
+                  <div className="spread">
+                    <h2>
+                      {r.name} <Badge status={r.enabled ? "Enabled" : "Disabled"} />
+                    </h2>
+                    {(!workspace || r.workspace_id === workspace.id) && (
+                      <div className="row">
+                        <Caller workspace={workspace} rule={r} />
+                        <Remove path={rulesPath + "/" + r.id} name={r.name} />
+                      </div>
+                    )}
+                  </div>
+                  <p>
+                    {r.workspace_id
+                      ? (workspaces.find((w) => w.id === r.workspace_id)?.attributes.name ??
+                        r.workspace_id)
+                      : "Project · " +
+                        (projects.find((p) => p.id === r.project_id)?.attributes.name ??
+                          r.project_id)}{" "}
+                    · {r.max_permission} · {r.token_ttl_seconds}s
+                  </p>
+                  <code>
+                    {r.repository_pattern} · repository {r.repository_id} · owner{" "}
+                    {r.repository_owner_id}
+                    <br />
+                    {r.workflow_ref_pattern}
+                    <br />
+                    {r.ref_pattern} · {r.environment || "Any environment"} · {r.events.join(", ")}
+                  </code>
+                </div>
+              ))
+          }
+        </Data>
+      </Panel>
+      {!workspace && <Audit github />}
+    </>
+  );
+}

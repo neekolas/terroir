@@ -1,0 +1,400 @@
+import { useEffect, useRef, useState, type ReactNode, type InputHTMLAttributes } from "react";
+import { Link } from "@tanstack/react-router";
+import { Check, Copy, Search, X, Inbox, RefreshCw } from "lucide-react";
+import { api, message, refresh, type Resource } from "./api";
+
+export function Head({
+  title,
+  description,
+  children,
+}: {
+  title: ReactNode;
+  description?: ReactNode;
+  children?: ReactNode;
+}) {
+  return (
+    <header className="spread">
+      <div>
+        <h1>{title}</h1>
+        {description && <p>{description}</p>}
+      </div>
+      <div className="row">{children}</div>
+    </header>
+  );
+}
+export function Panel({
+  title,
+  tools,
+  children,
+}: {
+  title?: ReactNode;
+  tools?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <section>
+      {(title || tools) && (
+        <div className="panelHead spread">
+          <h2>{title}</h2>
+          <div className="row">{tools}</div>
+        </div>
+      )}
+      {children}
+    </section>
+  );
+}
+export function Table({ headers, children }: { headers: string[]; children: ReactNode }) {
+  const labels = Object.fromEntries(
+    headers.map((name, i) => ["--label" + (i + 1), JSON.stringify(name)]),
+  );
+  return (
+    <div className="table">
+      <table style={labels}>
+        <thead>
+          <tr>
+            {headers.map((h) => (
+              <th key={h}>{h}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>{children}</tbody>
+      </table>
+    </div>
+  );
+}
+export function Empty({ title, children }: { title: string; children?: ReactNode }) {
+  return (
+    <div className="empty">
+      <Inbox size={23} />
+      <strong>{title}</strong>
+      {children}
+    </div>
+  );
+}
+export function ErrorBox({ error }: { error?: string }) {
+  return error ? (
+    <div role="alert" className="warning spread">
+      {error}
+      <button onClick={refresh}>
+        <RefreshCw />
+        Retry
+      </button>
+    </div>
+  ) : null;
+}
+export function Data<T>({
+  result,
+  children,
+  empty,
+}: {
+  result: { data?: T; error?: string };
+  children: (data: T) => ReactNode;
+  empty?: string;
+}) {
+  if (result.error) return <ErrorBox error={result.error} />;
+  if (result.data === undefined)
+    return (
+      <p className="pad" role="status">
+        Loading…
+      </p>
+    );
+  if (Array.isArray(result.data) && !result.data.length)
+    return <Empty title={empty ?? "No records yet"} />;
+  return children(result.data);
+}
+export function SearchBox({
+  value,
+  change,
+  label,
+}: {
+  value: string;
+  change: (value: string) => void;
+  label: string;
+}) {
+  return (
+    <label className="search">
+      <Search />
+      <input
+        type="search"
+        aria-label={label}
+        placeholder={label}
+        value={value}
+        onChange={(e) => change(e.target.value)}
+      />
+    </label>
+  );
+}
+export function Tabs({
+  base,
+  items,
+  current,
+}: {
+  base: string;
+  items: Record<string, string>;
+  current: string;
+}) {
+  return (
+    <nav className="tabs">
+      {Object.entries(items).map(([path, label]) => (
+        <Link
+          key={path}
+          className={current === path ? "selected" : ""}
+          to={base + (path ? "/" + path : "")}
+        >
+          {label}
+        </Link>
+      ))}
+    </nav>
+  );
+}
+export function Badge({ status }: { status?: string }) {
+  if (!status) return <>—</>;
+  const tone = /^(applied|healthy|planned_and_finished|enabled|active|finished|live)$/i.test(status)
+    ? "good"
+    : /error|fail|destroy|uncertain/i.test(status)
+      ? "bad"
+      : /planned|locked|paused|drift|pending|reconnecting/i.test(status)
+        ? "warn"
+        : /ing$|queued/.test(status)
+          ? "info"
+          : "";
+  return <span className={"badge " + tone}>{status.replaceAll("_", " ")}</span>;
+}
+export const Managed = ({ item }: { item?: Resource }) =>
+  item?.attributes["iac-managed"] ? <span className="chip">IaC-Managed</span> : null;
+export function CopyButton({ value }: { value: string }) {
+  const [status, set] = useState("");
+  return (
+    <button
+      type="button"
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(value);
+          set("Copied");
+        } catch {
+          set("Copy failed");
+        }
+        setTimeout(() => set(""), 2000);
+      }}
+    >
+      {status === "Copied" ? <Check /> : <Copy />}
+      {status || "Copy"}
+    </button>
+  );
+}
+export function Field({
+  label,
+  name,
+  optional,
+  ...props
+}: { label: string; name: string; optional?: boolean } & InputHTMLAttributes<HTMLInputElement>) {
+  return (
+    <label>
+      {label}
+      <input name={name} required={!optional} {...props} />
+    </label>
+  );
+}
+export function CheckBox({
+  label,
+  name,
+  checked,
+  required,
+}: {
+  label: string;
+  name: string;
+  checked?: boolean;
+  required?: boolean;
+}) {
+  return (
+    <label className="check">
+      <input type="checkbox" name={name} defaultChecked={checked} required={required} />
+      {label}
+    </label>
+  );
+}
+export function Select({
+  label,
+  name,
+  value,
+  options,
+  optional,
+}: {
+  label: string;
+  name: string;
+  value?: string;
+  options: (string | [string, string])[];
+  optional?: boolean;
+}) {
+  return (
+    <label>
+      {label}
+      <select name={name} defaultValue={value} required={!optional}>
+        {options.map((option) => {
+          const [id, title] = typeof option === "string" ? [option, option] : option;
+          return (
+            <option key={id} value={id}>
+              {title}
+            </option>
+          );
+        })}
+      </select>
+    </label>
+  );
+}
+export const choices = (items: Resource[]): [string, string][] =>
+  items.map((item) => [item.id, item.attributes.name]);
+export const Reason = () => <Field label="Reason" name="reason" pattern=".*\S.*" maxLength={500} />;
+export function Modal({
+  title,
+  close,
+  children,
+  busy,
+}: {
+  title: string;
+  close: () => void;
+  children: ReactNode;
+  busy?: boolean;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const node = ref.current!;
+    node.showModal();
+    node.querySelector<HTMLElement>("input:not([type=checkbox]), textarea, select")?.focus();
+    return () => node.close();
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      aria-label={title}
+      onCancel={(e) => {
+        e.preventDefault();
+        if (!busy) close();
+      }}
+    >
+      <div className="spread panelHead">
+        <h2>{title}</h2>
+        <button type="button" className="ghost" disabled={busy} aria-label="Close" onClick={close}>
+          <X />
+        </button>
+      </div>
+      {children}
+    </dialog>
+  );
+}
+
+type ActionProps = {
+  label: ReactNode;
+  title: string;
+  submit: (form: FormData) => Promise<unknown>;
+  children?: ReactNode;
+  primary?: boolean;
+  danger?: boolean;
+  confirm?: string;
+  save?: string;
+  disabled?: boolean;
+};
+export function Action(props: ActionProps) {
+  // Freeze reviewed values, including the expected state head, until the dialog closes.
+  const [opened, open] = useState<ActionProps>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const pending = useRef(false);
+  function close() {
+    open(undefined);
+    setError("");
+  }
+  return (
+    <>
+      <button
+        type="button"
+        disabled={props.disabled}
+        className={props.primary ? "primary" : props.danger ? "danger" : ""}
+        onClick={() => open(props)}
+      >
+        {props.label}
+      </button>
+      {opened && (
+        <Modal title={opened.title} busy={busy} close={close}>
+          <form
+            autoComplete="off"
+            onSubmit={async (event) => {
+              event.preventDefault();
+              if (pending.current) return;
+              const form = new FormData(event.currentTarget);
+              if (opened.confirm && form.get("confirm") !== opened.confirm) {
+                setError("Confirmation does not match.");
+                return;
+              }
+              pending.current = true;
+              setBusy(true);
+              setError("");
+              try {
+                await opened.submit(form);
+                close();
+                refresh();
+              } catch (e) {
+                setError(message(e));
+              } finally {
+                pending.current = false;
+                setBusy(false);
+              }
+            }}
+          >
+            <fieldset disabled={busy} className="stack pad">
+              {opened.children}
+              {opened.confirm && (
+                <Field
+                  label={"Type " + opened.confirm + " to confirm"}
+                  name="confirm"
+                  spellCheck={false}
+                />
+              )}
+              {error && (
+                <p className="bad" role="alert">
+                  {error}
+                </p>
+              )}
+            </fieldset>
+            <footer className="row">
+              <button type="button" disabled={busy} onClick={close}>
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className={opened.danger ? "destructive" : "primary"}
+                disabled={busy}
+              >
+                {busy ? "Submitting…" : (opened.save ?? opened.label)}
+              </button>
+            </footer>
+          </form>
+        </Modal>
+      )}
+    </>
+  );
+}
+export function Remove({
+  path,
+  name,
+  label = "Delete",
+  payload,
+}: {
+  path: string;
+  name: string;
+  label?: string;
+  payload?: object;
+}) {
+  return (
+    <Action
+      title={label + " " + name + "?"}
+      label={label}
+      danger
+      submit={() => api(path, "DELETE", payload)}
+    >
+      <p>
+        You are about to {label.toLowerCase()} <strong>{name}</strong>.
+      </p>
+    </Action>
+  );
+}
