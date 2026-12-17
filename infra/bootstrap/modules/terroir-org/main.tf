@@ -113,7 +113,7 @@ resource "restapi_object" "schedule" {
   destroy_method = "PUT"
   destroy_data   = jsonencode({ enabled = false, cron = "0 3 * * *" })
   # Preserve automatic pauses, operational status and separate scheduled runs.
-  ignore_changes_to = ["id", "name", "failures", "lastCheckedAt", "status", "runId", "paused", "scheduledCron", "autoApply"]
+  ignore_changes_to = ["id", "name", "failures", "lastCheckedAt", "lastAttemptRunId", "driftedAt", "status", "runId", "paused", "scheduledCron", "autoApply"]
 }
 
 output "workspace_ids" {
