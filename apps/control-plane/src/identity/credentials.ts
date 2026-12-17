@@ -5,7 +5,7 @@ import {
   type Scope,
   type Target,
 } from "@terroir/oidc";
-import { fail, id, type Env, type Principal, type Row } from "../platform";
+import { fail, id, workspace, type Env, type Principal, type Row } from "../platform";
 import { authorizeExecutor, livePhase } from "../runs";
 import { digest, equal, now, secret, verify } from "./common";
 
@@ -25,7 +25,6 @@ export type Token = {
 type User = {
   id: string;
   email: string;
-  owner: number;
   subject: string | null;
   disabled: number;
   assertion_iat: number;
@@ -69,15 +68,21 @@ export async function newToken(
     .bind(...values);
   return { tokenId, token, insert };
 }
-export function userPrincipal(user: User): Principal {
-  return { id: user.id, email: user.email, name: user.email, owner: !!user.owner, kind: "user" };
+function userPrincipal(env: Env, user: User): Principal {
+  return {
+    id: user.id,
+    email: user.email,
+    name: user.email,
+    owner: user.email === env.OWNER_EMAIL.toLowerCase(),
+    kind: "user",
+  };
 }
 export async function activeUser(env: Env, userId: string) {
   const u = await db(env)
     .prepare("SELECT * FROM users WHERE id=? AND disabled=0 AND subject IS NOT NULL")
     .bind(userId)
     .first<User>();
-  return u && { ...userPrincipal(u), owner: u.email === env.OWNER_EMAIL.toLowerCase() };
+  return u && userPrincipal(env, u);
 }
 async function access(env: Env, jwt: string) {
   const claims = await verify(env, jwt);
@@ -106,37 +111,38 @@ async function access(env: Env, jwt: string) {
     initial?.subject && initial.assertion_iat >= claims.iat!
       ? initial
       : await session
-          .prepare(`INSERT INTO users(id,email,subject,owner,groups_json,groups_expiry,assertion_iat)
- VALUES(?,?,?,?,?,?,?)
- ON CONFLICT(email) DO UPDATE SET subject=excluded.subject,owner=excluded.owner,groups_json=excluded.groups_json,
+          .prepare(`INSERT INTO users(id,email,subject,groups_json,groups_expiry,assertion_iat)
+ VALUES(?,?,?,?,?,?)
+ ON CONFLICT(email) DO UPDATE SET subject=excluded.subject,groups_json=excluded.groups_json,
  groups_expiry=excluded.groups_expiry,assertion_iat=excluded.assertion_iat
  WHERE users.disabled=0 AND (users.subject IS NULL OR users.subject=excluded.subject) AND users.assertion_iat<=excluded.assertion_iat
  RETURNING *`)
-          .bind(
-            id("user"),
-            email,
-            claims.sub,
-            Number(email === env.OWNER_EMAIL.toLowerCase()),
-            JSON.stringify(groups),
-            claims.exp!,
-            claims.iat!,
-          )
+          .bind(id("user"), email, claims.sub, JSON.stringify(groups), claims.exp!, claims.iat!)
           .first<User>();
   if (!user) return null;
   return {
-    ...userPrincipal(user),
-    owner: user.email === env.OWNER_EMAIL.toLowerCase(),
+    ...userPrincipal(env, user),
     scope: "access:" + claims.exp,
   };
 }
-export async function bootstrapStatus(env: Env): Promise<"local" | "cutover"> {
-  if (!env.BOOTSTRAP_TOKEN_HASH) return "cutover";
-  return (await db(env)
+async function bootRevoked(env: Env) {
+  if (!env.BOOTSTRAP_TOKEN_HASH) return true;
+  return !!(await db(env)
     .prepare("SELECT 1 FROM bootstrap_revocations WHERE hash=?")
     .bind(env.BOOTSTRAP_TOKEN_HASH)
-    .first())
-    ? "cutover"
-    : "local";
+    .first());
+}
+
+// Revocation and state migration are separate steps. A lost revoke reply
+// must neither reactivate day-zero credentials nor authorize management.
+export async function bootstrapStatus(env: Env): Promise<"local" | "cutover"> {
+  if (!(await bootRevoked(env))) return "local";
+  const workspaceId = await db(env)
+    .prepare("SELECT id FROM workspaces WHERE bootstrap=1")
+    .first<string>("id");
+  if (!workspaceId) return "local";
+  const { head, markerPending } = await workspace(env, workspaceId).stateInfo();
+  return head && !markerPending ? "cutover" : "local";
 }
 async function bootstrap(env: ExtendedEnv): Promise<Principal | null> {
   const expiry = Number(env.BOOTSTRAP_TOKEN_EXPIRES_AT);
@@ -144,7 +150,7 @@ async function bootstrap(env: ExtendedEnv): Promise<Principal | null> {
     !Number.isInteger(expiry) ||
     expiry <= now() ||
     expiry > now() + 7200 ||
-    (await bootstrapStatus(env)) !== "local"
+    (await bootRevoked(env))
   )
     return null;
   return {
@@ -272,6 +278,8 @@ function managementRoute(path: string, method: string, phase: string) {
     return true;
   if (!path.startsWith("/api/v2/")) return false;
   const resource = path.slice(8);
+  if (method === "POST" && /^workspaces\/[^/]+\/actions\/safe-delete$/.test(resource))
+    return phase === "apply";
   if (resource === "organizations" || resource === "admin/terraform-versions")
     return method === "GET";
   if (
