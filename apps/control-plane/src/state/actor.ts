@@ -356,6 +356,9 @@ export class WorkspaceDO extends Admission {
           declaration(ticket),
           id,
         );
+      // Removing a sensitive mark does not prove that a provider purged
+      // every copy. A rollback, import or new generation cannot undo this.
+      this.kv.put("logs:protected", this.protectedLogs() || !!evidence.containsSensitive);
       this.kv.put("state:head", head);
       // Only an explicit adoption from the stopped receipt can cross the
       // recovery fence. Publication still blocks writers until its marker lands.

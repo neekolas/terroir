@@ -316,6 +316,7 @@ export class RunDO extends DurableObject<Env> {
           await sha256(token),
           pins.generation,
           timeoutMinutes,
+          r.bootstrap || variables.some((variable) => variable.sensitive),
         ))
       ) {
         this.fail("Workspace lease or state has changed. Queue a fresh plan.");
@@ -331,7 +332,8 @@ export class RunDO extends DurableObject<Env> {
       const managementToken = r.bootstrap
         ? await issueManagement(this.env, r.workspaceId, runId, phase, receiptId, timeoutMinutes)
         : undefined;
-      if (!(await store.livePhase(runId, phase, receiptId)) || this.current().stop) {
+      const policy = await store.executionPolicy(runId, phase, receiptId);
+      if (!policy || this.current().stop) {
         this.fail("Workspace lease expired.");
         return;
       }
@@ -339,6 +341,7 @@ export class RunDO extends DurableObject<Env> {
       dispatch[phase].sent = true;
       this.save(dispatch);
       const result = await runner(this.env, runId, phase).execute({
+        protectedLogs: policy.protectedLogs,
         gatewayRevision: pins.gateway,
         timeoutMinutes,
         runId,

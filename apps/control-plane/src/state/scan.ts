@@ -30,6 +30,8 @@ class Resource {
   fields: Row = Object.create(null);
   name = "";
   instances = 0;
+  private sensitivityList = false;
+  sensitive = false;
   private readonly stringify;
   private readonly fingerprint;
   private pending = "";
@@ -59,6 +61,10 @@ class Resource {
     } else if (depth === 4 && this.name === "instances" && token.name !== "endArray") {
       if (token.name !== "startObject") invalid();
       this.instances++;
+    } else if (this.name === "instances" && depth === 5 && token.name === "keyValue") {
+      this.sensitivityList = token.value === "sensitive_attributes";
+    } else if (this.sensitivityList && depth === 6 && token.name !== "endArray") {
+      this.sensitive = true;
     }
   }
   finish(index: Map<string, string>) {
@@ -108,6 +114,7 @@ export class StateScan {
   private readonly outputFields = new Set<string>();
   private addressBytes = 0;
   private resourceCount = 0;
+  private sensitive = false;
   readonly index = new Map<string, string>();
   constructor(private readonly purpose: ScanPurpose = "state") {}
   get canRetainEvidence() {
@@ -165,6 +172,7 @@ export class StateScan {
         }
         this.resource?.feed(t, depth);
         if (depth === 3 && t.name === "endObject" && this.resource) {
+          this.sensitive ||= this.resource.sensitive;
           if (this.resource.fields.mode !== "data") this.resourceCount += this.resource.instances;
           this.addressBytes += this.resource.finish(this.index);
           if (this.index.size > 50000 || this.addressBytes > 2 * 1024 * 1024)
@@ -226,9 +234,11 @@ export class StateScan {
       return { ...common, outputsCount: this.outputCount, projectionTooLarge: true };
     }
     const raw = this.outputState();
+    const projected = outputs(raw);
     return {
       ...common,
-      outputsCount: outputs(raw).length,
+      containsSensitive: this.sensitive || projected.some((output) => output.sensitive),
+      outputsCount: projected.length,
       outputsHash: await outputDigest(raw),
     };
   }

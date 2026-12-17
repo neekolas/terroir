@@ -286,6 +286,7 @@ export class Admission extends Records {
     tokenHash: string,
     expectedGeneration: number,
     timeoutMinutes = 120,
+    sensitiveInputs = false,
   ) {
     return this.guardAdmission((draining) =>
       this.tx(() => {
@@ -304,6 +305,10 @@ export class Admission extends Records {
           (this.current?.id ?? null) !== expectedHeadId
         )
           return false;
+        // Terraform can copy a sensitive input into an unmarked computed
+        // attribute. A future plan can print it after the input is removed.
+        // Record the boundary before the first possible provider mutation.
+        if (phase === "apply" && sensitiveInputs) this.kv.put("logs:protected", true);
         this.sql.exec(
           "UPDATE admission SET state='dispatched',tokenHash=?,headId=?,expires=? WHERE receiptId=?",
           tokenHash,
@@ -323,6 +328,14 @@ export class Admission extends Records {
   }
   livePhase(runId: string, phase: Phase, receiptId: string) {
     return this.liveReceipt(receiptId, phase)?.runId === runId;
+  }
+  protected protectedLogs() {
+    // An older installation has no provenance for its existing state.
+    return this.kv.get<boolean>("logs:protected") ?? this.current !== null;
+  }
+  executionPolicy(runId: string, phase: Phase, receiptId: string) {
+    if (!this.livePhase(runId, phase, receiptId)) return null;
+    return { protectedLogs: this.protectedLogs() };
   }
   // Closing revokes backend access immediately. The daemon can still deposit
   // a backup for this receipt while Terraform is stopping.

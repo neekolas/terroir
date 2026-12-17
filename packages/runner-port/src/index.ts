@@ -34,6 +34,7 @@ export interface PhaseSpec {
   token: string;
   gatewayRevision: string;
   managementToken?: string;
+  protectedLogs?: boolean;
   configKey: string;
   configDigest: string;
   options: PhaseOptions;

@@ -22,6 +22,7 @@ export interface StateHead {
   failure: string | null;
   outputsMatch: boolean;
   outputsHash?: string;
+  containsSensitive?: boolean;
   projectionTooLarge?: boolean;
   diagnosticOnly?: boolean;
   maxSerial: number;
@@ -37,6 +38,7 @@ export type Evidence = Pick<
   | "resourceCount"
   | "terraformVersion"
   | "outputsHash"
+  | "containsSensitive"
   | "projectionTooLarge"
   | "diagnosticOnly"
 >;
