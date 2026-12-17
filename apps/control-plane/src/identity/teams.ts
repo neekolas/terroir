@@ -1,6 +1,7 @@
 import { fail, id, json, type App, type Ctx, type Row } from "../platform";
 import { checkOrg, list, object, payload, string, strings } from "./common";
 import { requirePermission } from "./authorization";
+import { orgRole } from "./credentials";
 import { registerGrants, relationship } from "./grants";
 
 interface Team {
@@ -8,17 +9,17 @@ interface Team {
   name: string;
   attributes: string;
   groups_json: string;
+  linked: number;
 }
 interface Member {
   id: string;
   email: string;
   subject: string | null;
+  org_role: "admin" | "member";
 }
-async function guard(c: Ctx) {
+async function guard(c: Ctx, permission: "manage-teams" | "owner") {
   if (c.req.method === "GET" && c.var.principal.kind === "management") return;
-  // Only the configured owner or a provisioning grant may administer the
-  // organization directory. Project and workspace admins manage scoped grants.
-  await requirePermission(c, "owner");
+  await requirePermission(c, permission);
 }
 const links = (type: string, ids: string[]) => ({ data: ids.map((id) => ({ id, type })) });
 function user(m: Member) {
@@ -28,7 +29,11 @@ function membership(c: Ctx, m: Member, teamIds: string[]) {
   return {
     id: m.id,
     type: "organization-memberships",
-    attributes: { email: m.email, status: m.subject ? "active" : "invited" },
+    attributes: {
+      email: m.email,
+      status: m.subject ? "active" : "invited",
+      "org-role": orgRole(c.env, m),
+    },
     relationships: {
       organization: relationship("organizations", c.env.ORG_NAME),
       user: relationship("users", m.id),
@@ -36,7 +41,19 @@ function membership(c: Ctx, m: Member, teamIds: string[]) {
     },
   };
 }
-function teamResource(t: Team, userIds: string[]) {
+// Deleting a team also revokes its tokens and group binding. Keep that
+// authority out of the ordinary team-management role, including on races.
+const linked = `json_array_length(teams.groups_json)>0 OR EXISTS (
+  SELECT 1 FROM api_tokens WHERE kind='team' AND subject=teams.id
+    AND (expires IS NULL OR expires>unixepoch())
+)`;
+function mayDeleteLinked(c: Ctx) {
+  const p = c.var.principal;
+  return p.owner || p.kind === "boot" || (p.kind === "management" && p.scope === "apply");
+}
+function teamResource(c: Ctx, t: Team, userIds: string[]) {
+  const p = c.var.principal;
+  const writable = p.kind !== "management" || p.scope === "apply";
   return {
     type: "teams",
     id: t.id,
@@ -44,7 +61,10 @@ function teamResource(t: Team, userIds: string[]) {
       ...JSON.parse(t.attributes),
       name: t.name,
       "users-count": userIds.length,
-      permissions: { "can-destroy": true, "can-update-membership": true },
+      permissions: {
+        "can-destroy": writable && (!t.linked || mayDeleteLinked(c)),
+        "can-update-membership": writable,
+      },
     },
     relationships: {
       users: links("users", userIds),
@@ -55,8 +75,8 @@ function teamResource(t: Team, userIds: string[]) {
 async function directory(c: Ctx) {
   const session = c.var.db;
   const [members, teams, relations] = await session.batch<Row>([
-    session.prepare("SELECT id,email,subject FROM users WHERE disabled=0 ORDER BY email"),
-    session.prepare("SELECT * FROM teams ORDER BY name"),
+    session.prepare("SELECT id,email,subject,org_role FROM users WHERE disabled=0 ORDER BY email"),
+    session.prepare(`SELECT *, (${linked}) AS linked FROM teams ORDER BY name`),
     session.prepare(`SELECT team_id,user_id,max(direct) AS direct,max(inherited) AS inherited FROM (
       SELECT team_id,user_id,1 AS direct,0 AS inherited FROM team_memberships UNION ALL
       SELECT t.id,u.id,0,1 FROM users u JOIN json_each(u.groups_json) ug
@@ -79,7 +99,7 @@ async function directory(c: Ctx) {
   return { users, groups, teamUsers, userTeams, source };
 }
 async function teams(c: Ctx) {
-  await guard(c);
+  await guard(c, "manage-teams");
   const teamId = c.req.param("teamId");
   if (!teamId) checkOrg(c);
   const session = c.var.db;
@@ -96,7 +116,7 @@ async function teams(c: Ctx) {
           (t) =>
             (!names || names.includes(t.name)) && (!query || t.name.toLowerCase().includes(query)),
         );
-    const resources = selected.map((t) => teamResource(t, teamUsers(t.id)));
+    const resources = selected.map((t) => teamResource(c, t, teamUsers(t.id)));
     const members = users.filter((m) => selected.some((t) => teamUsers(t.id).includes(m.id)));
     const included = [
       ...members.map(user),
@@ -105,10 +125,18 @@ async function teams(c: Ctx) {
     return current ? json(resources[0], 200, { included }) : list(c, resources, included);
   }
   if (method === "DELETE") {
-    await session.batch([
-      session.prepare("DELETE FROM api_tokens WHERE kind='team' AND subject=?").bind(teamId!),
-      session.prepare("DELETE FROM teams WHERE id=?").bind(teamId!),
+    const [deleted] = await session.batch([
+      session
+        .prepare(`DELETE FROM teams WHERE id=? AND (? OR NOT (${linked})) RETURNING id`)
+        .bind(teamId!, Number(mayDeleteLinked(c))),
+      session
+        .prepare(
+          "DELETE FROM api_tokens WHERE kind='team' AND subject=? AND NOT EXISTS (SELECT 1 FROM teams WHERE id=?)",
+        )
+        .bind(teamId!, teamId!),
     ]);
+    if (!deleted.results.length)
+      fail(403, "The owner must delete teams with active tokens or group bindings.");
     return c.body(null, 204);
   }
   const data = object((await payload(c)).data);
@@ -137,14 +165,17 @@ async function teams(c: Ctx) {
     throw error;
   }
   if (!result) fail(404, "Team not found");
-  return json(teamResource(result, teamUsers(result.id)), current ? 200 : 201);
+  return json(
+    teamResource(c, { ...result, linked: current?.linked ?? 0 }, teamUsers(result.id)),
+    current ? 200 : 201,
+  );
 }
 function identifiers(value: unknown) {
   if (!Array.isArray(value) || value.length > 80) fail(422, "Invalid relationship list");
   return value.map((v) => string(object(v).id));
 }
 async function members(c: Ctx) {
-  await guard(c);
+  await guard(c, c.req.method === "GET" ? "manage-teams" : "owner");
   const memberId = c.req.param("membership");
   if (!memberId) checkOrg(c);
   const session = c.var.db;
@@ -175,7 +206,9 @@ async function members(c: Ctx) {
     if (!current || current.email === c.env.OWNER_EMAIL.toLowerCase())
       fail(403, "Cannot remove the owner");
     await session.batch([
-      session.prepare("UPDATE users SET disabled=1,groups_json='[]' WHERE id=?").bind(current.id),
+      session
+        .prepare("UPDATE users SET disabled=1,org_role='member',groups_json='[]' WHERE id=?")
+        .bind(current.id),
       session.prepare("DELETE FROM team_memberships WHERE user_id=?").bind(current.id),
       session.prepare("DELETE FROM api_tokens WHERE kind='user' AND subject=?").bind(current.id),
       session.prepare("DELETE FROM oauth_authorization_codes WHERE user_id=?").bind(current.id),
@@ -190,7 +223,7 @@ async function members(c: Ctx) {
   const teamIds = rel.teams ? identifiers(object(rel.teams).data) : [];
   const statements = [
     session
-      .prepare(`INSERT INTO users(id,email) VALUES(?,?) ON CONFLICT(email) DO UPDATE SET disabled=0
+      .prepare(`INSERT INTO users(id,email) VALUES(?,?) ON CONFLICT(email) DO UPDATE SET disabled=0,org_role='member'
  WHERE users.disabled=1 RETURNING *`)
       .bind(id("user"), email),
     ...teamIds.map((t) =>
@@ -207,7 +240,7 @@ async function members(c: Ctx) {
   return json(membership(c, added, teamIds), 201, { included: [user(added)] });
 }
 async function relationships(c: Ctx) {
-  await guard(c);
+  await guard(c, "manage-teams");
   const teamId = c.req.param("teamId")!;
   const { users, groups, teamUsers, userTeams, source } = await directory(c);
   if (!groups.some((t) => t.id === teamId)) fail(404, "Team not found");
@@ -249,7 +282,28 @@ async function relationships(c: Ctx) {
   return c.body(null, 204);
 }
 
+async function setRole(c: Ctx) {
+  const actor = c.var.principal;
+  if (actor.kind !== "user" || actor.tokenId || !actor.scope?.startsWith("access:"))
+    fail(403, "Only the owner’s browser session can change organization roles");
+  await requirePermission(c, "owner");
+  const userId = c.req.param("id")!;
+  if (userId === actor.id) fail(403, "The owner’s role cannot be changed");
+  const { role } = await payload(c);
+  if (role !== "member" && role !== "admin") fail(422, "Expected member or admin");
+  const updated = await c.var.db
+    .prepare(
+      `UPDATE users SET org_role=? WHERE id=? AND email<>?
+     AND disabled=0 AND subject IS NOT NULL RETURNING id`,
+    )
+    .bind(role, userId, c.env.OWNER_EMAIL)
+    .first();
+  if (!updated) fail(404, "Active member not found");
+  return c.json({ id: userId, role });
+}
+
 export function registerTeams(app: App) {
+  app.put("/api/internal/users/:id/role", setRole);
   registerGrants(app);
   app.on(["GET", "POST"], "/api/v2/organizations/:org/teams", teams);
   app.on(["GET", "PATCH", "DELETE"], "/api/v2/teams/:teamId", teams);
@@ -262,7 +316,7 @@ export function registerTeams(app: App) {
   );
   for (const path of ["/api/v1/admin/team-bindings/:id", "/api/internal/team-bindings/:id"])
     app.on(["GET", "PUT", "DELETE"], path, async (c) => {
-      await guard(c);
+      await guard(c, "owner");
       const teamId = c.req.param("id");
       const session = c.var.db;
       const team = await session

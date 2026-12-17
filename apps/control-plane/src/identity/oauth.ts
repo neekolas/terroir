@@ -68,7 +68,7 @@ async function consent(c: Ctx) {
 <title>Connect Terraform CLI</title>
 <style>body{margin:12vh auto;max-width:30rem;padding:2rem;font:1rem/1.6 system-ui;color:#192d27;background:#fafaf6}h1{font-size:1.7rem;line-height:1.25}button{padding:.75rem 1.25rem;margin:.25rem;border:1px solid #376555;border-radius:.4rem;color:#20372e;background:transparent;font:inherit;cursor:pointer}button:last-child{background:#205541;color:white}button:focus-visible{outline:3px solid #228569;outline-offset:3px}</style>
 <main><b>Terroir · ${escapeHtml(c.env.ORG_NAME)}</b><h1>Connect Terraform CLI?</h1>
-<p>This will give the CLI on your computer the permissions of <strong>${escapeHtml(user.name)}</strong> (${user.owner ? "owner" : "member"}) for 90 days. ${user.owner ? "This includes permission to manage team and organization tokens. " : ""}You can revoke the token at any time.</p>
+<p>This will give the CLI on your computer the permissions of <strong>${escapeHtml(user.name)}</strong> (${user.orgRole}) for 90 days. ${user.owner ? "This includes permission to manage team and organization tokens. " : ""}You can revoke the token at any time.</p>
 <p>Only continue if you started <code>terraform login</code> on this computer. The browser will return to <code>${redirect}</code>.</p>
 <form method="post"><input type="hidden" name="csrf" value="${csrf}">
 <button name="decision" value="deny">Cancel</button><button name="decision" value="allow">Authorize CLI</button></form></main></html>`,

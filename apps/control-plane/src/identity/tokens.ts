@@ -11,6 +11,7 @@ export function userResource(p: Principal) {
       username: p.name,
       email: p.email,
       owner: p.owner,
+      "org-role": p.orgRole,
       "is-service-account": p.kind !== "user",
     },
   };
