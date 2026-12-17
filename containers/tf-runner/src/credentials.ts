@@ -55,8 +55,12 @@ export async function credentials(
         },
       );
       if (!response.ok) {
-        await response.body?.cancel();
-        return res.writeHead(403).end();
+        // A fresh SDK request can recheck the grant after a gateway outage.
+        // Never forward a credential service error body to the provider.
+        const { status } = response;
+        const transient = status >= 500 || status === 408 || status === 429;
+        await response.body?.cancel().catch(() => {});
+        return res.writeHead(transient ? 502 : 403).end();
       }
       const data = (await response.json()) as Record<string, string | number>;
       phase.signal.throwIfAborted();
