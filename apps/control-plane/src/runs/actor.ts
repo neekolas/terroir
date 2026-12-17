@@ -1,4 +1,4 @@
-import { needsApply } from "@terroir/domain";
+import { dispatchDeadline, needsApply, nextDispatch, type DispatchEvent } from "@terroir/domain";
 import {
   DurableObject,
   WorkflowEntrypoint,
@@ -32,35 +32,21 @@ import {
 } from "./model";
 
 const day = 86_400_000;
-const workflowStartLimit = 2 * 60 * 60_000;
-const preparationLimit = 3 * 60_000;
+const runnerStartupLimit = 3 * 60_000;
 
-// Older dispatched receipts lack a sent marker. Treat them as ambiguous.
-function sent(receipt: Receipt) {
-  return receipt.sent ?? !!receipt.dispatched;
+function deadline(receipt: Receipt) {
+  return dispatchDeadline(receipt.dispatch, receipt.timeoutMinutes);
 }
 
-function claimed(receipt: Receipt) {
-  return (
-    receipt.preparingAt !== undefined ||
-    receipt.started !== undefined ||
-    !!receipt.dispatched ||
-    !!receipt.sent ||
-    !!receipt.result
-  );
+function preparing({ dispatch }: Receipt) {
+  return dispatch.stage === "preparing" || dispatch.stage === "bound";
 }
 
-function preparationExpired(r: RunRecord) {
-  const receipt = r[r.phase];
-  const start = receipt.preparingAt ?? receipt.started ?? 0;
-  return (
-    Date.now() >=
-    Math.min(
-      start + preparationLimit,
-      (receipt.grantedAt ?? start) + workflowStartLimit,
-      receipt.dispatched ? executionDeadline(r) : Infinity,
-    )
-  );
+function advanceDispatch(receipt: Receipt, event: DispatchEvent) {
+  const next = nextDispatch(receipt.dispatch, event, Date.now(), receipt.timeoutMinutes);
+  if (!next) return false;
+  receipt.dispatch = next;
+  return true;
 }
 
 // A person may approve or cancel a run started by GitHub. Preserve the
@@ -78,12 +64,6 @@ function workflowSource(r: RunRecord, eventTime?: string) {
     ruleRevision: admission.revision,
     latencyMs: at && Math.max(0, Date.parse(at) - Date.parse(r.createdAt)),
   };
-}
-
-function executionDeadline(r: RunRecord) {
-  const receipt = r[r.phase];
-  const start = receipt.dispatchedAt ?? receipt.started ?? 0;
-  return start + (receipt.timeoutMinutes ?? (r.phase === "plan" ? 60 : 120)) * 60_000;
 }
 
 interface Retry {
@@ -255,9 +235,9 @@ export class RunDO extends DurableObject<Env> {
       r.phase !== "apply" ||
       r.status !== "applying" ||
       r.stop ||
-      Date.now() >= executionDeadline(r) ||
+      Date.now() >= deadline(r.apply) ||
       r.apply.id !== receiptId ||
-      !r.apply.sent ||
+      r.apply.dispatch.stage !== "sent" ||
       r.apply.result
     )
       return false;
@@ -275,7 +255,7 @@ export class RunDO extends DurableObject<Env> {
       r.stop ||
       terminal(r) ||
       receipt.id !== receiptId ||
-      !receipt.dispatched ||
+      receipt.dispatch.stage !== "sent" ||
       receipt.result
     )
       throw new Error("Phase no longer active");
@@ -304,6 +284,7 @@ export class RunDO extends DurableObject<Env> {
     if (
       r.phase !== job.phase ||
       r[job.phase].id !== job.receiptId ||
+      r[job.phase].dispatch.stage !== "sent" ||
       r.stop ||
       terminal(r) ||
       r[job.phase].result
@@ -324,18 +305,17 @@ export class RunDO extends DurableObject<Env> {
       terminal(r) ||
       r.phase !== job.phase ||
       receipt.id !== job.receiptId ||
-      receipt.preparingAt === undefined ||
-      sent(receipt)
+      !preparing(receipt)
     )
       return null;
-    if (!preparationExpired(r)) return r;
+    if (Date.now() < deadline(receipt)) return r;
     this.fail("Execution preparation exceeded its deadline.");
     return null;
   }
   execute(job: Job) {
-    return this.prepare(job, false);
+    return this.prepare(job, "prepare");
   }
-  private async prepare(job: Job, resume: boolean) {
+  private async prepare(job: Job, event: "prepare" | "resume") {
     const { phase, receiptId, runId } = job;
     const r = this.current();
     const receipt = r[phase];
@@ -343,16 +323,16 @@ export class RunDO extends DurableObject<Env> {
       r.id !== runId ||
       r.phase !== phase ||
       receipt.id !== receiptId ||
-      receipt.grantedAt === undefined ||
+      receipt.dispatch.stage === "queued" ||
       r.stop ||
       terminal(r) ||
       waiting(r)
     )
       return;
-    if (claimed(receipt) || !!receipt.deferred !== resume) {
+    if (!advanceDispatch(receipt, event)) {
       // A replay can inspect the same attempt. Only the alarm may resume
       // after explicit deferral and a fresh workspace grant.
-      if (sent(receipt) && !receipt.result) {
+      if (receipt.dispatch.stage === "sent" && !receipt.result) {
         const outcome = await runner(this.env, runId, phase)
           .inspect(receiptId)
           .catch(() => null);
@@ -361,8 +341,6 @@ export class RunDO extends DurableObject<Env> {
       await this.wake();
       return;
     }
-    delete receipt.deferred;
-    receipt.preparingAt = Date.now();
     this.save(r);
     try {
       await this.wake(30_000);
@@ -388,7 +366,7 @@ export class RunDO extends DurableObject<Env> {
         crypto.randomUUID().replaceAll("-", "") +
         crypto.randomUUID().replaceAll("-", "");
       const store = workspace(this.env, r.workspaceId);
-      const timeoutMinutes = r[phase].timeoutMinutes ?? (phase === "plan" ? 60 : 120);
+      const timeoutMinutes = r[phase].timeoutMinutes;
       // A queued run cannot carry automatic approval across schedule
       // revisions or a change to its trigger destination.
       if (!(await automationApprovalCurrent(this.env, r))) {
@@ -416,8 +394,7 @@ export class RunDO extends DurableObject<Env> {
       const active = this.activePreparation(job);
       if (!active) return;
       if (decision === "deferred") {
-        delete active[phase].preparingAt;
-        active[phase].deferred = true;
+        if (!advanceDispatch(active[phase], "defer")) return;
         this.save(active);
         return;
       }
@@ -425,12 +402,9 @@ export class RunDO extends DurableObject<Env> {
         this.fail("Workspace lease or state has changed. Queue a fresh plan.");
         return;
       }
+      if (!advanceDispatch(active[phase], "bind")) return;
       transition(active, { type: "begin", phase });
       active.pins = pins;
-      active[phase].dispatched = true;
-      active[phase].sent = false;
-      active[phase].started = Date.now();
-      active[phase].dispatchedAt = active[phase].started;
       this.save(active);
       const managementToken = r.bootstrap
         ? await issueManagement(
@@ -450,8 +424,7 @@ export class RunDO extends DurableObject<Env> {
         this.fail("Workspace lease expired.");
         return;
       }
-      delete dispatch[phase].preparingAt;
-      dispatch[phase].sent = true;
+      if (!advanceDispatch(dispatch[phase], "send")) return;
       this.save(dispatch);
       const result = await runner(this.env, runId, phase).execute({
         protectedLogs: policy.protectedLogs,
@@ -479,7 +452,7 @@ export class RunDO extends DurableObject<Env> {
       // receipt until it has a result or the execution deadline expires.
       if (this.activePreparation(job)) this.fail("The runner could not start.");
     } finally {
-      await this.wake(this.current()[phase].deferred ? 5_000 : 1);
+      await this.wake(this.current()[phase].dispatch.stage === "deferred" ? 5_000 : 1);
     }
   }
 
@@ -544,11 +517,11 @@ export class RunDO extends DurableObject<Env> {
         } else await this.complete(r);
         return;
       }
-      if (sent(receipt)) {
-        const started = receipt.dispatchedAt ?? receipt.started ?? 0;
-        const startupDeadline = Math.min(started + preparationLimit, executionDeadline(r));
+      if (receipt.dispatch.stage === "sent") {
+        const started = receipt.dispatch.startedAt;
+        const startupDeadline = Math.min(started + runnerStartupLimit, deadline(receipt));
         const result = await runner(this.env, r.id, phase)
-          .inspect(receipt.id, receipt.sent === true && Date.now() >= startupDeadline)
+          .inspect(receipt.id, Date.now() >= startupDeadline)
           .catch(() => null);
         if (result) this.saveResult({ runId: r.id, phase, receiptId: receipt.id }, result);
         const latest = this.current();
@@ -556,7 +529,7 @@ export class RunDO extends DurableObject<Env> {
           await this.wake();
           return;
         }
-        const remaining = executionDeadline(r) - Date.now();
+        const remaining = deadline(receipt) - Date.now();
         if (remaining <= 0) {
           this.fail("Execution deadline exceeded.", true);
           await this.finishStopped(this.current());
@@ -567,16 +540,16 @@ export class RunDO extends DurableObject<Env> {
         }
         return;
       }
-      if (claimed(receipt)) {
+      if (preparing(receipt)) {
         // An interrupted preparation might have bound the workspace slot,
         // but the runner RPC cannot leave before the durable sent marker.
-        if (preparationExpired(r)) {
+        if (Date.now() >= deadline(receipt)) {
           this.fail("Execution preparation exceeded its deadline.");
           await this.finishStopped(this.current());
         }
         return;
       }
-      if (receipt.grantedAt !== undefined && Date.now() - receipt.grantedAt >= workflowStartLimit) {
+      if (Date.now() >= deadline(receipt)) {
         this.fail("The phase could not start within two hours. Queue a fresh plan.");
         await this.finishStopped(this.current());
         return;
@@ -603,22 +576,21 @@ export class RunDO extends DurableObject<Env> {
         return;
       }
       const granted = this.current();
-      if (granted.stop) {
+      if (granted.stop || granted.phase !== phase || terminal(granted)) {
         await this.wake();
         return;
       }
-      if (claimed(granted[phase])) return;
+      const current = granted[phase];
       const params = { runId: r.id, phase, receiptId: receipt.id };
-      if (granted[phase].deferred) {
+      if (current.dispatch.stage === "deferred") {
         // The Workflow already completed. Claim the same receipt before
         // yielding and leave the alarm free to enforce deadlines and stops.
-        this.ctx.waitUntil(this.prepare(params, true));
+        this.ctx.waitUntil(this.prepare(params, "resume"));
         return;
       }
-      if (receipt.grantedAt === undefined) {
-        granted[phase].grantedAt = Date.now();
+      if (current.dispatch.stage === "queued" && advanceDispatch(current, "grant"))
         this.save(granted);
-      }
+      if (current.dispatch.stage !== "granted" || Date.now() >= deadline(current)) return;
       try {
         await this.env.RUN_WORKFLOW.create({ id: receipt.id, params });
       } catch {
@@ -628,8 +600,7 @@ export class RunDO extends DurableObject<Env> {
         const latest = this.current()[phase];
         if (
           ["errored", "terminated", "complete"].includes(status.status) &&
-          !claimed(latest) &&
-          !latest.deferred
+          latest.dispatch.stage === "granted"
         ) {
           this.fail("Unable to start execution.");
           await this.wake();
@@ -652,7 +623,7 @@ export class RunDO extends DurableObject<Env> {
     }
     if (r.bootstrap) await revokeManagement(this.env, receipt.id);
     if (applyNext && !r.savePlan) {
-      if (!(await store.transfer(r.id, r.plan.id, r.apply.id, r.approvalDays ?? 7))) {
+      if (!(await store.transfer(r.id, r.plan.id, r.apply.id, r.approvalDays))) {
         this.fail("Plan lease expired.");
         await this.wake();
         return;
@@ -691,7 +662,7 @@ export class RunDO extends DurableObject<Env> {
         type: "plan-completed",
         hasChanges: fresh.plan.result!.hasChanges,
         allowEmptyApply: !!fresh.options.allowEmptyApply,
-        deadline: Date.now() + (fresh.approvalDays ?? 7) * day,
+        deadline: Date.now() + fresh.approvalDays * day,
       });
       if (fresh.status === "confirmed") fresh.confirmedBy = fresh.creator;
       if (waiting(fresh)) fresh.pendingPlanEvent = true;
@@ -708,13 +679,13 @@ export class RunDO extends DurableObject<Env> {
     await store.close(r.id, "apply", r.apply.id);
     if (r.bootstrap) await revokeManagement(this.env, receipt.id);
     // A replay after a lost release reply need not stop the same runner again.
-    const requested = sent(receipt);
+    const requested = receipt.dispatch.stage === "sent";
     const pending = phase === "apply" && requested ? await store.recovery() : null;
     const verified = pending?.receiptId === receipt.id && pending.stopped;
     let stopped = true;
     if (requested && !receipt.result && !verified) {
       // Keep the staging permit alive during a bounded interrupt on timeout.
-      const hardDeadline = executionDeadline(r) + 60_000;
+      const hardDeadline = deadline(receipt) + 60_000;
       const force =
         (this.current().stop !== "canceled" && !receipt.timedOut) || Date.now() >= hardDeadline;
       stopped = await runner(this.env, r.id, phase)
@@ -861,7 +832,7 @@ export class RunDO extends DurableObject<Env> {
     }
     // A failed publication can leave objects without a savedPlan result.
     // Delete only the three keys belonging to this expired plan receipt.
-    if (r.plan.dispatched) {
+    if (r.plan.dispatch.stage === "sent") {
       for (const key of Object.values(planArtifacts(r.workspaceId, r.id, r.plan.id)))
         await deleteObject(this.env, this.env.ARTIFACTS_BUCKET, key);
     }

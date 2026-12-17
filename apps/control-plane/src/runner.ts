@@ -42,8 +42,7 @@ export class RunnerDO extends DurableObject<Env> {
 
   private attempt() {
     const attempt = this.ctx.storage.kv.get<Attempt>("attempt");
-    // Drain live runs before upgrading from untagged receipts. An unknown
-    // state is not evidence that it is safe to execute or release a fence.
+    // Unknown state cannot authorize execution or release a fence.
     if (
       attempt &&
       !["starting", "dispatched", "finished", "stopping", "stopped"].includes(attempt.status)

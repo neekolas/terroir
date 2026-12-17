@@ -235,16 +235,34 @@ test("a deferred apply keeps its approval across restart and resumes under the s
     phase: "apply",
     status: "confirmed",
     admissionGeneration: 0,
-    plan: { id: plan },
-    apply: { id: apply, grantedAt: Date.now() },
+    plan: { id: plan, dispatch: { stage: "sent", startedAt: Date.now() }, timeoutMinutes: 60 },
+    apply: {
+      id: apply,
+      dispatch: { stage: "granted", grantedAt: Date.now() },
+      timeoutMinutes: 120,
+    },
     timestamps: {},
-    config: {},
+    config: { id: "cv-test" },
   });
-  let authorized: string | undefined;
+  const accepted: (string | undefined)[] = [];
+  let finished = false;
   const receiver = {
     async execute({ token }: { token: string }) {
-      authorized = q.executor(run, await sha256(token))?.receiptId;
-      return null;
+      accepted.push(q.executor(run, await sha256(token))?.receiptId);
+      throw new Error("Runner accepted the command but the reply was lost");
+    },
+    async inspect(receiptId: string) {
+      if (!finished || receiptId !== apply) return null;
+      return {
+        started: true,
+        exitCode: 0,
+        hasChanges: true,
+        resourceAdditions: 1,
+        resourceChanges: 0,
+        resourceDestructions: 0,
+        resourceReplacements: 0,
+        resourceImports: 0,
+      };
     },
   };
   const env = {
@@ -255,16 +273,35 @@ test("a deferred apply keeps its approval across restart and resumes under the s
   const jobRef = { runId: run, phase: "apply", receiptId: apply } as const;
   const actor = new RunDO(ctx, env);
   await actor.execute(jobRef);
+  await actor.execute(jobRef);
   await actor.alarm();
   assert.equal(actor.snapshot()?.status, "confirmed");
+  assert.equal(actor.snapshot()?.apply.dispatch.stage, "deferred");
   assert.equal(q.deploymentBlocker(), null);
-  assert.equal(authorized, undefined);
+  assert.deepEqual(accepted, []);
   db.exec("UPDATE deployment_gate SET enabled=0");
   const resumed = new RunDO(ctx, env);
+  // A redelivered Workflow cannot bypass the alarm's admission check.
+  await resumed.execute(jobRef);
+  assert.equal(resumed.snapshot()?.apply.dispatch.stage, "deferred");
   await resumed.alarm();
   await Promise.all(work);
   assert.equal(resumed.snapshot()?.status, "applying");
-  assert.equal(authorized, apply);
+  assert.equal(resumed.snapshot()?.apply.dispatch.stage, "sent");
+  // After a lost reply neither a Workflow replay nor a restarted alarm
+  // may start another apply. Both can only inspect the original receipt.
+  const replay = new RunDO(ctx, env);
+  await replay.execute(jobRef);
+  await replay.alarm();
+  assert.equal(replay.snapshot()?.status, "applying");
+  assert.equal(replay.snapshot()?.stop, undefined);
+  finished = true;
+  await replay.alarm();
+  await replay.alarm();
+  assert.deepEqual(accepted, [apply]);
+  assert.equal(replay.snapshot()?.status, "applied");
+  assert.equal(replay.snapshot()?.apply.result?.resourceAdditions, 1);
+  assert.equal(q.deploymentBlocker(), null);
 });
 
 // Owner: state. A stalled upload must neither block a newer checkpoint from

@@ -135,9 +135,14 @@ export async function prepareRun(
       : undefined,
     timestamps: { "pending-at": createdAt },
     approvalDays: duration(env.APPROVAL_TIMEOUT_DAYS, 7, 30),
-    plan: { id: id("receipt") + "-" + Date.now(), timeoutMinutes: 60 },
+    plan: {
+      id: id("receipt") + "-" + Date.now(),
+      dispatch: { stage: "queued" },
+      timeoutMinutes: 60,
+    },
     apply: {
       id: id("receipt") + "-" + Date.now(),
+      dispatch: { stage: "queued" },
       timeoutMinutes: duration(env.MAX_APPLY_MINUTES, 120, 1440),
     },
   };

@@ -1,4 +1,10 @@
-import { nextRun, terminal, type RunEvent, type RunState } from "@terroir/domain";
+import {
+  nextRun,
+  terminal,
+  type DispatchState,
+  type RunEvent,
+  type RunState,
+} from "@terroir/domain";
 export { waiting, terminal } from "@terroir/domain";
 import { scheduleAuthorization, triggerAuthorization } from "../automation/lifecycle";
 import type { Versioned } from "../records";
@@ -29,14 +35,8 @@ export interface Pins {
 
 export interface Receipt {
   id: string;
-  started?: number;
-  grantedAt?: number;
-  preparingAt?: number;
-  deferred?: true;
-  dispatched?: boolean;
-  sent?: boolean;
-  dispatchedAt?: number;
-  timeoutMinutes?: number;
+  dispatch: DispatchState;
+  timeoutMinutes: number;
   timedOut?: boolean;
   managementReady?: boolean;
   result?: PhaseResult;
@@ -59,7 +59,7 @@ export interface RunRecord extends RunState {
     published?: boolean;
   }[];
   confirmedBy?: Principal;
-  // Optional on existing records. Each new approval starts without this scope.
+  // Only an explicit owner approval can grant this scope.
   manageTokens?: boolean;
   automation?: "drift" | "scheduled" | "trigger";
   triggerRevision?: number;
@@ -73,7 +73,7 @@ export interface RunRecord extends RunState {
   timestamps: Record<string, string>;
   plan: Receipt;
   apply: Receipt;
-  approvalDays?: number;
+  approvalDays: number;
   error?: string;
   stateChanged?: boolean;
   published?: boolean;
@@ -234,7 +234,7 @@ async function activeRun(
     !r.stop &&
     !phaseDone(r, phase) &&
     r[phase].id === receiptId &&
-    !!r[phase].dispatched &&
+    (r[phase].dispatch.stage === "bound" || r[phase].dispatch.stage === "sent") &&
     !r[phase].result &&
     (await workspace(env, workspaceId).livePhase(runId, phase, receiptId))
     ? r

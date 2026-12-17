@@ -129,18 +129,19 @@ export async function runResource(env: Env, id: string, p: Principal): Promise<R
 export async function phaseData(env: Env, r: RunRecord, p: Principal, phase: Phase) {
   const receipt = r[phase];
   const result = receipt.result;
+  const started = "startedAt" in receipt.dispatch ? receipt.dispatch.startedAt : undefined;
   const status = receipt.finishedAt
     ? "finished"
     : terminal(r)
       ? r.status === "errored"
         ? "errored"
         : "canceled"
-      : receipt.started
+      : started !== undefined
         ? "running"
         : "pending";
   const minutes =
     phase === "apply" && !terminal(r) && !receipt.finishedAt
-      ? Math.max(180, (receipt.timeoutMinutes ?? 120) + 60)
+      ? Math.max(180, receipt.timeoutMinutes + 60)
       : 180;
   const log =
     p.kind !== "ci" && !r.expired
@@ -160,7 +161,7 @@ export async function phaseData(env: Env, r: RunRecord, p: Principal, phase: Pha
       "resource-replacements": result?.resourceReplacements ?? 0,
       "resource-imports": result?.resourceImports ?? 0,
       "status-timestamps": {
-        "started-at": receipt.started ? new Date(receipt.started).toISOString() : undefined,
+        "started-at": started === undefined ? undefined : new Date(started).toISOString(),
         "finished-at": receipt.finishedAt,
       },
     },

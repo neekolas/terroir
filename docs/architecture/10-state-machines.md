@@ -52,7 +52,25 @@ stateDiagram-v2
 
 A successful plan awaiting review durably sets `pendingPlanEvent`. [Decision publication](../../apps/control-plane/src/runs/actor.ts) retries the same event ID and original finish time even if approval already advanced the run. A missed audit reply cannot produce another approval. At planning, handoff and dispatch check the current admission, including the GitHub subject and rule where applicable. The automatic trigger decision can be downgraded to manual before approval. A changed destination after automatic approval prevents dispatch.
 
-**Dispatch boundary.** Claim preparation while still `pending` or `confirmed`. Only an explicit workspace deferral clears that claim and returns the slot to waiting. The alarm then rechecks authority, policy and pins under the original approval. Binding moves the phase to `planning` or `applying`. Persist `sent` before the runner RPC. An ambiguous send permits inspection and stopping only. [Startup and lost replies](04-workflows-runners-and-streaming.md) give the failure cases.
+### Phase dispatch
+
+Each plan and apply has its own [dispatch receipt](../../packages/domain/src/dispatch.ts). The receipt records how far the handoff has progressed. The run owns the decision to stop and the phase result. The workspace owns the queue position.
+
+```mermaid
+stateDiagram-v2
+    [*] --> queued
+    queued --> granted : workspace admits the receipt
+    granted --> preparing : Workflow claims it
+    preparing --> deferred : workspace explicitly yields the slot
+    deferred --> preparing : alarm obtains a fresh grant
+    preparing --> bound : workspace binds the executor
+    bound --> sent : save before calling the runner
+    sent --> [*]
+```
+
+The first grant starts a two-hour clock. A new preparation gets at most three minutes and must finish before that original grant expires. While deferred the run stays `pending` or `confirmed`. The alarm rechecks the workspace, authority, policy and pins under the original approval. A Workflow replay cannot resume a deferral.
+
+Binding moves the phase to `planning` or `applying` and starts its execution clock. Until `sent`, the earliest of all three deadlines wins. After `sent`, the execution clock continues from binding. A lost reply permits inspection and stopping only. [Startup and lost replies](04-workflows-runners-and-streaming.md) covers runner recovery. The [deadline property](../../packages/domain/src/dispatch.test.ts) and [restart test](../../tests/admission/queue.test.ts) exercise these boundaries.
 
 ### Admission and recovery
 

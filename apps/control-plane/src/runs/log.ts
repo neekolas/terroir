@@ -26,7 +26,7 @@ export class LogStore {
   }
   async append(read: () => RunRecord, phase: Phase, receiptId: string, chunk: string, seq: number) {
     const r = read();
-    if (r.stop || r[phase].id !== receiptId || !r[phase].dispatched)
+    if (r.stop || r[phase].id !== receiptId || r[phase].dispatch.stage !== "sent")
       throw new Error("Inactive log writer");
     const prior = this.last(phase);
     const expected = (prior?.seq ?? -1) + 1;
