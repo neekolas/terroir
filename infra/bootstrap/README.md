@@ -34,6 +34,14 @@ Use one operator at a time. `status` reads the configuration, Terraform backend,
 | Managed without backup                  | The local state copy has been retired. Releases require the original organization digest and migration receipt. Initial verification is closed.                           |
 | Uncertain write or conflicting evidence | Stop and reconcile. See recovery below.                                                                                                                                   |
 
+### Choose the installation identity
+
+The first `infra` apply records the account, zone, prefix, hostname, organization, owner email, Access team domain, IdP ID and Secrets Store selection in `terraform_data.installation_identity`. Confirm them before approving. Terraform carries the guard into the remote state at cutover. Changing any of these inputs later requires replacement, which fails planning before Access can drop the working owner. Restore the original inputs if Terraform reports **Instance cannot be destroyed** for this resource. Keep the guard in the configuration and state.
+
+Keep the Worker settings unchanged from `seed` through migration. The installer checks them during the domain and organization plans. If the check fails, restore the seeded values, inspect `status`, then resume the indicated step. If `org.tf` is already active, follow [setup recovery](#recover-an-interrupted-setup). After verifying cutover, change the request limit, retention, apply timeout, approval timeout or comment requirement in the remote root and [deploy a release](#deploy-a-release-or-gateway-change) to activate them. The Access email domain and MFA policy take effect on apply. Verify the owner can meet any new policy with the configured IdP before applying.
+
+For an older generated root, first verify the original inputs against the private receipts, deployed bindings and live Access configuration. Adopt the new template's `main.tf` in a separate change, preserving reviewed customizations and the active backend. Expect only the new identity resource. Verify a clean follow-up plan. An initial guard cannot detect a change made in the same plan that creates it. Stop on missing guard state after adoption and follow [recovery](#lockout).
+
 ### Provision the service
 
 1. Escrow `$platform.private/pq-seed` in an independent offline vault. Record the printed public key SHA-256 separately. This 32-byte standard Base64 X-Wing seed never belongs in Terraform, logs, CLI arguments or Git. Store operator credentials, local state, plans, backups and the Worker secret file as secrets too.
@@ -120,6 +128,16 @@ If the cloud backend metadata was lost after a verified migration, restore the r
 - For a gateway update, inspect `terraform output -json gateway_manifest` and revoke all existing grants first. `node "$bootstrap" gateway "$platform"` deploys the manifest and checks the reported digest. Compare `node apps/oidc-gateway/digest.ts "$platform.private/gateway.json"` independently. An owner must verify a live exchange before enabling each grant. Do not reuse issued credentials after revocation.
 
 If any result is uncertain, leave maintenance enabled. Inspect migration history, deployed versions and rollout status before retrying. Check active bindings, Access behavior and the runner image before reopening admission. Revoke the isolated owner login and clear the release environment.
+
+## Hand over ownership
+
+Terroir v1 has one owner email per installation. An Access login for another email or an organization admin role cannot approve bootstrap changes or perform owner maintenance. The directory also binds each active email to its signed IdP subject. Changing the subject behind the existing email can prevent sign-in.
+
+There is no supported in-place owner rotation. To hand over to a different owner, keep the current owner's account and Access policy working throughout the move.
+
+1. Verify the current owner can sign in, reach the maintenance API and recover state. Retain independent Cloudflare operator access. If already locked out, restore the original IdP identity and Access policy first.
+2. Set up a separate installation with a unique prefix and hostname, its own seed and the new owner. Have that person complete a fresh browser login and `terraform login`. Check that `GET /api/v2/account/details` reports `data.attributes.owner = true` and prove owner approval and recovery on the destination.
+3. Plan any tenant migration separately. Fence writes before transferring a workspace and reconcile its state and permissions before switching clients. Never copy the old bootstrap state or private receipts onto the new installation. Keep the source owner authorized until the destination works and every transferred workspace is verified. Stop and retain the source if any check fails.
 
 ## Replace an infrastructure token
 
