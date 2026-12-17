@@ -47,6 +47,8 @@ In **Settings → GitHub Actions callers → Test claims**, verify the desired e
 
 The [direct workspace example](direct-workspace.tf.example) uses `resource "tfe_workspace"` and attaches the [same trust module](../bootstrap/modules/terroir-github-oidc/main.tf). Pass the workspace resource as `workspace`. Use the same map as `github_oidc` under `rules`. Give each rule one Terraform owner.
 
+Changing a rule's workspace changes its ID. Expect a replacement that removes the old rule first. After apply, check both workspaces in **GitHub Actions callers**. A workspace rename keeps its ID and updates the rule in place.
+
 ## Grant access to a cloud provider
 
 GitHub trust controls who can submit a run. Outbound credentials use a separate [workspace input](../bootstrap/modules/terroir-workspace/gateway.tf). First set up the cloud identities in a **separate, trusted IAM root**. Start with dedicated test accounts. Live exchange and refresh checks are [still pending](../../docs/sprint/validation.md#release-gates).
