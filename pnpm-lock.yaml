@@ -60,6 +60,12 @@ importers:
       '@terroir/crypto':
         specifier: workspace:*
         version: link:../../packages/crypto
+      stream-chain:
+        specifier: 4.4.2
+        version: 4.4.2
+      stream-json:
+        specifier: 3.9.0
+        version: 3.9.0
 
   apps/control-plane:
     dependencies:

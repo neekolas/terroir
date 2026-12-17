@@ -1,7 +1,7 @@
 import { S3Client } from "@aws-sdk/client-s3";
 import { describe, wrapObjectKey } from "@terroir/crypto";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -129,6 +129,11 @@ test("pull-state distinguishes an authenticated abort from an unpublished commit
     await add(abort, Buffer.from(JSON.stringify({ ...attempt, sha256: "0".repeat(64) })));
     await expect(pull()).rejects.toThrow("Abort record does not match");
     await add(abort, Buffer.from(JSON.stringify(attempt)));
+    // Valid JSON, same length and identity. Only the final byte changes.
+    objects.set(key, Buffer.from(bytes.toString().trimEnd() + " "));
+    await expect(pull()).rejects.toThrow("does not match its receipt");
+    expect(await readdir(dir)).toEqual(["seed"]);
+    objects.set(key, bytes);
     await pull();
     expect(await readFile(out)).toEqual(bytes);
     expect((await stat(out)).mode & 0o077).toBe(0);
