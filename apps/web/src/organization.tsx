@@ -352,6 +352,10 @@ export function DriftPage() {
                                 label="Pause schedules"
                                 checked={row.paused}
                               />
+                              <small>
+                                Pausing affects future runs. Discard a plan waiting for approval
+                                separately to release this workspace.
+                              </small>
                             </Action>
                           )}
                         </div>
