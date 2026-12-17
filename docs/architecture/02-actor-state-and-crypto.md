@@ -1,1331 +1,183 @@
-# 02 — Actor State Model, D1 Read Replication ADR, Storage DDL & Cryptography
-
-> [Implementation contracts](09-implementation-contracts.md) govern v1 scope, defaults and safety checks. [Stock client behavior](../research/terraform-client-contract.md) governs the wire protocol.
-
-*Engineering Design Document · `terroir` v1.0*  
-*Last Updated: December 16, 2026*  
-*Scope: Noun-per-DO Actor Topology, D1 vs. `OrgDO` ADR, Complete SQLite Schemas, `WorkspaceDO` CAS State Machine & Option 2 Container State Path, Hybrid-PQ-Wrapped R2 Native SSE-C (`ssecKey`) + Small-Secret Envelope Crypto (v1.0 single active `PQ_KEK_PRIV_V1`; `KeyRotationWorkflow` deferred to v1.1), Operator CLI Break-Glass Recovery, & R2 Audit Archival*
-
----
-
-## 1. Noun-per-DO Actor Topology & Storage Philosophy
-
-`terroir` separates **bounded global relational metadata** (Cloudflare D1 with Global Read Replication), **strongly consistent domain coordination** (one SQLite-backed Durable Object per domain noun), and **unbounded binary/append-only payloads** (Cloudflare R2).
-
-> **Hard Storage Invariant:** Neither D1 (hard 10 GB ceiling) nor DO SQLite (8 MB row cap, 128 MB isolate RAM) EVER stores raw `.tfstate` blobs, `.tfplan` binaries, configuration tarballs, historical run logs, or unbounded audit trails. All unbounded data streams directly to immutable, write-once **R2** keys.
-
-```mermaid
-flowchart TD
-    Edge["Edge Worker<br/>(Hono HTTP + Access/Bearer Auth + D1 Session Middleware)"]
-
-    subgraph BoundedD1["Bounded Global Metadata (~10-50 MB)"]
-        D1["Cloudflare D1<br/>(Global Read Replication + Sessions/Bookmarks)<br/>Users, Teams, API Tokens, GitHub OIDC Trust Rules,<br/>Outbound OIDC Configs, KEK Registry, Compact Directory Indexes, Audit Manifests"]
-    end
-
-    subgraph NounDOs["Noun-per-DO SQLite Actors (7 DOs in v1.0; Strong Consistency)"]
-        PDO["ProjectDO<br/>(1 per Project)"]
-        WDO["WorkspaceDO<br/>(1 per Workspace)"]
-        RDO["RunDO<br/>(1 per Run + Hot Logs)"]
-        VDO["VariableSetDO<br/>(1 per Variable Set)"]
-        RNDO["RunnerDO<br/>(1 per Phase + Container)"]
-        OHDO["OrgHubDO<br/>(Hibernated WS Sync Hub)"]
-        ASDO["AuditSinkDO<br/>(Buffered R2 Audit Flusher)"]
-    end
-
-    subgraph Workflows["Durable Cloudflare Workflows (v1.0; v1.1 adds KeyRotationWorkflow)"]
-        TRW["TerraformRunWorkflow"]
-        DDW["DriftDetectionWorkflow"]
-        OSW["OrphanSweepWorkflow"]
-    end
-
-    subgraph UnboundedR2["Unbounded Storage (Cloudflare R2 + Secrets Store)"]
-        R2S["R2: STATE_BUCKET (Native SSE-C)<br/>Raw .tfstate JSON & Outputs<br/>(Per-object ssecKey wrapped by PQ_KEK)"]
-        R2A["R2: ARTIFACTS_BUCKET (Native SSE-C)<br/>Plans, Config Tarballs, Optional TF Binary Cache,<br/>Archived Run Logs + Indexes"]
-        R2U["R2: AUDIT_BUCKET<br/>audit/YYYY/MM/DD/HH/ulid.jsonl.gz<br/>(Immutable WORM Archival)"]
-        SS["Secrets Store (44B base64 slot)<br/>PQ_KEK_PRIV_V1 (X-Wing: ML-KEM-768 + X25519)<br/>Single active slot in v1.0; v1.1 rotation-ready"]
-    end
-
-    Edge --> D1
-    Edge --> PDO
-    Edge --> WDO
-    Edge --> RDO
-    Edge --> VDO
-    Edge --> OHDO
-    Edge --> ASDO
-
-    TRW --> WDO
-    TRW --> RDO
-    TRW --> RNDO
-    DDW --> WDO
-    OSW --> WDO
-    OSW --> R2S
-    OSW --> R2A
-
-    RNDO -->|"tfc_exec_ backend http"| Edge
-    RNDO --> RDO
-    WDO --> R2S
-    WDO --> OHDO
-    WDO --> ASDO
-    RDO --> R2A
-    RDO --> OHDO
-    PDO --> OHDO
-    ASDO --> R2U
-    ASDO --> D1
-    WDO -.-> SS
-    VDO -.-> SS
-    Edge -.-> SS
-```
-
-### 1.1 Actor Addressing, Pinning & Concurrency Rules
-
-Every Durable Object follows four strict engineering rules:
-
-1. **Deterministic Naming (`ctx.exports.<Class>.getByName(key)` — 7 Noun DOs in v1.0):**
-   - `ProjectDO`: `project:<projectId>` (e.g., `project:prj-01J...`)
-   - `WorkspaceDO`: `workspace:<workspaceId>` (e.g., `workspace:ws-01J...`)
-   - `RunDO`: `run:<runId>` (e.g., `run:run-01J...`) — *Note: deliberately consolidates hot streaming logs (previously sketched as `RunLogDO`) into `RunDO` so run state transitions, `STX`/`ETX` CLI framing, and R2 log finalization share a single atomic SQLite boundary with zero split-brain.*
-   - `VariableSetDO`: `varset:<varsetId>` (e.g., `varset:varset-01J...`)
-   - `RunnerDO`: `runner:<phase>:<runId>` (e.g., `runner:plan:run-01J...`, `runner:apply:run-01J...`)
-   - `OrgHubDO`: `org-hub:primary` (singleton Hibernated WebSocket fan-out hub for single-org UI sync)
-   - `AuditSinkDO`: `audit-sink:shard-0` (expandable to `shard-0..N` if event rates ever exceed ~500 events/s)
-   - *(Post-1.0 Deferred: `RepoDO` for GitHub App / inbound webhooks is deferred post-1.0; v1.0 uses GitHub Actions + Inbound OIDC Token Exchange via D1 `github_oidc_trust_rules` — see [08-github-actions-and-inbound-oidc.md](./08-github-actions-and-inbound-oidc.md).)*
-2. **Entity Identity Pinning Guard:** Because Cloudflare Durable Objects do not expose their `idFromName` input string inside the DO class, every Noun DO persists its `entity_id` in its `meta` table on first initialization and asserts `meta.entity_id === req.entityId` on every subsequent RPC — eliminating any risk of cross-workspace/cross-project key confusion.
-3. **Constructor-Only `blockConcurrencyWhile()`:** `ctx.blockConcurrencyWhile()` is called **exclusively** inside the constructor for idempotent `CREATE TABLE IF NOT EXISTS` schema migrations. It is NEVER called on normal RPC handlers or across `fetch()`/R2 I/O.
-4. **In-Memory `serialize()` Mutex + Synchronous `transactionSync()`:** Whenever a mutation spans an `await` (e.g., streaming encryption + R2 `put()`), the DO protects state consistency with an in-memory promise-chain mutex (`serialize()`) AND performs final state validation/commits inside a strictly synchronous `this.ctx.storage.transactionSync(() => ...)` block.
-
----
-
-## 2. Noun-per-DO RPC Contracts
-
-All DO-to-DO and Worker-to-DO calls use strongly typed Workers RPC (`DurableObject` subclass methods). Callers pass a verified `ActorContext` (stripped of client-supplied headers at the edge); Noun DOs re-verify entity-level RBAC invariants before mutating state.
-
-```typescript
-// Shared internal call envelope (validated by Edge Worker, re-checked by Noun DO)
-export interface ActorContext {
-  readonly actorType: "user" | "team_token" | "org_token" | "ci_oidc_token" | "ephemeral_run" | "system_workflow";
-  readonly actorId: string;
-  readonly requestId: string;
-  readonly resolvedPermissions: ReadonlySet<string>; // Defense-in-depth re-check
-  readonly runScope?: { readonly runId: string; readonly phase: "plan" | "apply" };
-}
-
-export interface ProjectDORpc {
-  initProject(ctx: ActorContext, input: CreateProjectInput): Promise<ProjectSnapshot>;
-  getProject(ctx: ActorContext): Promise<ProjectSnapshot>;
-  updateProject(ctx: ActorContext, patch: UpdateProjectPatch): Promise<ProjectSnapshot>;
-  upsertTeamAccess(ctx: ActorContext, grant: TeamProjectAccessGrant): Promise<void>;
-  removeTeamAccess(ctx: ActorContext, teamId: string): Promise<void>;
-  attachVariableSet(ctx: ActorContext, varsetId: string): Promise<void>;
-  detachVariableSet(ctx: ActorContext, varsetId: string): Promise<void>;
-  syncWorkspaceSummary(summary: WorkspaceSummaryProjection): Promise<void>;
-  removeWorkspaceSummary(workspaceId: string): Promise<void>;
-  deleteProject(ctx: ActorContext): Promise<{ deleted: true }>; // Refuses if child workspaces exist
-}
-
-export interface WorkspaceDORpc {
-  initWorkspace(ctx: ActorContext, input: CreateWorkspaceInput): Promise<WorkspaceSnapshot>;
-  getWorkspace(ctx: ActorContext): Promise<WorkspaceSnapshot>;
-  updateWorkspace(ctx: ActorContext, patch: UpdateWorkspacePatch): Promise<WorkspaceSnapshot>;
-
-  // Locking & State CAS (see Section 5)
-  acquireLock(ctx: ActorContext, req: LockRequest): Promise<LockResult>; // 200 | 423
-  releaseLock(ctx: ActorContext, req: UnlockRequest): Promise<UnlockResult>; // 200 | 409
-  forceUnlock(ctx: ActorContext, req: ForceUnlockRequest): Promise<UnlockResult>;
-  prepareStateUpload(ctx: ActorContext, req: PrepareStateUploadReq): Promise<WriteTicket>;
-  commitStateVersion(ctx: ActorContext, req: CommitStateVersionReq): Promise<CommitStateResult>;
-  stageRefusedState(ctx: ActorContext, req: StageRefusedStateReq): Promise<StagedStateRecord>;
-  reconcileStagedState(ctx: ActorContext, stagingId: string, action: "commit" | "discard"): Promise<void>;
-  restoreStateVersion(ctx: ActorContext, targetStateVersionId: string): Promise<StateVersionRecord>;
-  listStateVersions(ctx: ActorContext, page: CursorPage): Promise<StateVersionPage>;
-
-  // FIFO Run Queue & Speculative Concurrency
-  enqueueRun(ctx: ActorContext, req: EnqueueRunReq): Promise<EnqueueRunResult>;
-  finalizeRun(runId: string, terminalStatus: TerminalRunStatus, summary?: RunFinalSummary): Promise<NextRunWakeup | null>;
-
-  // Variables & Precedence Inputs
-  upsertVariable(ctx: ActorContext, input: UpsertVariableInput): Promise<VariableMetadata>;
-  deleteVariable(ctx: ActorContext, varId: string): Promise<void>;
-  resolveRunVariables(runId: string): Promise<EncryptedVariableBundle[]>; // Only callable by RunnerDO/Workflow
-
-  // RBAC Overrides, Triggers, Drift & GC (Post-1.0 v1.1 adds rekeyPqBatch for KeyRotationWorkflow)
-  upsertWorkspaceAccess(ctx: ActorContext, grant: TeamWorkspaceAccessGrant): Promise<void>;
-  setRunTriggerEdges(ctx: ActorContext, edges: RunTriggerEdge[]): Promise<void>;
-  recordDriftCheckResult(runId: string, outcome: DriftOutcome): Promise<DriftStateSnapshot>;
-  popOrphanGcKeys(limit: number): Promise<OrphanR2Record[]>;
-  ackOrphanGcKeys(ids: string[]): Promise<void>;
-}
-
-// Note: RepoDORpc (GitHub App inbound webhooks) is deferred post-1.0.
-// In v1.0, GitHub Actions CI authenticates via POST /api/v1/ci/token-exchange (D1 `github_oidc_trust_rules`)
-// and calls standard /api/v2/* endpoints using a 15-minute `tfc_ci_` Bearer token (see Doc 08).
-
-export interface RunDORpc {
-  initRun(ctx: ActorContext, input: CreateRunInput): Promise<RunSnapshot>;
-  getRun(ctx: ActorContext): Promise<RunSnapshot>;
-  transitionPhase(req: RunTransitionInput): Promise<RunSnapshot>;
-  recordDecision(ctx: ActorContext, decision: RunDecisionInput): Promise<RunSnapshot>;
-  // Scoped single-run `tfc_exec_<runId>_<random>` Bearer token for Option 2 container backend "http"
-  mintEphemeralRunToken(phase: "plan" | "apply", ttlSeconds: number): Promise<{ token: string; expiresAt: string }>;
-  validateEphemeralRunToken(tokenSha256: string): Promise<{ valid: boolean; phase?: "plan" | "apply"; workspaceId?: string }>;
-  revokeEphemeralRunToken(): Promise<void>;
-
-  // Hot Streaming Log Fan-Out (WebSockets ?afterSeq= & CLI STX/ETX log-read-url)
-  appendLogChunk(phase: "plan" | "apply", seq: number, bytes: Uint8Array, isTerminal: boolean): Promise<void>;
-  readLogRangeForCli(phase: "plan" | "apply", byteOffset: number, limit: number): Promise<CliLogSlice>;
-  flushPhaseLogToR2(phase: "plan" | "apply"): Promise<LogArchiveReceipt>;
-  // WebSocket upgrade handled via fetch() -> ctx.acceptWebSocket(server, [`phase:${phase}`])
-}
-
-export interface VariableSetDORpc {
-  initVariableSet(ctx: ActorContext, input: CreateVarSetInput): Promise<VariableSetSnapshot>;
-  updateVariableSet(ctx: ActorContext, patch: UpdateVarSetPatch): Promise<VariableSetSnapshot>;
-  upsertVariable(ctx: ActorContext, input: UpsertVariableInput): Promise<VariableMetadata>;
-  deleteVariable(ctx: ActorContext, varId: string): Promise<void>;
-  assignScope(ctx: ActorContext, scopeType: "project" | "workspace", scopeId: string): Promise<void>;
-  unassignScope(ctx: ActorContext, scopeType: "project" | "workspace", scopeId: string): Promise<void>;
-  getEncryptedVariablesForRun(workspaceId: string, projectId: string): Promise<EncryptedVariableBundle[]>;
-  // Post-1.0 (v1.1): rekeyPqBatch(fromPqKekId: string, toPqKekId: string): Promise<{ rekeyed: number; remaining: number }>;
-}
-
-export interface RunnerDORpc {
-  executePhase(req: RunnerPhaseRequest): Promise<RunnerPhaseResult>;
-  cancelAndDestroy(): Promise<{ terminated: boolean }>;
-  getPhaseHealth(): Promise<RunnerHealthStatus>;
-}
-
-export interface OrgHubDORpc {
-  publishDelta(delta: OrgSyncDelta, d1Bookmark?: string): Promise<{ hubSeq: number }>;
-  broadcastRbacRevocation(targetType: "user" | "team", targetId: string, revokedScopeIds: string[], d1Bookmark: string): Promise<void>;
-  // Browser WebSocket connections upgraded via fetch() with verified ActorContext + compact <16 KB serializeAttachment
-}
-
-export interface AuditSinkDORpc {
-  ingest(events: AuditEvent[]): Promise<{ accepted: number }>;
-  queryRecentHot(filter: HotAuditFilter): Promise<AuditEvent[]>;
-  forceFlush(): Promise<AuditFlushReceipt | null>;
-}
-```
-
----
-
-## 3. ADR: Users & Organization-Level Configuration — `D1 with Global Read Replication & Bookmarks` vs. Singleton `OrgDO`
-
-### 3.1 Context
-
-`terroir` is a single-organization deployment with global engineering users (Web UI via Cloudflare Access, stock Terraform CLI via `Authorization: Bearer` tokens, GitHub Actions CI identities). Every single incoming HTTP request requires looking up **bounded global org state**:
-- Users (keyed by Cloudflare Access `sub`), Teams, Team Memberships, Access Group Mappings
-- API Token SHA-256 lookup hashes (hot path on every `/api/v2/*` CLI/provider call)
-- Organization settings, OAuth PKCE 60-second auth codes, outbound OIDC provider configs (mapping workspaces/projects to `terroir-oidc-gateway` static `oidcToken` binding keys & cloud roles — zero self-hosted OIDC RSA signing keys), KEK keyring metadata
-- Compact Org Directory Index (project names, workspace names/tags/lock/drift summaries, variable set summaries, `github_oidc_trust_rules`, global RBAC lookup index, run trigger DAG edges)
-
-Total size of this bounded state for even a large enterprise organization (2,000 users, 5,000 workspaces, 10,000 active tokens) stays strictly under **30–50 MB** (0.5% of D1's 10 GB limit), because all unbounded data lives in R2.
-
-Two architectural options exist on Cloudflare:
-- **Option A:** **Cloudflare D1 with Global Read Replication (`read_replication.mode = "auto"`) + D1 Sessions & Bookmarks (`env.DB.withSession()`).**
-- **Option B:** A **Singleton `OrgDO` (SQLite Durable Object)** pinned to a single Cloudflare PoP.
-
-### 3.2 Detailed Pros & Cons Comparison
-
-| Engineering Dimension | **Option A: D1 + Global Read Replication & Bookmarks** | **Option B: Singleton `OrgDO` (SQLite DO)** |
-| :--- | :--- | :--- |
-| **Global Auth Hot-Path Latency** (`GET/POST /api/v2/*` token hash lookup) | **PRO:** `withSession("first-unconstrained")` reads from the nearest regional D1 read replica (**<5–15 ms** globally across US/EU/APAC). Critical for chatty Terraform CLI operations (`init`/`plan` sends 20–40 sequential API calls). | **CON:** Every CLI/API request worldwide pays a cross-ocean round-trip (**80–250 ms** per call) to the single PoP hosting `OrgDO` unless aggressively cached in isolate memory (which introduces stale revocation windows). |
-| **Relational Queries, Joins & Filtering** (Workspace search by tag/name/project/drift, `hashicorp/tfe` pagination) | **PRO:** First-class multi-table SQL joins, composite indexes, full-text/prefix search, `COUNT(*)` pagination, and declarative D1 SQL migrations (`migrations/*.sql`). | **MIXED:** Also SQLite, so SQL joins work, **but** heavy org-wide listing queries execute on the same single-threaded JS event loop as token auth and mutations, causing head-of-line blocking. |
-| **Write Throughput & Concurrency** | **PRO/MIXED:** Single primary writer handles org-level writes (~hundreds of writes/sec), while read replicas absorb 99% of read traffic cleanly with zero contention on the writer. | **CON:** Single-threaded bottleneck for BOTH reads and writes. A spike in CI API traffic or UI catalog fetches directly competes with org mutations on the same isolate. |
-| **Read-Your-Writes Consistency** | **PRO (via Sessions API):** `env.DB.withSession(bookmark)` guarantees sequential consistency; callers passing `X-Terroir-D1-Bookmark` / cookie always read at-or-after their prior write commit. | **PRO (Native):** Strictly linearizable without bookmark plumbing. |
-| **Immediate Token Revocation & Security-Critical Writes** | **REQUIRES CARE:** Default unconstrained replica reads can lag by tens of milliseconds. Solved deterministically by routing revocations & security-critical checks (`first-primary`), broadcasting instant tombstones via `OrgHubDO`, and enforcing `first-primary` on sensitive state/apply/admin endpoints. | **PRO:** Instantly linearizable everywhere (at the cost of global cross-ocean RTT on every request). |
-| **10 GB Storage Ceiling** | **SAFE (by design):** Because Audit Logs, Run Logs, State Blobs, and Plans live in **R2**, D1 stays bounded to **<50 MB**. | **SAME:** DO SQLite also has a 10 GB per-DO ceiling (same R2 offloading rule applies). |
-| **Multi-Region Resilience & Read Availability** | **PRO:** Managed regional read replicas automatically serve global reads and scale horizontally at zero extra cost (`read_replication.mode = "auto"`). | **CON:** Single-PoP SPOF for all org auth; PoP migration briefly resets isolate state. |
-| **Operational & Testing Ergonomics** | **PRO:** Native `cf d1 migrations apply`, Time Travel point-in-time recovery, and `@cloudflare/vitest-pool-workers` `readD1Migrations` testing. | **CON:** Custom in-code schema migration runner and manual backup/export tooling for org catalog. |
-
-### 3.3 Decision
-
-**Adopt Option A: Cloudflare D1 with Global Read Replication + D1 Sessions & Bookmarks (`env.DB.withSession()`).**
-
-*Rationale:* In a Terraform control plane, **>95% of org-level operations are reads** (Bearer token verification on `/api/v2/*`, RBAC resolution, `GET /workspaces`, `GET /projects`, `/.well-known/terraform.json`), while per-workspace write serialization (locks, state CAS, FIFO run queues) is already handled by per-workspace **`WorkspaceDO`** actors. Using D1 with Global Read Replication eliminates a global single-PoP bottleneck on every Terraform CLI request, keeps org catalog queries fast and relational, and provides deterministic read-your-writes consistency via D1 Bookmarks.
-
-*Trade-off Accepted:* We must explicitly propagate D1 Session Bookmarks across HTTP headers, browser cookies, and `OrgHubDO` WebSocket cursors, and route security-critical reads/writes (token revocation, PKCE code redemption, RBAC mutations, state/apply authorization) with `"first-primary"` consistency.
-
-### 3.4 D1 Sessions & Bookmark Middleware Specification
-
-```typescript
-// apps/control-plane/src/http/middleware/d1-session.ts
-import type { MiddlewareHandler } from "hono";
-
-export const D1_BOOKMARK_HEADER = "X-Terroir-D1-Bookmark";
-export const D1_BOOKMARK_COOKIE = "__Host-terroir-d1-bookmark";
-
-/**
- * Routes requiring strict primary-first consistency to eliminate replica lag
- * on token revocation, single-use PKCE redemption, RBAC changes, or state writes.
- */
-const PRIMARY_REQUIRED_PATTERNS: readonly RegExp[] = [
-  /^\/oauth\/token$/,
-  /^\/api\/v1\/ci\/token-exchange$/,
-  /^\/api\/v2\/authentication-tokens\//,
-  /^\/api\/v2\/users\/.*\/authentication-tokens/,
-  /^\/api\/v2\/teams\/.*\/authentication-tokens/,
-  /^\/api\/v2\/organizations\/.*\/authentication-token/,
-  /^\/api\/v2\/team-workspaces/,
-  /^\/api\/v2\/team-projects/,
-  /^\/api\/v2\/workspaces\/.*\/state-versions/,
-  /^\/api\/v2\/workspaces\/.*\/actions\/(lock|unlock|force-unlock)/,
-  /^\/api\/v2\/runs\/.*\/actions\/(apply|discard|cancel|force-cancel)/,
-  /^\/internal\/admin\/(kek|rbac|bootstrap)/,
-];
-
-function requiresPrimaryFirst(method: string, pathname: string): boolean {
-  if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
-    // All mutating HTTP verbs prefer primary-first when no explicit bookmark is provided
-    // (D1 Sessions automatically route write statements to primary regardless,
-    //  and first-primary ensures read-before-write precondition checks are linearizable).
-    return true;
-  }
-  return PRIMARY_REQUIRED_PATTERNS.some((re) => re.test(pathname));
-}
-
-export const d1SessionMiddleware: MiddlewareHandler<{
-  Bindings: Env;
-  Variables: { dbSession: D1DatabaseSession; d1ConsistencyMode: string };
-}> = async (c, next) => {
-  const url = new URL(c.req.url);
-  const headerBookmark = c.req.header(D1_BOOKMARK_HEADER)?.trim();
-  const cookieBookmark = parseCookie(c.req.header("Cookie"), D1_BOOKMARK_COOKIE);
-
-  let constraintOrBookmark: string;
-  if (url.pathname.startsWith("/api/v2/") || requiresPrimaryFirst(c.req.method, url.pathname)) {
-    constraintOrBookmark = "first-primary";
-  } else if (headerBookmark) {
-    constraintOrBookmark = headerBookmark;
-  } else if (cookieBookmark) {
-    constraintOrBookmark = cookieBookmark;
-  } else {
-    // Read-heavy global edge lookups (e.g., CLI GET /api/v2/workspaces, /.well-known/terraform.json)
-    constraintOrBookmark = "first-unconstrained";
-  }
-
-  // This session is for data only. Authentication uses a separate fresh primary query.
-  const session = c.env.DB.withSession(constraintOrBookmark);
-  c.set("dbSession", session);
-  c.set("d1ConsistencyMode", constraintOrBookmark);
-
-  await next();
-
-  const updatedBookmark = session.getBookmark();
-  if (updatedBookmark) {
-    c.header(D1_BOOKMARK_HEADER, updatedBookmark);
-    // For browser/SPA requests (non-CLI Bearer requests), also persist in __Host- cookie
-    const isBrowserOrigin = !c.req.header("Authorization")?.startsWith("Bearer ");
-    if (isBrowserOrigin) {
-      c.header(
-        "Set-Cookie",
-        `${D1_BOOKMARK_COOKIE}=${encodeURIComponent(updatedBookmark)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=300`,
-        { append: true },
-      );
-    }
-  }
-};
-```
-
-#### WebSocket Sync Cursor Integration (`OrgHubDO` + TanStack DB)
-
-When any mutation updates D1 (e.g., creating a project, updating RBAC, creating a workspace) and publishes a delta to `OrgHubDO`, it passes `session.getBookmark()` alongside the delta:
-
-```typescript
-export interface OrgHubSyncFrame {
-  readonly type: "delta" | "snapshot" | "rbac_revocation";
-  readonly hubSeq: number;
-  readonly d1Bookmark: string; // Latest D1 commit bookmark causally preceding this delta
-  readonly ops: readonly SyncMutationOp[];
-}
-```
-
-On the browser, the TanStack DB sync adapter stores the latest `d1Bookmark` from incoming WebSocket frames and automatically attaches `X-Terroir-D1-Bookmark: <latestBookmark>` on every subsequent HTTP fetch (`loadSubset`, `QueryCollection` pagination, or action POST). This guarantees **causal cross-channel read-your-writes consistency** between real-time DO WebSocket notifications and globally replicated D1 HTTP reads.
-
-#### Token Revocation & `last_used_at` Write-Avoidance Rules
-- **Immediate Revocation:** `DELETE /api/v2/authentication-tokens/:id` runs on `"first-primary"`, sets `revoked_at = datetime('now')`, broadcasts an `rbac_revocation` frame to `OrgHubDO` (closing active UI sockets in `<50 ms`), and because state writes, locks, applies, and admin endpoints always use `"first-primary"`, a revoked token is rejected immediately on all high-privilege paths.
-- **Debounced `last_used_at`:** To prevent every `GET /api/v2/*` read from triggering a synchronous primary write to D1, `last_used_at` is updated asynchronously via `ctx.waitUntil()` **only** when `now - token.last_used_at > 5 minutes`.
-
----
-
-## 4. Complete SQLite DDL (Bounded D1 + All 7 v1.0 Noun DOs)
-
-All timestamps are ISO-8601 UTC text (`YYYY-MM-DDTHH:MM:SS.SSSZ`) or Unix epoch milliseconds (`INTEGER`); all IDs are prefixed ULIDs (`ws-01J...`, `prj-01J...`, `run-01J...`).
-
-### 4.1 Bounded D1 Schema (`apps/control-plane/migrations/0001_initial.sql`)
-
-```sql
-PRAGMA foreign_keys = ON;
-
--- 1. Single Organization Configuration (strictly 1 row)
-CREATE TABLE organization (
-  id                      INTEGER PRIMARY KEY CHECK (id = 1),
-  org_id                  TEXT NOT NULL UNIQUE,           -- 'org-01J...'
-  name                    TEXT NOT NULL UNIQUE,           -- e.g. 'acme'
-  email                   TEXT NOT NULL,
-  active_state_sse_key_id TEXT NOT NULL DEFAULT 'v1',     -- Active R2 SSE-C key slot (STATE_SSE_KEY_V*)
-  active_kek_id           TEXT NOT NULL DEFAULT 'v1',     -- Active DO/D1 envelope KEK slot (KEK_V*)
-  default_execution_mode  TEXT NOT NULL DEFAULT 'remote' CHECK (default_execution_mode IN ('remote', 'local')),
-  default_tf_version      TEXT NOT NULL DEFAULT '1.17.3',
-  approval_timeout_sec    INTEGER NOT NULL DEFAULT 604800, -- 7 days
-  drift_auto_pause_limit  INTEGER NOT NULL DEFAULT 5,
-  created_at              TEXT NOT NULL,
-  updated_at              TEXT NOT NULL
-) STRICT;
-
--- 2. Users (keyed by immutable Cloudflare Access `sub`, NEVER mutable email)
-CREATE TABLE users (
-  user_id      TEXT PRIMARY KEY,                         -- 'user-01J...'
-  access_sub   TEXT NOT NULL UNIQUE,                     -- Cloudflare Access JWT `sub`
-  email        TEXT NOT NULL UNIQUE,
-  username     TEXT NOT NULL UNIQUE,
-  display_name TEXT NOT NULL,
-  org_role     TEXT NOT NULL DEFAULT 'member' CHECK (org_role IN ('owner', 'admin', 'member')),
-  status       TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
-  rbac_epoch   INTEGER NOT NULL DEFAULT 1,               -- Monotonic bump forces WS re-auth
-  created_at   TEXT NOT NULL,
-  updated_at   TEXT NOT NULL
-) STRICT;
-
--- 3. Teams & Access/IdP Group Mapping
-CREATE TABLE teams (
-  team_id               TEXT PRIMARY KEY,                -- 'team-01J...'
-  name                  TEXT NOT NULL UNIQUE,
-  access_group_name     TEXT UNIQUE,                     -- Case-sensitive Cloudflare Access / IdP group
-  visibility            TEXT NOT NULL DEFAULT 'organization' CHECK (visibility IN ('organization', 'secret')),
-  manage_projects       INTEGER NOT NULL DEFAULT 0 CHECK (manage_projects IN (0, 1)),
-  manage_workspaces     INTEGER NOT NULL DEFAULT 0 CHECK (manage_workspaces IN (0, 1)),
-  manage_vcs_settings   INTEGER NOT NULL DEFAULT 0 CHECK (manage_vcs_settings IN (0, 1)),
-  manage_providers      INTEGER NOT NULL DEFAULT 0 CHECK (manage_providers IN (0, 1)),
-  managed_by_iac        INTEGER NOT NULL DEFAULT 0 CHECK (managed_by_iac IN (0, 1)),
-  created_at            TEXT NOT NULL,
-  updated_at            TEXT NOT NULL
-) STRICT;
-
-CREATE TABLE team_memberships (
-  team_id    TEXT NOT NULL REFERENCES teams(team_id) ON DELETE CASCADE,
-  user_id    TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
-  source     TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'access_idp')),
-  created_at TEXT NOT NULL,
-  PRIMARY KEY (team_id, user_id)
-) STRICT, WITHOUT ROWID;
-
-CREATE INDEX idx_team_memberships_user ON team_memberships(user_id);
-
--- 4. API Tokens (User, Team, Organization, short-lived CI OIDC — SHA-256 hash ONLY; ephemeral run tokens live in RunDO)
-CREATE TABLE api_tokens (
-  token_id          TEXT PRIMARY KEY,                    -- 'at-01J...'
-  token_hash_sha256 TEXT NOT NULL UNIQUE,                -- lowercase hex SHA-256
-  token_prefix      TEXT NOT NULL,                       -- first 10 chars for UI display ('tfc_u_', 'tfc_t_', 'tfc_o_', 'tfc_ci_')
-  token_type        TEXT NOT NULL CHECK (token_type IN ('user', 'team', 'organization', 'ci_oidc', 'boot', 'management')),
-  owner_id          TEXT NOT NULL,                       -- user_id | team_id | org_id | rule_id
-  management_scope_json TEXT,
-  ci_scope_json     TEXT,                                -- For 'ci_oidc' (15-min tfc_ci_): matched rule, repo, ref, allowed scopes
-  description       TEXT NOT NULL DEFAULT '',
-  created_by        TEXT NOT NULL,
-  expires_at        TEXT,                                -- NULL = non-expiring (mandatory <= 15m for 'ci_oidc')
-  revoked_at        TEXT,
-  last_used_at      TEXT,
-  created_at        TEXT NOT NULL
-) STRICT;
-
-CREATE INDEX idx_api_tokens_owner ON api_tokens(token_type, owner_id) WHERE revoked_at IS NULL;
-
--- 5. Single-Use OAuth2 PKCE Auth Codes (login.v1; TTL 60s, deleted atomically on exchange)
-CREATE TABLE oauth_pkce_codes (
-  code_hash_sha256 TEXT PRIMARY KEY,
-  user_id          TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
-  client_id        TEXT NOT NULL,
-  code_challenge   TEXT NOT NULL,
-  redirect_uri     TEXT NOT NULL,
-  expires_at       INTEGER NOT NULL                      -- Unix epoch ms
-) STRICT, WITHOUT ROWID;
-
-CREATE INDEX idx_oauth_pkce_expires ON oauth_pkce_codes(expires_at);
-
--- 6. The private seed stays in Secrets Store. Only the public key is replicated.
-CREATE TABLE pq_kek_keyring (
-  pq_kek_id          TEXT PRIMARY KEY,
-  secrets_store_slot TEXT NOT NULL UNIQUE,
-  public_key         BLOB NOT NULL CHECK (length(public_key) = 1216),
-  status             TEXT NOT NULL CHECK (status IN ('active','retiring','retired')),
-  created_at         TEXT NOT NULL,
-  retired_at         TEXT
-) STRICT;
-CREATE UNIQUE INDEX one_active_key ON pq_kek_keyring(status) WHERE status = 'active';
-
--- 7. Outbound OIDC Workload Identity Provider Configs (Cloudflare Managed OIDC + Isolated terroir-oidc-gateway)
--- Note: ZERO self-hosted OIDC RSA signing keys (`oidc_signing_keys`) exist in D1 or Secrets Store.
--- 100% of outbound OIDC cryptographic authority is delegated to `https://oidc.cloudflare.com/accounts/<ACCOUNT_ID>`
--- via static `oidcToken` / `federatedCredential` bindings inside `apps/oidc-gateway` (`terroir-oidc-gateway`).
-CREATE TABLE oidc_provider_configs (
-  provider_id           TEXT PRIMARY KEY,                -- 'oidcp-01J...'
-  name                  TEXT NOT NULL UNIQUE,
-  provider_kind         TEXT NOT NULL CHECK (provider_kind IN ('aws', 'gcp', 'anthropic', 'openai', 'custom')),
-  phase_scope           TEXT NOT NULL CHECK (phase_scope IN ('plan', 'apply')),
-  gateway_binding_key   TEXT NOT NULL,                   -- Static binding name on terroir-oidc-gateway (e.g. 'OIDC_CORE_NET_PROD_PLAN')
-  audience              TEXT NOT NULL,                   -- e.g. 'terroir:<org>:<project>:<workspace>:<plan|apply>' (or per-project+phase at >40 ws)
-  session_duration_sec  INTEGER NOT NULL DEFAULT 3600 CHECK (session_duration_sec BETWEEN 900 AND 3600),
-  provider_config_json  TEXT NOT NULL DEFAULT '{}',      -- Non-secret target config: roleArn, workloadProviderName + serviceAccountEmail, RFC 8693 tokenUrl
-  scope_type            TEXT NOT NULL CHECK (scope_type IN ('global', 'project', 'workspace')),
-  scope_id              TEXT,                            -- NULL when global
-  created_at            TEXT NOT NULL,
-  updated_at            TEXT NOT NULL
-) STRICT;
-
--- 9. Compact Org Directory Indexes (Authoritative state lives in respective Noun DOs)
-CREATE TABLE projects_directory (
-  project_id      TEXT PRIMARY KEY,                      -- 'prj-01J...'
-  name            TEXT NOT NULL UNIQUE,
-  description     TEXT NOT NULL DEFAULT '',
-  managed_by_iac  INTEGER NOT NULL DEFAULT 0 CHECK (managed_by_iac IN (0, 1)),
-  workspace_count INTEGER NOT NULL DEFAULT 0,
-  created_at      TEXT NOT NULL,
-  updated_at      TEXT NOT NULL
-) STRICT;
-
--- Inbound rules are created once in 0002 (chapter 08).
-CREATE TABLE workspaces_directory (
-  workspace_id        TEXT PRIMARY KEY,                  -- 'ws-01J...'
-  project_id          TEXT NOT NULL REFERENCES projects_directory(project_id),
-  name                TEXT NOT NULL UNIQUE,
-  description         TEXT NOT NULL DEFAULT '',
-  execution_mode      TEXT NOT NULL DEFAULT 'remote' CHECK (execution_mode IN ('remote', 'local')),
-  terraform_version   TEXT NOT NULL,
-  auto_apply          INTEGER NOT NULL DEFAULT 0 CHECK (auto_apply IN (0, 1)),
-  locked              INTEGER NOT NULL DEFAULT 0 CHECK (locked IN (0, 1)),
-  assessments_enabled INTEGER NOT NULL DEFAULT 0,
-  drift_auto_paused   INTEGER NOT NULL DEFAULT 0,
-  next_drift_check_at INTEGER,
-  next_scheduled_run_at INTEGER,
-  drift_status        TEXT NOT NULL DEFAULT 'unknown' CHECK (drift_status IN ('unknown', 'healthy', 'drifted', 'errored')),
-  current_run_id      TEXT,
-  current_run_status  TEXT,
-  tags_json           TEXT NOT NULL DEFAULT '[]',        -- Case-preserving flat tags and key/value bindings
-  managed_by_iac      INTEGER NOT NULL DEFAULT 0 CHECK (managed_by_iac IN (0, 1)),
-  created_at          TEXT NOT NULL,
-  updated_at          TEXT NOT NULL
-) STRICT;
-
-CREATE INDEX idx_ws_dir_project ON workspaces_directory(project_id, name);
-CREATE INDEX idx_ws_dir_drift ON workspaces_directory(drift_status) WHERE drift_status = 'drifted';
-
-CREATE TABLE workspace_tags (
-  workspace_id TEXT NOT NULL REFERENCES workspaces_directory(workspace_id) ON DELETE CASCADE,
-  tag_key      TEXT NOT NULL,                            -- supports Terraform 1.16+ uppercase key/value tags
-  tag_value    TEXT NOT NULL DEFAULT '',
-  PRIMARY KEY (workspace_id, tag_key, tag_value)
-) STRICT, WITHOUT ROWID;
-
-CREATE INDEX idx_ws_tags_lookup ON workspace_tags(tag_key, tag_value);
-
-CREATE TABLE variable_sets_directory (
-  varset_id   TEXT PRIMARY KEY,                          -- 'varset-01J...'
-  name        TEXT NOT NULL UNIQUE,
-  description TEXT NOT NULL DEFAULT '',
-  is_global   INTEGER NOT NULL DEFAULT 0 CHECK (is_global IN (0, 1)),
-  priority    INTEGER NOT NULL DEFAULT 0 CHECK (priority IN (0, 1)),
-  created_at  TEXT NOT NULL,
-  updated_at  TEXT NOT NULL
-) STRICT;
-
--- 10. Materialized Compact RBAC Lookup Index (authoritatively owned by ProjectDO/WorkspaceDO)
-CREATE TABLE rbac_grants_index (
-  grant_id          TEXT PRIMARY KEY,                    -- 'tpj-*' or 'tws-*'
-  team_id           TEXT NOT NULL REFERENCES teams(team_id) ON DELETE CASCADE,
-  scope_type        TEXT NOT NULL CHECK (scope_type IN ('project', 'workspace')),
-  scope_id          TEXT NOT NULL,                       -- project_id or workspace_id
-  access_preset     TEXT NOT NULL CHECK (access_preset IN ('read', 'plan', 'write', 'maintain', 'admin', 'custom')),
-  custom_flags_json TEXT NOT NULL DEFAULT '{}',
-  updated_at        TEXT NOT NULL,
-  UNIQUE (team_id, scope_type, scope_id)
-) STRICT;
-
-CREATE INDEX idx_rbac_scope ON rbac_grants_index(scope_type, scope_id);
-CREATE INDEX idx_rbac_team ON rbac_grants_index(team_id);
-
--- 11. Global Run Trigger DAG Edges (enables O(V+E) cycle check across workspaces on creation)
-CREATE TABLE run_trigger_edges (
-  trigger_id          TEXT PRIMARY KEY,                  -- 'rt-01J...'
-  source_workspace_id TEXT NOT NULL REFERENCES workspaces_directory(workspace_id) ON DELETE CASCADE,
-  target_workspace_id TEXT NOT NULL REFERENCES workspaces_directory(workspace_id) ON DELETE CASCADE,
-  enabled             INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
-  created_at          TEXT NOT NULL,
-  UNIQUE (source_workspace_id, target_workspace_id),
-  CHECK (source_workspace_id <> target_workspace_id)
-) STRICT;
-
-CREATE INDEX idx_run_triggers_source ON run_trigger_edges(source_workspace_id);
-
--- 12. Bounded Audit Manifest Pointer Table (~24 tiny rows/day = ~1.5 MB/year)
--- Actual immutable Audit Log JSONL.gz files ALWAYS live in R2 AUDIT_BUCKET!
-CREATE TABLE audit_manifests (
-  manifest_id    TEXT PRIMARY KEY,                       -- ULID
-  partition_hour TEXT NOT NULL,                          -- 'YYYY/MM/DD/HH'
-  r2_object_key  TEXT NOT NULL UNIQUE,                   -- 'audit/YYYY/MM/DD/HH/<ulid>.jsonl.gz'
-  event_count    INTEGER NOT NULL,
-  byte_length    INTEGER NOT NULL,
-  min_timestamp  TEXT NOT NULL,
-  max_timestamp  TEXT NOT NULL,
-  sha256         TEXT NOT NULL,
-  ssec_key_id    TEXT,                                   -- Optional R2 SSE-C key slot if SSE-C enabled on AUDIT_BUCKET
-  ssec_key_md5   TEXT,
-  created_at     TEXT NOT NULL
-) STRICT;
-
-CREATE INDEX idx_audit_manifests_time ON audit_manifests(min_timestamp, max_timestamp);
-```
-
----
-
-### 4.2 `ProjectDO` SQLite DDL (`project:<projectId>`)
-
-```sql
-PRAGMA foreign_keys = ON;
-
-CREATE TABLE meta (
-  id             INTEGER PRIMARY KEY CHECK (id = 1),
-  project_id     TEXT NOT NULL UNIQUE,                   -- Identity pinning guard
-  name           TEXT NOT NULL,
-  description    TEXT NOT NULL DEFAULT '',
-  managed_by_iac INTEGER NOT NULL DEFAULT 0,
-  created_at     TEXT NOT NULL,
-  updated_at     TEXT NOT NULL
-) STRICT;
-
-CREATE TABLE team_project_access (
-  grant_id          TEXT PRIMARY KEY,                    -- 'tpj-01J...'
-  team_id           TEXT NOT NULL UNIQUE,
-  access_preset     TEXT NOT NULL CHECK (access_preset IN ('read', 'write', 'maintain', 'admin', 'custom')),
-  custom_flags_json TEXT NOT NULL DEFAULT '{}',
-  updated_at        TEXT NOT NULL
-) STRICT;
-
-CREATE TABLE attached_variable_sets (
-  varset_id   TEXT PRIMARY KEY,
-  attached_at TEXT NOT NULL
-) STRICT, WITHOUT ROWID;
-
-CREATE TABLE workspace_summaries (
-  workspace_id       TEXT PRIMARY KEY,
-  name               TEXT NOT NULL,
-  locked             INTEGER NOT NULL DEFAULT 0,
-  drift_status       TEXT NOT NULL DEFAULT 'unknown',
-  current_run_id     TEXT,
-  current_run_status TEXT,
-  updated_at         TEXT NOT NULL
-) STRICT;
-```
-
----
-
-### 4.3 `WorkspaceDO` SQLite DDL (`workspace:<workspaceId>`)
-
-```sql
-PRAGMA foreign_keys = ON;
-
-CREATE TABLE meta (
-  id                         INTEGER PRIMARY KEY CHECK (id = 1),
-  workspace_id               TEXT NOT NULL UNIQUE,       -- Identity pinning guard
-  project_id                 TEXT NOT NULL,
-  name                       TEXT NOT NULL,
-  description                TEXT NOT NULL DEFAULT '',
-  execution_mode             TEXT NOT NULL DEFAULT 'remote' CHECK (execution_mode IN ('remote', 'local')),
-  terraform_version          TEXT NOT NULL,
-  runner_instance_type       TEXT NOT NULL DEFAULT 'standard-1',
-  auto_apply                 INTEGER NOT NULL DEFAULT 0,
-  speculative_enabled        INTEGER NOT NULL DEFAULT 1,
-  queue_all_runs             INTEGER NOT NULL DEFAULT 1,
-  allow_destroy_plan         INTEGER NOT NULL DEFAULT 1,
-  structured_run_output      INTEGER NOT NULL DEFAULT 1,
-  working_directory          TEXT NOT NULL DEFAULT '',
-  latest_config_version_id   TEXT,                       -- Latest committed Config Version in R2 (used by DriftWorkflow; zero GitHub creds needed)
-  remote_state_sharing_mode  TEXT NOT NULL DEFAULT 'none' CHECK (remote_state_sharing_mode IN ('none', 'all', 'specific')),
-  remote_state_consumer_ids  TEXT NOT NULL DEFAULT '[]',
-  -- Authoritative State Head
-  current_state_version_id   TEXT,
-  current_serial             INTEGER NOT NULL DEFAULT 0,
-  current_lineage            TEXT,
-  write_ticket_seq           INTEGER NOT NULL DEFAULT 0, -- Monotonic write ticket for CAS/recovery
-  refused_state_blocked      INTEGER NOT NULL DEFAULT 0, -- 1 when unresolved refused state exists
-  managed_by_iac             INTEGER NOT NULL DEFAULT 0,
-  created_at                 TEXT NOT NULL,
-  updated_at                 TEXT NOT NULL
-) STRICT;
-
--- Authoritative Single-Row Lock Table (mutated strictly inside transactionSync)
-CREATE TABLE state_lock (
-  id           INTEGER PRIMARY KEY CHECK (id = 1),
-  lock_id      TEXT NOT NULL,
-  owner_type   TEXT NOT NULL CHECK (owner_type IN ('user', 'run', 'team_token', 'org_token')),
-  owner_id     TEXT NOT NULL,
-  operation    TEXT NOT NULL,                            -- e.g. 'OperationTypeApply', 'manual-lock'
-  run_id       TEXT,
-  reason       TEXT NOT NULL DEFAULT '',
-  write_ticket INTEGER NOT NULL,                         -- Invalidated on force-unlock!
-  acquired_at  TEXT NOT NULL
-) STRICT;
-
--- Immutable State Version Metadata Index (Raw .tfstate JSON lives ONLY in R2 STATE_BUCKET with SSE-C)
-CREATE TABLE state_versions (
-  state_version_id  TEXT PRIMARY KEY,                    -- 'sv-01J...'
-  seq               INTEGER NOT NULL UNIQUE,             -- Strictly monotonic per workspace
-  serial            INTEGER NOT NULL,
-  lineage           TEXT NOT NULL,
-  terraform_version TEXT NOT NULL DEFAULT '',
-  resource_count    INTEGER NOT NULL DEFAULT 0,
-  byte_length       INTEGER NOT NULL,                    -- Exact raw .tfstate JSON byte size
-  md5               TEXT NOT NULL,                       -- Terraform Content-MD5 hex
-  sha256            TEXT NOT NULL,
-  r2_state_key      TEXT NOT NULL UNIQUE,                -- 'states/<wsId>/<serial>-<svId>.tfstate'
-  r2_outputs_key    TEXT,                                -- 'states/<wsId>/<serial>-<svId>.outputs.json'
-  pq_kek_id         TEXT NOT NULL,
-  pq_wrapped_ssec_key BLOB NOT NULL,                    -- versioned HybridPqWrappedKey
-  ssec_key_md5      TEXT NOT NULL,                       -- R2 returned ssecKeyMd5 (verified on reads)
-  receipt_id        TEXT,                                -- one attempt can commit many checkpoints
-  origin_run_id     TEXT,
-  restored_from_id  TEXT,
-  created_by        TEXT NOT NULL,
-  created_at        TEXT NOT NULL
-) STRICT;
-
-CREATE INDEX idx_sv_serial ON state_versions(serial DESC);
-CREATE INDEX idx_sv_ssec_key ON state_versions(pq_kek_id);
-
--- Refused-State Recovery Staging (Tofugraph PR #11 inspired quarantine; raw JSON in R2 SSE-C)
-CREATE TABLE refused_state_staging (
-  staging_id        TEXT PRIMARY KEY,                    -- 'stg-01J...'
-  run_id            TEXT,
-  reason            TEXT NOT NULL,                       -- 'lock_lost' | 'serial_mismatch' | 'runner_crash'
-  attempted_serial  INTEGER NOT NULL,
-  attempted_lineage TEXT NOT NULL,
-  r2_quarantine_key TEXT NOT NULL UNIQUE,                -- 'recovery/<wsId>/<stagingId>.tfstate'
-  pq_kek_id         TEXT NOT NULL,
-  pq_wrapped_ssec_key BLOB NOT NULL,                    -- versioned HybridPqWrappedKey
-  ssec_key_md5      TEXT NOT NULL,
-  sha256            TEXT NOT NULL,
-  status            TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'reconciled', 'discarded')),
-  resolved_by       TEXT,
-  created_at        TEXT NOT NULL,
-  resolved_at       TEXT
-) STRICT;
-
-CREATE TABLE pending_uploads (
-  state_version_id TEXT PRIMARY KEY,
-  object_key TEXT NOT NULL UNIQUE,
-  owner_id TEXT NOT NULL,
-  lock_id TEXT NOT NULL,
-  write_ticket INTEGER NOT NULL,
-  expected_head TEXT,
-  pq_kek_id TEXT NOT NULL,
-  pq_wrapped_ssec_key BLOB NOT NULL,
-  expires_at INTEGER NOT NULL
-) STRICT;
-
--- FIFO Mutating Run Queue + Concurrent Speculative Run Tracking
-CREATE TABLE run_queue (
-  run_id               TEXT PRIMARY KEY,                 -- 'run-01J...'
-  workflow_instance_id TEXT NOT NULL,
-  is_speculative       INTEGER NOT NULL CHECK (is_speculative IN (0, 1)),
-  queue_position       INTEGER,                          -- Monotonic FIFO rank; NULL for speculative runs
-  status               TEXT NOT NULL CHECK (status IN ('queued', 'active', 'completed')),
-  enqueued_at          TEXT NOT NULL,
-  started_at           TEXT,
-  completed_at         TEXT
-) STRICT;
-
-CREATE INDEX idx_run_queue_fifo ON run_queue(status, is_speculative, queue_position ASC);
-
--- Workspace-Scoped Variables (Sensitive values envelope-encrypted at rest)
-CREATE TABLE workspace_variables (
-  var_id          TEXT PRIMARY KEY,                      -- 'var-01J...'
-  key             TEXT NOT NULL,
-  category        TEXT NOT NULL CHECK (category IN ('terraform', 'env')),
-  hcl             INTEGER NOT NULL DEFAULT 0 CHECK (hcl IN (0, 1)),
-  sensitive       INTEGER NOT NULL DEFAULT 0 CHECK (sensitive IN (0, 1)),
-  description     TEXT NOT NULL DEFAULT '',
-  plaintext_value TEXT,                                  -- NULL when sensitive = 1
-  ciphertext_b64  TEXT,                                  -- NULL when sensitive = 0
-  envelope_json   TEXT,                                  -- {v, alg, kekId, wrappedDek, dataIv}
-  kek_id          TEXT,                                  -- Indexed for KeyRotationWorkflow
-  aad_context     TEXT,                                  -- 'terroir:var:<wsId>:<varId>'
-  created_at      TEXT NOT NULL,
-  updated_at      TEXT NOT NULL,
-  UNIQUE (key, category)
-) STRICT;
-
-CREATE INDEX idx_ws_vars_kek ON workspace_variables(kek_id) WHERE kek_id IS NOT NULL;
-
-CREATE TABLE attached_variable_sets (
-  varset_id   TEXT PRIMARY KEY,
-  attached_at TEXT NOT NULL
-) STRICT, WITHOUT ROWID;
-
-CREATE TABLE workspace_rbac_overrides (
-  grant_id          TEXT PRIMARY KEY,                    -- 'tws-01J...'
-  team_id           TEXT NOT NULL UNIQUE,
-  access_preset     TEXT NOT NULL CHECK (access_preset IN ('read', 'plan', 'write', 'admin', 'custom')),
-  custom_flags_json TEXT NOT NULL DEFAULT '{}',
-  updated_at        TEXT NOT NULL
-) STRICT;
-
-CREATE TABLE run_trigger_edges (
-  trigger_id          TEXT PRIMARY KEY,
-  direction           TEXT NOT NULL CHECK (direction IN ('inbound', 'outbound')),
-  peer_workspace_id   TEXT NOT NULL,
-  enabled             INTEGER NOT NULL DEFAULT 1,
-  created_at          TEXT NOT NULL,
-  UNIQUE (direction, peer_workspace_id)
-) STRICT;
-
--- Drift Detection & Scheduled Run State (Terrakube rules)
-CREATE TABLE drift_schedule_state (
-  id                   INTEGER PRIMARY KEY CHECK (id = 1),
-  drift_enabled        INTEGER NOT NULL DEFAULT 0,
-  drift_cron           TEXT,
-  drift_status         TEXT NOT NULL DEFAULT 'unknown' CHECK (drift_status IN ('unknown', 'healthy', 'drifted', 'errored')),
-  consecutive_failures INTEGER NOT NULL DEFAULT 0,
-  auto_paused          INTEGER NOT NULL DEFAULT 0,
-  last_drift_run_id    TEXT,
-  last_checked_at      TEXT,
-  next_drift_epoch_ms  INTEGER,
-  scheduled_run_cron   TEXT,
-  scheduled_auto_apply INTEGER NOT NULL DEFAULT 0
-) STRICT;
-
--- Pending R2 Orphan Deletion Queue (swept by OrphanSweepWorkflow after ULID grace period)
-CREATE TABLE r2_orphan_gc_queue (
-  orphan_id       TEXT PRIMARY KEY,                      -- ULID
-  r2_key          TEXT NOT NULL UNIQUE,
-  reason          TEXT NOT NULL,                         -- 'cas_conflict' | 'abandoned_upload'
-  eligible_after  INTEGER NOT NULL,                      -- Unix epoch ms (created_at + 15 min)
-  created_at      TEXT NOT NULL
-) STRICT;
-```
-
----
-
-### 4.4 Deferred Post-1.0: `RepoDO` (Replaced in v1.0 by GitHub Actions Inbound OIDC)
-
-In v1.0, `terroir` eliminates inbound GitHub webhooks, GitHub App private keys, and `RepoDO` entirely in favor of **GitHub Actions + Inbound OIDC Token Exchange** (`POST /api/v1/ci/token-exchange` backed by D1 `github_oidc_trust_rules`, minting 15-minute `tfc_ci_` Bearer tokens for `actions/terroir-auth` and `actions/terroir-run`). See [08-github-actions-and-inbound-oidc.md](./08-github-actions-and-inbound-oidc.md) for the full schema, claim-matching engine, and exchange audit trail. `RepoDO` remains cleanly deferrable post-1.0 if an organization ever needs zero-workflow-file webhook triggers.
-
----
-
-### 4.5 `RunDO` SQLite DDL (`run:<runId>`)
-
-```sql
-PRAGMA foreign_keys = ON;
-
-CREATE TABLE meta (
-  id                       INTEGER PRIMARY KEY CHECK (id = 1),
-  run_id                   TEXT NOT NULL UNIQUE,         -- Identity pinning guard ('run-01J...')
-  workspace_id             TEXT NOT NULL,
-  project_id               TEXT NOT NULL,
-  configuration_version_id TEXT NOT NULL,                -- 'cv-01J...'
-  plan_id                  TEXT NOT NULL,                -- 'plan-01J...'
-  apply_id                 TEXT,                         -- 'apply-01J...' (NULL for speculative)
-  workflow_instance_id     TEXT NOT NULL,
-  trigger_source           TEXT NOT NULL CHECK (trigger_source IN ('cli', 'vcs', 'ui', 'api', 'drift', 'run_trigger')),
-  message                  TEXT NOT NULL DEFAULT '',
-  is_speculative           INTEGER NOT NULL DEFAULT 0,
-  is_destroy               INTEGER NOT NULL DEFAULT 0,
-  refresh_only             INTEGER NOT NULL DEFAULT 0,
-  auto_apply               INTEGER NOT NULL DEFAULT 0,
-  target_addrs_json        TEXT NOT NULL DEFAULT '[]',
-  replace_addrs_json       TEXT NOT NULL DEFAULT '[]',
-  cli_vars_json            TEXT NOT NULL DEFAULT '[]',   -- Run-specific -var overrides (non-sensitive or enc)
-  -- State Machine Fields
-  run_status               TEXT NOT NULL,                -- pending|plan_queued|planning|planned|planned_and_finished|confirmed|apply_queued|applying|applied|errored|discarded|canceled|force_canceled
-  plan_status              TEXT NOT NULL DEFAULT 'pending',
-  apply_status             TEXT NOT NULL DEFAULT 'pending',
-  has_changes              INTEGER NOT NULL DEFAULT 0,
-  resource_additions       INTEGER NOT NULL DEFAULT 0,
-  resource_changes         INTEGER NOT NULL DEFAULT 0,
-  resource_destructions    INTEGER NOT NULL DEFAULT 0,
-  -- R2 Artifact Pointers & Digest Pins (Zero blobs in DO SQLite; R2 native SSE-C encrypted)
-  config_r2_key            TEXT,                         -- 'configs/<cvId>.tar.gz'
-  config_ssec_key_id       TEXT,
-  plan_binary_r2_key       TEXT,                         -- 'plans/<runId>.tfplan'
-  plan_binary_sha256       TEXT,                         -- Verified before apply!
-  plan_json_r2_key         TEXT,                         -- 'plans/<runId>.json'
-  plan_ssec_key_id         TEXT,
-  plan_summary_json        TEXT,                         -- Secret-free redacted diff summary
-  state_version_id         TEXT,                         -- Committed state version on apply
-  base_state_serial        INTEGER,                      -- Stale-plan detection baseline
-  -- Single-Run Scoped `tfc_exec_<runId>_<random>` Bearer Token (Option 2 Container backend "http")
-  ephemeral_token_sha256   TEXT,
-  ephemeral_token_phase    TEXT CHECK (ephemeral_token_phase IN ('plan', 'apply')),
-  ephemeral_token_exp_ms   INTEGER,
-  created_by               TEXT NOT NULL,
-  created_at               TEXT NOT NULL,
-  updated_at               TEXT NOT NULL
-) STRICT;
-
--- Human Confirmation / Discard / Cancel Audit Trail
-CREATE TABLE run_decisions (
-  decision_id TEXT PRIMARY KEY,                          -- ULID
-  action      TEXT NOT NULL CHECK (action IN ('confirm', 'discard', 'cancel', 'force_cancel', 'timeout_discard')),
-  actor_id    TEXT NOT NULL,
-  comment     TEXT NOT NULL DEFAULT '',
-  created_at  TEXT NOT NULL
-) STRICT;
-
--- Hot Streaming Chunked Logs (Deleted immediately after flushPhaseLogToR2 succeeds!)
--- Supports WebSocket ?afterSeq= resumption AND CLI STX/ETX byte-offset log-read-url.
-CREATE TABLE log_chunks (
-  phase       TEXT NOT NULL CHECK (phase IN ('plan', 'apply')),
-  seq         INTEGER NOT NULL,
-  byte_offset INTEGER NOT NULL,
-  byte_length INTEGER NOT NULL,
-  chunk_data  BLOB NOT NULL,                             -- Bounded <= 64 KiB per chunk
-  is_terminal INTEGER NOT NULL DEFAULT 0 CHECK (is_terminal IN (0, 1)),
-  created_at  INTEGER NOT NULL,
-  PRIMARY KEY (phase, seq)
-) STRICT, WITHOUT ROWID;
-
-CREATE INDEX idx_log_chunks_offset ON log_chunks(phase, byte_offset);
-
--- Cold R2 Archive Receipt (gzipped log + byte-offset line index for virtualized UI Range reads)
-CREATE TABLE log_archives (
-  phase            TEXT PRIMARY KEY CHECK (phase IN ('plan', 'apply')),
-  r2_log_key       TEXT NOT NULL UNIQUE,                 -- 'logs/<runId>/<phase>.log.gz'
-  r2_line_idx_key  TEXT NOT NULL UNIQUE,                 -- 'logs/<runId>/<phase>.lines.idx'
-  total_raw_bytes  INTEGER NOT NULL,
-  total_gz_bytes   INTEGER NOT NULL,
-  total_lines      INTEGER NOT NULL,
-  sha256           TEXT NOT NULL,
-  flushed_at       TEXT NOT NULL
-) STRICT;
-```
-
----
-
-### 4.6 `VariableSetDO` SQLite DDL (`varset:<varsetId>`)
-
-```sql
-PRAGMA foreign_keys = ON;
-
-CREATE TABLE meta (
-  id          INTEGER PRIMARY KEY CHECK (id = 1),
-  varset_id   TEXT NOT NULL UNIQUE,                      -- Identity pinning guard
-  name        TEXT NOT NULL,
-  description TEXT NOT NULL DEFAULT '',
-  is_global   INTEGER NOT NULL DEFAULT 0,
-  priority    INTEGER NOT NULL DEFAULT 0,
-  created_at  TEXT NOT NULL,
-  updated_at  TEXT NOT NULL
-) STRICT;
-
-CREATE TABLE variables (
-  var_id          TEXT PRIMARY KEY,                      -- 'var-01J...'
-  key             TEXT NOT NULL,
-  category        TEXT NOT NULL CHECK (category IN ('terraform', 'env')),
-  hcl             INTEGER NOT NULL DEFAULT 0,
-  sensitive       INTEGER NOT NULL DEFAULT 0,
-  description     TEXT NOT NULL DEFAULT '',
-  plaintext_value TEXT,
-  ciphertext_b64  TEXT,
-  envelope_json   TEXT,
-  kek_id          TEXT,
-  aad_context     TEXT,                                  -- 'terroir:varset-var:<varsetId>:<varId>'
-  created_at      TEXT NOT NULL,
-  updated_at      TEXT NOT NULL,
-  UNIQUE (key, category)
-) STRICT;
-
-CREATE INDEX idx_varset_vars_kek ON variables(kek_id) WHERE kek_id IS NOT NULL;
-
-CREATE TABLE scope_assignments (
-  scope_type  TEXT NOT NULL CHECK (scope_type IN ('project', 'workspace')),
-  scope_id    TEXT NOT NULL,
-  assigned_at TEXT NOT NULL,
-  PRIMARY KEY (scope_type, scope_id)
-) STRICT, WITHOUT ROWID;
-```
-
----
-
-### 4.7 `RunnerDO` SQLite DDL (`runner:<phase>:<runId>`)
-
-> **Alarm Ownership Rule:** `RunnerDO` extends `@cloudflare/containers` `Container<Env>`, which owns the DO's single `alarm()` handler for `sleepAfter`. `RunnerDO` NEVER overrides `alarm()` and always calls `await this.destroy()` in `finally` after every phase.
-
-```sql
-PRAGMA foreign_keys = ON;
-
-CREATE TABLE meta (
-  id                INTEGER PRIMARY KEY CHECK (id = 1),
-  run_id            TEXT NOT NULL,
-  workspace_id      TEXT NOT NULL,
-  phase             TEXT NOT NULL CHECK (phase IN ('plan', 'apply', 'drift')),
-  receipt_id        TEXT NOT NULL UNIQUE,
-  write_ticket      INTEGER,
-  dispatched_at     TEXT,
-  terraform_version TEXT NOT NULL,                       -- Pinned TF >1.17 (e.g. '1.17.3', '1.18.0') installed & SHA-256 verified on startup
-  instance_type     TEXT NOT NULL,                       -- 'standard-1' .. 'standard-4'
-  status            TEXT NOT NULL CHECK (status IN ('preparing', 'dispatched', 'starting', 'running', 'succeeded', 'failed', 'canceled', 'uncertain')),
-  exit_code         INTEGER,
-  recovery_key_enc  TEXT,                                -- Sealed per-apply fallback recovery key
-  recovery_kek_id   TEXT,
-  started_at        TEXT NOT NULL,
-  last_heartbeat_at TEXT NOT NULL,
-  finished_at       TEXT
-) STRICT;
-```
-
----
-
-### 4.8 `OrgHubDO` SQLite DDL (`org-hub:primary`)
-
-Uses Cloudflare WebSocket Hibernation (`ctx.acceptWebSocket` + `ws.serializeAttachment` kept strictly under `< 2 KB`: `{ userId, teamIds, orgRole, rbacEpoch, lastHubSeq }`).
-
-```sql
-PRAGMA foreign_keys = ON;
-
-CREATE TABLE hub_state (
-  id          INTEGER PRIMARY KEY CHECK (id = 1),
-  last_seq    INTEGER NOT NULL DEFAULT 0,
-  updated_at  TEXT NOT NULL
-) STRICT;
-
--- Bounded Rolling Catch-Up Buffer (pruned to latest 5,000 deltas; older reconnects do full snapshot)
-CREATE TABLE delta_log (
-  seq          INTEGER PRIMARY KEY,
-  d1_bookmark  TEXT NOT NULL,
-  entity_type  TEXT NOT NULL CHECK (entity_type IN ('project', 'workspace', 'run', 'variable_meta', 'drift', 'rbac')),
-  scope_type   TEXT NOT NULL CHECK (scope_type IN ('org', 'project', 'workspace')),
-  scope_id     TEXT NOT NULL,
-  payload_json TEXT NOT NULL,                            -- Compact projection delta (< 4 KB)
-  created_at   INTEGER NOT NULL
-) STRICT;
-
-CREATE INDEX idx_delta_log_created ON delta_log(created_at);
-
-CREATE TABLE revocation_epochs (
-  target_type TEXT NOT NULL CHECK (target_type IN ('user', 'team')),
-  target_id   TEXT NOT NULL,
-  min_epoch   INTEGER NOT NULL,
-  updated_at  TEXT NOT NULL,
-  PRIMARY KEY (target_type, target_id)
-) STRICT, WITHOUT ROWID;
-```
-
----
-
-### 4.9 `AuditSinkDO` SQLite DDL (`audit-sink:shard-0`)
-
-```sql
-PRAGMA foreign_keys = ON;
-
-CREATE TABLE meta (
-  id              INTEGER PRIMARY KEY CHECK (id = 1),
-  pending_count   INTEGER NOT NULL DEFAULT 0,
-  pending_bytes   INTEGER NOT NULL DEFAULT 0,
-  oldest_event_ms INTEGER,
-  flush_seq       INTEGER NOT NULL DEFAULT 0
-) STRICT;
-
--- Durable staging buffer flushed to immutable R2 JSONL.gz every 60s or 4 MiB / 5,000 events
-CREATE TABLE pending_events (
-  event_id     TEXT PRIMARY KEY,                         -- ULID (monotonic time-ordered)
-  timestamp_ms INTEGER NOT NULL,
-  event_json   TEXT NOT NULL,                            -- Single canonical JSON line
-  byte_length  INTEGER NOT NULL
-) STRICT;
-
-CREATE INDEX idx_pending_events_ts ON pending_events(timestamp_ms, event_id);
-
--- Idempotent Flush Journal (prevents duplicate R2 manifest rows on alarm retry)
-CREATE TABLE flush_journal (
-  flush_id       TEXT PRIMARY KEY,                       -- ULID
-  partition_hour TEXT NOT NULL,
-  r2_object_key  TEXT NOT NULL UNIQUE,
-  event_count    INTEGER NOT NULL,
-  max_event_id   TEXT NOT NULL,
-  status         TEXT NOT NULL CHECK (status IN ('r2_written', 'manifest_committed')),
-  created_at     TEXT NOT NULL
-) STRICT;
-```
-
----
-
-## 5. `WorkspaceDO` Lock, CAS State Machine & Option 2 Container State Path
-
-Terraform state corruption happens when two concurrent writers interleave across async I/O, when container runners bypass the lock/CAS coordinator, or when an HTTP error misleads the Terraform CLI into thinking state is empty. `WorkspaceDO` is the **sole atomic lock & `serial`/`lineage` CAS authority** for BOTH external `cloud {}` CLI/UI operations AND in-container Terraform runs.
-
-### 5.1 Option 2 Container State Path (`backend "http"` -> `WorkspaceDO` -> R2 SSE-C)
-
-Inside `RunnerDO`'s ephemeral microVM, stock HashiCorp `terraform >=1.17.3` executes with an injected `terroir_backend_override.tf` (stripping any `cloud {}` block from the temporary working copy) configured with Terraform's built-in `backend "http"`:
-
-```hcl
-# Generated exclusively inside ephemeral container /work/terroir_backend_override.tf
-terraform {
-  backend "http" {
-    address        = "https://tf.example.internal/internal/tf-http-backend/v1/workspaces/ws-01J.../state"
-    lock_address   = "https://tf.example.internal/internal/tf-http-backend/v1/workspaces/ws-01J.../lock"
-    unlock_address = "https://tf.example.internal/internal/tf-http-backend/v1/workspaces/ws-01J.../unlock"
-    lock_method    = "POST"
-    unlock_method  = "DELETE"
-    # HTTP Basic over TLS. TF_HTTP_USERNAME=run and TF_HTTP_PASSWORD=<phase token>
-    # injected strictly via TF_HTTP_* environment variables on the terraform subprocess
-  }
-}
-```
-
-**Security & Operational Guarantees of Option 2:**
-1. **Zero R2 Credentials & Zero Encryption Keys in the Container:** The container microVM NEVER receives R2 API credentials, `STATE_SSE_KEY_V*`, or `KEK_V*`. It authenticates solely with a single-run, phase-scoped `tfc_exec_` Bearer token (`plan` = read + lock ONLY, state `POST` rejected `403`; `apply` = read + lock + write), revoked immediately when the phase terminates.
-2. **Unified Lock & CAS Authority + Live Mid-Apply Checkpoints:** Because stock `terraform` issues standard `POST /lock`, `GET`, `POST` (including periodic mid-apply state persistence checkpoints during long applies!), and `DELETE /unlock` calls directly through our Worker -> `WorkspaceDO` -> `STATE_BUCKET`, `WorkspaceDO` enforces identical lock ownership, `write_ticket`, `lineage`, and monotonic `serial` rules across local CLI runs, remote container runs, and UI rollbacks — while emitting real-time lock/serial deltas to `OrgHubDO` and immutable audit events to `AuditSinkDO` -> R2!
-3. **Standard HTTP Verbs (`POST`/`DELETE`):** Configuring `lock_method = "POST"` and `unlock_method = "DELETE"` avoids WebDAV `LOCK`/`UNLOCK` proxy quirks across Cloudflare's edge.
-
-### 5.2 Non-Negotiable Refusal Invariants
-
-1. **Auth Refusal Invariant (`401`/`403`, NEVER `404`/`204`):** Unauthorized requests, unknown workspace names, or insufficient RBAC on state endpoints ALWAYS return `401 Unauthorized` or `403 Forbidden` — NEVER `404` or `204` (Terraform interprets `404`/`204` as "brand-new empty state" and plans to recreate all infrastructure!).
-2. **Missing Blob Invariant (`500`, NEVER Empty State):** If `WorkspaceDO` has a committed `current_state_version_id` row but `STATE_BUCKET.get(r2Key, { ssecKey })` returns `null` or fails SSE-C verification, the server MUST return `500 Internal Server Error` and NEVER synthesize an empty state.
-3. **Zero Parse-Error Secret Leakage:** Malformed state JSON or plan JSON parse errors return fixed static error messages (`"Invalid Terraform state JSON payload"`) and NEVER quote raw input substrings.
-
-### 5.3 Upload-First R2 SSE-C + Synchronous `transactionSync()` CAS Flow
-
-```mermaid
-sequenceDiagram
-    participant Caller as External CLI / Container (tfc_exec_ backend http)
-    participant Edge as Edge Worker (Secrets Store ssecKey)
-    participant WDO as WorkspaceDO (SQLite)
-    participant R2 as R2 STATE_BUCKET (Native SSE-C)
-    participant Hub as OrgHubDO + AuditSinkDO
-
-    Caller->>Edge: POST raw .tfstate JSON (Content-MD5, lock_id, serial, lineage)
-    Edge->>WDO: prepareStateUpload(lockId, expectedSerial, lineage)
-    WDO-->>Edge: WriteTicket { ticket, svId, r2Key, headSerial, headLineage }
-    Note over Edge,R2: Stream raw .tfstate JSON directly to R2 with native SSE-C (zero custom framing)
-    Edge->>R2: PUT r2Key (raw JSON stream, { ssecKey, onlyIf: { etagDoesNotMatch: "*" } })
-    R2-->>Edge: R2Object { etag, ssecKeyMd5 }
-    Edge->>WDO: commitStateVersion(ticket, svId, r2Key, wrappedObjectKey, pqKekId, ssecKeyMd5, md5, sha256, serial, lineage)
-    Note over WDO: Synchronous ctx.storage.transactionSync()
-    alt Lock valid AND ticket active AND lineage matches AND serial > current_serial
-        WDO->>WDO: INSERT state_versions + UPDATE meta head
-        WDO-->>Hub: Publish serial/state delta + AuditEvent
-        WDO-->>Edge: 201 Created { stateVersion }
-    else Same serial AND identical SHA-256 (HTTP retry)
-        WDO-->>Edge: 200 OK { idempotent: true, deleteCandidate: r2Key }
-        Edge->>R2: DELETE r2Key
-    else CAS Conflict (lock lost / stale serial / lineage mismatch)
-        WDO-->>Edge: 409 Conflict / 423 Locked { conflictReason }
-        alt Apply already mutated cloud infra (runner recovery path)
-            Edge->>WDO: stageRefusedState(r2Key -> quarantine, wrappedObjectKey, pqKekId, ssecKeyMd5, reason)
-            WDO->>WDO: INSERT refused_state_staging + SET refused_state_blocked = 1
-        else Normal client conflict
-            Edge->>R2: DELETE r2Key (or enqueue WorkspaceDO.r2_orphan_gc_queue)
-        end
-    end
-```
-
-#### State Download Path (`307` Redirect + Zero SSE-C Key Exposure)
-Because R2 native SSE-C requires the `ssecKey` on every read and external Terraform CLI clients do not supply customer SSE-C headers on `307` redirects to S3/R2, `hosted-state-download-url` returns a `307 Temporary Redirect` to our Worker's short-lived HMAC-signed route (`/signed/{sig.exp}/state/{wsId}/{svId}`). Go's HTTP client strips `Authorization: Bearer` on the `307` hop, and the Worker streams `env.STATE_BUCKET.get(r2Key, { ssecKey })` directly to the response body with zero isolate buffering and zero SSE-C key exposure!
-
-### 5.4 Locking & Write-Ticket Semantics
-
-| Operation | Preconditions Checked Inside `transactionSync()` | Outcome |
-| :--- | :--- | :--- |
-| **`acquireLock(lockId)`** | No lock exists -> insert `state_lock`, increment `meta.write_ticket_seq`, return new `write_ticket`, push lock delta to `OrgHubDO` + `AuditSinkDO`.<br>Lock exists with **same `lock_id`** -> idempotent `200 OK` (protects against lost network ACKs).<br>Lock exists with **different `lock_id`** -> `423 Locked` returning current holder JSON. | `200` / `423` |
-| **`releaseLock(lockId)`** | Lock exists and `state_lock.lock_id === lockId` -> `DELETE FROM state_lock`, push unlock delta.<br>Lock exists with different `lock_id` -> `409 Conflict`.<br>No lock exists -> idempotent `200 OK`. | `200` / `409` |
-| **`forceUnlock()`** | Requires `lock_unlock` permission + audit reason. Deletes `state_lock` AND **increments `meta.write_ticket_seq`** so any zombie runner still holding the previous `write_ticket` receives `409 lock-lost` if it attempts to push state later! | `200` |
-| **`commitStateVersion()`** | 1. Reject `423` if `meta.refused_state_blocked === 1` (operator must reconcile staged state first).<br>2. Require a live lock, same owner, unchanged head, `write_ticket === meta.write_ticket_seq` and matching `lock_id` AND `write_ticket === state_lock.write_ticket` (else `423` or `409 lock-lost`).<br>3. If `current_lineage !== null`: `lineage` MUST match exactly (else `409`).<br>4. If `serial === current_serial && sha256 === current.sha256`: idempotent `200`.<br>5. Else `serial` MUST be `> current_serial` (else `409 stale-serial`). | `201` / `200` / `409` / `423` |
-
-### 5.5 Non-Destructive Rollback, Orphan Sweep & Refused-State Recovery
-
-1. **Non-Destructive Rollback (`restoreStateVersion(targetSvId)`):**
-   - Refuses with `423 Locked` if the workspace is currently locked or has unresolved refused state.
-   - Reads the historical raw `.tfstate` JSON via `STATE_BUCKET.get(target.r2_state_key, { ssecKey: unwrap(target.pq_kek_id, target.pq_wrapped_ssec_key) })`, verifies its `sha256`, rewrites **only** the top-level `"serial"` field to `Math.max(target.serial, meta.current_serial) + 1`, writes the new immutable raw `.tfstate` object to `STATE_BUCKET.put(newKey, body, { ssecKey: freshObjectKey, onlyIf: { etagDoesNotMatch: "*" } })`, and commits via `transactionSync()` recording `restored_from_id = targetSvId`. Full audit and state version history are preserved untouched.
-2. **Orphan Sweep (`r2_orphan_gc_queue` + `OrphanSweepWorkflow`):**
-   - If a CAS commit fails (or an idempotent retry uploaded a duplicate key), the Edge Worker attempts immediate `STATE_BUCKET.delete(r2Key)`.
-   - If immediate deletion fails transiently, the key is inserted into `WorkspaceDO.r2_orphan_gc_queue` with `eligible_after = now + 15 minutes` (the ULID grace period ensures in-flight uploads are never swept). `OrphanSweepWorkflow` runs hourly (`"17 * * * *"`), deletes eligible R2 keys, and calls `ackOrphanGcKeys()`.
-3. **Interrupted-Run & Refused-State Staging:**
-   - If an `apply` finishes mutating cloud infrastructure inside `RunnerDO` but `POST /internal/state/:wsId` is refused (`409 lock-lost`, serial mismatch, or runner interruption), `runner-daemon` captures `errored.tfstate` and posts it to the staging endpoint, which writes raw JSON to `STATE_BUCKET` at `recovery/<wsId>/<stagingId>.tfstate` with active SSE-C `ssecKey` and calls `WorkspaceDO.stageRefusedState()`.
-   - `WorkspaceDO` sets `meta.refused_state_blocked = 1`, halting further applies until a workspace admin inspects the **server-computed redacted diff** against `current_state_version_id` and executes either:
-     - `reconcileStagedState(stagingId, "commit")` — bumps `serial = current_serial + 1` and commits the recovered state cleanly, clearing `refused_state_blocked`; or
-     - `reconcileStagedState(stagingId, "discard")` — marks staged state discarded (audited) and clears `refused_state_blocked`.
-
----
-
-## 6. Cryptography: Unified Hybrid Post-Quantum Encryption (`X-Wing`), Per-Object R2 SSE-C, v1.1 Rotation Readiness & Operator CLI Break-Glass Recovery
-
-All encryption across `terroir` is standardized on **Hybrid Post-Quantum Key Wrapping (`X-Wing`: `ML-KEM-768 + X25519`, IETF `draft-connolly-cfrg-xwing-kem` / NIST FIPS 203 + RFC 7748)** paired with **256-bit symmetric AEAD (`AES-256-GCM` / R2 AES-256 SSE-C, 128-bit post-quantum security against Grover's algorithm)**, plus Cloudflare Edge TLS 1.3 **`X25519MLKEM768`** in transit.
-
-### 6.1 Hybrid PQ Root Key Hierarchy & Secrets Store Layout (65 KB / 100-Secret Quota)
-
-Cloudflare Secrets Store (Beta) enforces a **65,536-byte (65 KB) max secret size** and **100 secrets per account (1 store per account)**. To protect all at-rest data against Harvest-Now-Decrypt-Later (HNDL) threats while keeping v1.0 operationally lean (consuming just **1 Secrets Store slot** in v1.0):
-
-- **Single Active Private Decapsulation Seed in v1.0 (`PQ_KEK_PRIV_V1`):** Stores a cryptographically random **32-byte X-Wing master seed** (`44 bytes` base64), which deterministically expands via SHAKE256 into an `ML-KEM-768` private decapsulation key (`2,400 B`) + `X25519` private scalar (`32 B`). Every encrypted record retains its `pq_kek_id` column (`'v1'`) so adding `PQ_KEK_PRIV_V2` and automated rotation in **Post-1.0 (v1.1)** requires **zero database schema migrations or breaking changes**. A Secrets Store slot is **never** overwritten in place while active records still reference it.
-- **Public Encapsulation Keys in D1 (`pq_kek_keyring`):** The corresponding public hybrid key (`pk_mlkem768 [1,184 B] || pk_x25519 [32 B] = 1,216 bytes`) is stored publicly in D1 (cached in-memory per isolate & replicated globally).
-  - **Asymmetric Security Win:** Write paths (`WorkspaceDO` committing new state versions, `VariableSetDO` writing sensitive variables, `AuditSinkDO` encrypting audit segments) need **ONLY the public hybrid key** to encapsulate fresh 256-bit keys — they never even touch private decapsulation keys from Secrets Store!
-- **Runtime Implementation (`packages/crypto/src/hybrid-kem.ts`):**
-  - **Production (`workerd`):** Native C++ `crypto.subtle` enabled by `compatibilityFlags: ["nodejs_compat", "webcrypto_modern_algorithms"]` (`ML-KEM-768` `encapsulateBits` / `decapsulateBits` + `X25519` `deriveBits` + X-Wing `SHA3-256` combiner + `AES-256-GCM`) — zero WASM cold-start overhead.
-  - **Portable Core & Offline Break-Glass CLI (`tools/recovery-cli`):** Audited `@noble/post-quantum/hybrid.js` (`xwing`) producing byte-identical ciphertexts, shared secrets, and seeds across Node/macOS/Linux.
-
-### 6.2 Hybrid PQ Envelope Format (`HybridPqWrappedKey`)
-
-Every encrypted object in the system — whether a **per-version R2 SSE-C state key** or a **DO SQLite / D1 secret DEK** — uses the exact same Hybrid PQ wrapping envelope:
-
-```typescript
-export interface HybridPqWrappedKey {
-  readonly v: 1;
-  readonly kem: "X-Wing-MLKEM768-X25519"; // NIST FIPS 203 + RFC 7748
-  readonly aead: "A256GCM";               // 256-bit symmetric (128-bit PQ security)
-  readonly pqKekId: string;               // e.g. "v1" -> PQ_KEK_PRIV_V1 / pk in D1 pq_kek_keyring
-  readonly kemCtB64: string;              // 1,120 bytes: mlkem768_ct (1,088 B) || x25519_eph_pk (32 B)
-  readonly wrapIvB64: string;             // 12-byte random GCM IV
-  readonly wrappedKeyB64: string;         // 48 bytes: AES-256-GCM(ss, iv, raw32ByteKey, aad)
-}
-```
-
-- **Context-Bound AAD:** Every wrap binds `AAD = UTF8("terroir:pq-wrap:" + pqKekId + ":" + context)` so a wrapped key cannot be transplanted across workspaces, state versions, or secret rows:
-  - R2 state/outputs/plan SSE-C key: `r2-ssec:<workspaceId>:<objectId>`
-  - Workspace variable DEK: `var:<workspaceId>:<varId>`
-  - Variable Set variable DEK: `varset-var:<varsetId>:<varId>`
-  - R2 Audit segment SSE-C key: `audit-ssec:<partitionHour>:<flushUlid>`
-
-### 6.3 Per-Object R2 Native SSE-C (`ssecKey`) Wrapped by Hybrid PQ KEM
-
-**No custom application-layer streaming chunked AEAD framing (no custom binary header or sidecar envelope) is used on R2 blobs.** Instead, every raw `.tfstate` JSON object (and `.outputs.json`, `.tfplan`, `.tar.gz`, and `.jsonl.gz` audit segment) receives a **fresh random 32-byte (256-bit) `ssecKey`** generated at write time:
-
-1. **Write Path (Public-Key Only — Zero Secrets Store Read):**
-   - Generate `rawSsecKey = crypto.getRandomValues(new Uint8Array(32))`.
-   - Stream raw `.tfstate` JSON directly into R2 via native SSE-C: `env.STATE_BUCKET.put(key, body, { ssecKey: rawSsecKey, onlyIf: { etagDoesNotMatch: "*" } })` (zero Worker memory buffering; Cloudflare R2 never persists `rawSsecKey`).
-   - Encapsulate `rawSsecKey` against `PQ_KEK_PUB_V*` (`X-Wing` -> `HybridPqWrappedKey`), discard `rawSsecKey` from memory, and persist `(pq_wrapped_ssec_key, pq_kek_id, ssec_key_md5)` inside `WorkspaceDO.state_versions` (`transactionSync()`).
-2. **Read Path:**
-   - Fetch `PQ_KEK_PRIV_V*` from Secrets Store (cached per isolate TTL), decapsulate `HybridPqWrappedKey` with context AAD to recover the 32-byte `rawSsecKey`, verify `ssecKeyMd5`, and stream `new Response(obj.body)` zero-copy from `env.STATE_BUCKET.get(key, { ssecKey: rawSsecKey })`.
-
-```typescript
-// apps/control-plane/src/adapters/r2-ssec-store.ts
-export async function putStateWithPqSsec(
-  bucket: R2Bucket,
-  key: string,
-  body: ReadableStream | ArrayBuffer,
-  pqPubKey: Uint8Array,   // 1,216B X-Wing public key from D1 pq_kek_keyring
-  pqKekId: string,
-  aadContext: string,     // e.g. "r2-ssec:ws-01J...:sv-01J..."
-  contentType = "application/json",
-): Promise<{ etag: string; ssecKeyMd5: string; size: number; wrappedKey: HybridPqWrappedKey }> {
-  const rawSsecKey = crypto.getRandomValues(new Uint8Array(32));
-  const obj = await bucket.put(key, body, {
-    ssecKey: rawSsecKey,
-    onlyIf: { etagDoesNotMatch: "*" }, // Write-once immutability guarantee
-    httpMetadata: { contentType },
-  });
-  if (!obj || !obj.ssecKeyMd5) {
-    throw new Error(`R2 SSE-C write rejected or missing ssecKeyMd5 for key ${key}`);
-  }
-  const wrappedKey = await hybridKemWrapKey(pqPubKey, pqKekId, rawSsecKey, aadContext);
-  rawSsecKey.fill(0); // Scrub ephemeral key bytes
-  return { etag: obj.etag, ssecKeyMd5: obj.ssecKeyMd5, size: obj.size, wrappedKey };
-}
-```
-
-**Why Per-Object Hybrid-PQ-Wrapped R2 SSE-C Is Strictly Superior:**
-- **Zero Custom R2 Crypto Framing & Zero Buffering:** Multi-hundred-MB raw `.tfstate` JSON streams zero-copy through `workerd` while encrypted at rest in R2 under unique per-version 256-bit keys.
-- **Full Post-Quantum Security End-to-End:** Compromising either classical elliptic curves (`X25519`) OR lattice math (`ML-KEM-768`) alone reveals nothing; the underlying R2 AES-256 cipher provides 128-bit PQ security.
-- **Write-Only Encryption for Writers:** `WorkspaceDO` and `AuditSinkDO` never need private decryption keys just to write state or audit records.
-- **Zero-R2-Rewrite Key Rotation:** Rotating `PQ_KEK_PRIV_V1 -> PQ_KEK_PRIV_V2` never has to download or re-upload terabytes of R2 state blobs!
-
-### 6.4 Post-1.0 (v1.1) Deferred: Single-Track Zero-Downtime `KeyRotationWorkflow` (`PQ_KEK_V1` -> `PQ_KEK_V2`)
-
-> **v1.0 Scope Cutline:** Automated Secrets Store KEK / Hybrid PQ key rotation (`KeyRotationWorkflow` and any rotation UI) is **deferred out of v1.0 into Post-1.0 (v1.1)**. In v1.0, `terroir` operates with the single active `PQ_KEK_PRIV_V1` slot while persisting the `pq_kek_id` column across all D1 and DO SQLite tables (`state_versions`, `refused_state_staging`, `workspace_variables`, `variables`, and audit manifests; zero self-hosted OIDC RSA signing keys exist to rotate). When `KeyRotationWorkflow` ships in v1.1, enabling rotation requires **zero database schema migrations or breaking changes**:
-
-1. **Operator Pre-Step (v1.1):** Generate a new 32-byte X-Wing seed `terroir-pq-kek-priv-v2` in Secrets Store, insert its 1,216-byte public key into D1 `pq_kek_keyring`, and deploy with `ACTIVE_PQ_KEK_ID = "v2"` (keeping `PQ_KEK_PRIV_V1` and `PQ_KEK_PRIV_V2` both bound). All **new** writes immediately encapsulate under `PQ_KEK_PUB_V2`.
-2. **Unified Re-Encapsulation Fan-Out (`concurrency.limit = 1`, v1.1):**
-   - **`VariableSetDO`s:** Batches of 25 calling `VariableSetDO.rekeyPqBatch("v1", "v2")` inside `transactionSync()`.
-   - **`WorkspaceDO`s:** Batches calling `WorkspaceDO.rekeyPqBatch("v1", "v2", cursor, 100)` inside `transactionSync()` — re-wrapping **both** `workspace_variables` DEKs **and** `state_versions` / `refused_state_staging` 32-byte `ssecKey`s in place without touching a single byte in R2!
-   - **Audit Manifests (`AUDIT_BUCKET`):** Re-wraps per-segment `ssecKey` headers in daily `_manifest.json` indexes where `pq_kek_id = 'v1'`.
-3. **Verification Gate (v1.1):** Verifies `COUNT(*) WHERE pq_kek_id = 'v1' == 0` across D1, all `VariableSetDO`s, and all `WorkspaceDO`s -> marks `pq_kek_keyring['v1'].status = 'retired'` and emits `pq_kek.rotation.completed` to `AuditSinkDO`.
-
----
-
-### 6.5 Hybrid-PQ Break-Glass Offline R2 State Recovery (Operator CLI / Runbook Only)
-
-> **UI Boundary:** Break-Glass R2 recovery is strictly an **operator CLI and runbook procedure** — it is **never** surfaced in the Web UI.
-
-Because raw `.tfstate` JSON lives directly in R2 under native SSE-C (`ssecKey`), break-glass recovery requires **ZERO running Workers, ZERO D1, ZERO Durable Objects, and ZERO custom binary state decryption**:
-
-#### Prerequisites (Secured at Day-0 Bootstrap)
-1. Offline break-glass copy of the active 32-byte X-Wing master seed (`PQ_KEK_PRIV_Vx`, 44 bytes base64) stored in the operator's hardware vault.
-2. Cloudflare R2 S3 API credentials with read access to `STATE_BUCKET`.
-3. Each `platform-bootstrap` state commit writes a tiny sidecar metadata object `states/<wsId>/<serial>-<svId>.pqkey.json` containing its `HybridPqWrappedKey` envelope right alongside the `.tfstate` object in R2 (so recovery works even if `WorkspaceDO` is completely unreachable!).
-
-#### Recovery Flow (Decapsulate 32-Byte `ssecKey` -> Stock `aws s3api` or Stock `terraform`)
-
-```bash
-# 1. Decapsulate the latest platform-bootstrap 32-byte R2 ssecKey offline using X-Wing (@noble/post-quantum)
-#    (Or run `terroir recovery pull-state --bucket terroir-state --workspace-id ... --pq-seed-file ...` in one step)
-SSEC_KEY_B64="$(terroir recovery unwrap-ssec-key \
-  --bucket terroir-state \
-  --key "states/${BOOTSTRAP_WORKSPACE_ID}/42-sv-01J....pqkey.json" \
-  --pq-seed-file /Volumes/SecureVault/terroir-pq-kek-priv-v2.b64)"
-SSEC_KEY_MD5="$(printf '%s' "$SSEC_KEY_B64" | base64 -d | openssl dgst -md5 -binary | base64)"
-
-# 2. Download raw plaintext terraform.tfstate directly from R2 via standard S3 SSE-C headers
-aws s3api get-object \
-  --endpoint-url "https://${CLOUDFLARE_ACCOUNT_ID}.r2.cloudflarestorage.com" \
-  --bucket "terroir-state" \
-  --key "states/${BOOTSTRAP_WORKSPACE_ID}/42-sv-01J....tfstate" \
-  --sse-customer-algorithm AES256 \
-  --sse-customer-key "$SSEC_KEY_B64" \
-  --sse-customer-key-md5 "$SSEC_KEY_MD5" \
-  ./infra/bootstrap/terraform.tfstate
-chmod 0600 ./infra/bootstrap/terraform.tfstate
-```
-
-Restore to an isolated local backend. Never apply against an immutable history key. Follow [09](09-implementation-contracts.md) before any write.
-
----
-
-## 7. Unbounded Append-Only Data -> R2 & Audit Log Archival Pipeline
-
-### 7.1 Bounded vs. Unbounded Data Placement Policy
-
-| Dataset | Growth Profile | Authoritative Store | Key / Layout & Encryption |
-| :--- | :--- | :--- | :--- |
-| Users, Teams, RBAC, Tokens, Outbound OIDC Configs, Directory | **Bounded** (<50 MB) | **D1** (Read Replication) | Relational; zero self-hosted OIDC signing keys; small secrets AES-256-GCM envelope-encrypted (`KEK_V*`) |
-| Active Locks, Queues, State Index, Hot Run Logs | **Bounded per Noun** | **Noun DO SQLite** | Sensitive vars envelope-encrypted (`KEK_V*`); hot logs purged post-flush |
-| **State Blobs & Parsed Outputs** | **Unbounded (TB+)** | **R2 (`STATE_BUCKET`)** | `states/<wsId>/<serial>-<svId>.tfstate` + `.outputs.json` (**R2 native SSE-C**, write-once) |
-| **Refused-State Quarantine Blobs** | **Bounded / Ephemeral** | **R2 (`STATE_BUCKET`)** | `recovery/<wsId>/<stagingId>.tfstate` (**R2 native SSE-C**) |
-| **Audit Logs** | **Unbounded (TB+)** | **R2 (`AUDIT_BUCKET`)** | `audit/YYYY/MM/DD/HH/<ulid>.jsonl.gz` (immutable WORM, optional SSE-C) |
-| **Historical Run Logs + Line Indexes** | **Unbounded (TB+)** | **R2 (`ARTIFACTS_BUCKET`)** | `logs/<runId>/<phase>.log.gz` + `.lines.idx` (Range-fetched by UI) |
-| **Plan Binaries & Plan JSON** | **Unbounded (TB+)** | **R2 (`ARTIFACTS_BUCKET`)** | `plans/<runId>.tfplan` + `plans/<runId>.json` (**R2 native SSE-C**, 90d TTL) |
-| **Config Tarballs** | **Unbounded (TB+)** | **R2 (`ARTIFACTS_BUCKET`)** | `configs/<cvId>.tar.gz` (**R2 native SSE-C**, 90d TTL; latest committed tarball retained for `DriftWorkflow`) |
-
-### 7.2 Async Buffered Audit Log Pipeline (`AuditSinkDO` -> R2 `AUDIT_BUCKET`)
-
-Every security-relevant action (login, token creation/revocation, RBAC change, lock/unlock/force-unlock, state download/push/rollback/reconcile, run approval/discard/force-cancel, variable mutation, key rotation) emits an immutable `AuditEvent`:
-
-```typescript
-export interface AuditEvent {
-  readonly event_id: string;        // ULID (monotonic time-ordered)
-  readonly timestamp: string;       // ISO-8601 UTC
-  readonly actor_type: "user" | "team_token" | "org_token" | "ci_oidc_token" | "ephemeral_run" | "system";
-  readonly actor_id: string;
-  readonly actor_ip_hash: string;   // SHA-256(orgSalt + clientIp)
-  readonly action: string;          // e.g. "workspace.state.rollback", "token.revoked"
-  readonly resource_type: string;   // e.g. "workspace", "run", "api_token", "state_ssec_key", "kek"
-  readonly resource_id: string;
-  readonly project_id: string | null;
-  readonly workspace_id: string | null;
-  readonly request_id: string;
-  readonly outcome: "allow" | "deny" | "error";
-  readonly metadata: Record<string, string | number | boolean | null>; // Strictly secret-free!
-}
-```
-
-#### Ingestion, Buffering & Immutable Flush Lifecycle
-1. **Emit:**
-   - High-severity security mutations (token create/revoke, RBAC grant/revoke, force-unlock, state commit/rollback, key rotation) **`await`** `AuditSinkDO.ingest([event])` before returning HTTP `200` so the event is durably committed to `AuditSinkDO` SQLite.
-   - High-frequency read audit events (e.g., state download, variable read) emit via `ctx.waitUntil(auditSink.ingest([event]))` to add zero request latency.
-2. **Buffer & Alarm Scheduling:**
-   - `AuditSinkDO.ingest()` inserts rows synchronously into `pending_events` and increments `meta.pending_count` / `meta.pending_bytes`.
-   - Schedules a DO alarm for `now + 60_000 ms` (if none set), OR triggers an immediate flush when `pending_bytes >= 4 MiB` or `pending_count >= 5_000`.
-3. **Immutable R2 Flush (`flushBatch()`):**
-   - Groups `pending_events` by UTC partition hour (`YYYY/MM/DD/HH`).
-   - Serializes each partition group to canonical NDJSON, pipes through `CompressionStream("gzip")`, and computes `sha256`.
-   - Writes write-once object to `AUDIT_BUCKET` at `audit/YYYY/MM/DD/HH/<flushUlid>.jsonl.gz` (`onlyIf: { etagDoesNotMatch: "*" }`, with optional R2 native SSE-C `ssecKey`) and records `flush_journal.status = 'r2_written'`.
-   - Appends the new object summary to the daily index `audit/YYYY/MM/DD/_manifest.json` in `AUDIT_BUCKET` and inserts **one** tiny pointer row into D1 `audit_manifests` (`first-primary`).
-   - Marks `flush_journal.status = 'manifest_committed'` and deletes flushed rows from `pending_events`.
-4. **Querying & Future Cloudflare Basin / R2 Iceberg SQL Compatibility:**
-   - **UI / API Queries (`GET /api/v2/audit-trail?since=...&until=...`):** Merges hot un-flushed events from `AuditSinkDO.queryRecentHot()` with historical R2 objects pruned via D1 `audit_manifests WHERE max_timestamp >= :since AND min_timestamp <= :until`, streaming and decompressing matching `.jsonl.gz` objects on the fly.
-   - **Zero-Friction Upgrade Path to Cloudflare Basin (R2 Iceberg + Basin SQL):** Because every audit record has a strict flat schema and lands as time-partitioned immutable JSONL (`YYYY/MM/DD/HH/`), enabling **Cloudflare Basin Pipelines -> Basin Catalog (Iceberg) -> Basin SQL** for ad-hoc multi-year SQL analytics requires only adding a Pipeline sink alongside (or replacing the R2 writer inside) `AuditSinkDO` — zero changes to any domain actor or event producer.
+# 02 — Actor state, storage and cryptography
+
+**WorkspaceDO decides which state is current.** An R2 object can be a partial upload, a refused checkpoint or a historical version. Proving the latest head offline requires the commit chain and an independently retained receipt.
+
+[Chapter 09](09-implementation-contracts.md) defines the contracts. [Chapter 10](10-state-machines.md) maps the guarded transitions. This chapter locates the durable records, describes what can be reconstructed after an outage and identifies which credentials can read them.
+
+## 1. Actor topology
+
+A single installation serves one organization. D1 owns the directory and shared policy. Each SQLite Durable Object owns the decisions that must serialize for one entity. R2 holds the bytes and immutable history. The Worker checks identity, authorization and parent relationships before selecting an actor. Knowing a name confers no authority.
+
+### 1.1 Actor addressing, pinning & concurrency rules
+
+Use the [registered bindings](../../apps/control-plane/cloudflare.config.ts) and their `getByName` adapters. IDs survive renames. A workspace move preserves the state path and changes the applicable project grants.
+
+| Actor and binding | Name | Durable responsibility |
+| --- | --- | --- |
+| [ProjectDO](../../apps/control-plane/src/directory/store.ts) · `PROJECTS` | `project:<projectId>` | Mirror the directory revision and explicit settings. Resolve inherited defaults and permissions on read. |
+| [WorkspaceDO](../../apps/control-plane/src/state/actor.ts) · `WORKSPACES` | `workspace:<workspaceId>` | Own admission, locks, state head, recovery, publication, workspace variables, configuration pointers and current index pages. |
+| [RunDO](../../apps/control-plane/src/runs/actor.ts) · `RUNS` | `run:<runId>` | Own one run, its pinned inputs, approvals, phase receipts, stop evidence, log index and pending notifications. |
+| [VariableSetDO](../../apps/control-plane/src/variables.ts) · `VARIABLE_SETS` | `varset:<setId>` | Own versioned variable values. Retiring a set leaves a tombstone. D1 owns its name and attachments. |
+| [RunnerDO](../../apps/control-plane/src/runner.ts) · `RUNNERS` | `runner:<phase>:<runId>` | Own the execution attempt, container, dispatch record and bounded recovery channel for one plan or apply. |
+| [OrgHubDO](../../apps/control-plane/src/events.ts) · `ORG_HUB` | `org-hub:primary` | Track a change sequence and hibernatable browser sockets. |
+| [AuditSinkDO](../../apps/control-plane/src/events.ts) · `AUDIT` | `audit-sink:shard-0` | Own mutation intents, pending events, the sealed batch and archive cursor. |
+
+[Workspace and run adapters](../../apps/control-plane/src/platform.ts) use stable IDs. State version and configuration IDs encode their workspace. Resolve the parent and check both access and the stored identity. RepoDO is deferred. GitHub Actions exchanges proof against workspace or project policy.
+
+## 2. RPC and transaction boundaries
+
+* [Records](../../apps/control-plane/src/records.ts) provides versioned reads and compare-and-set. An absent key reads as version zero. A successful write increments the version even when the new value is null. A delayed request cannot recreate a deleted value using its old version.
+* [Directory writes](../../apps/control-plane/src/directory/store.ts) reserve names and advance revisions in D1. A single-resource read retries publication of the latest settings to the actor. An older revision cannot overwrite a newer one. Deletion reserves a token, fences the workspace, then removes the row. Retry the same deletion method after a lost response. Deletion leaves historical state intact.
+* External calls can interleave. Persist intent before crossing a boundary. On return, reread the receipt, revision, generation or head that authorized the change. Complete local SQL and synchronous key-value updates in one transaction. D1, an actor and R2 have separate commit points.
+* [Admission](../../apps/control-plane/src/state/admission.ts) briefly uses `blockConcurrencyWhile` for the primary deployment-gate lookup and local decision. A failed lookup blocks new work. Existing writers can checkpoint and release during a [deployment drain](../../apps/control-plane/MAINTENANCE.md).
+* A Workflow carries phase references. RunnerDO persists dispatch before the execute request. Recover a lost response by inspecting the same receipt. Only verified termination settles a stop. The [attempt reducer](../../packages/runner-port/src/attempt.ts) and [run reducer](../../packages/domain/src/run.ts) preserve separate execution and approval decisions.
+
+## 3. ADR-2 — D1 for the shared directory
+
+Project and workspace names, membership, grants, policy revisions and deployment state require indexed joins, unique constraints and conditional writes across entities. A singleton organization actor could serialize those mutations but would route unrelated lookups through one actor. D1 provides these constraints in SQL. The trade-off is a primary round trip for fresh decisions and explicit repair when an actor update fails after a directory write.
+
+The [bootstrap module](../../infra/bootstrap/modules/terroir-cloudflare/main.tf) selects automatic read replication. [Request middleware](../../apps/control-plane/src/index.ts) starts `withSession("first-primary")`. The first query reaches the primary. Later queries have sequential consistency within that session. A [D1 bookmark](https://developers.cloudflare.com/d1/best-practices/read-replication/) supplies a lower bound on a read. Another principal can revoke access after that point.
+
+Use a fresh primary lookup for current [credentials](../../apps/control-plane/src/identity/credentials.ts) and [grants](../../apps/control-plane/src/identity/authorization.ts). Check live actor authority too. The [GitHub exchange](../../apps/control-plane/src/identity/trust.ts) can return `X-Terroir-D1-Bookmark`. There is no general bookmark cookie or socket-to-D1 propagation.
+
+OrgHubDO sends a sequence and an invalidation. On connection or a gap, reread the authorized HTTP views. An unavailable notification cannot roll back a committed write. [Log sockets](../../apps/control-plane/src/runs/log-socket.ts) have separate authorization, byte offsets and acknowledgements. Revoked access closes a socket with `4003`.
+
+## 4. Schema and metadata ownership
+
+### 4.1 Bounded D1 schema
+
+Apply the checked-in [migrations](../../apps/control-plane/migrations/) in filename order, including later alterations. The numbering has gaps. Keep constraints and triggers there so installs and upgrades use the same SQL.
+
+| Migrations | Records and guards |
+| --- | --- |
+| [0001](../../apps/control-plane/migrations/0001_directory.sql), [0013](../../apps/control-plane/migrations/0013_project_names.sql) | Organization defaults, project and workspace names, revisions, deletion tokens and output consumers. |
+| [0002](../../apps/control-plane/migrations/0002_identity.sql), [0008](../../apps/control-plane/migrations/0008_identity_roles.sql) | Users, roles, teams, memberships, grants, trust rules, replay IDs, API token hashes, login codes and bootstrap revocations. |
+| [0005](../../apps/control-plane/migrations/0005_variables.sql) | Variable-set metadata, attachments and workspace move guards. |
+| [0006](../../apps/control-plane/migrations/0006_automation.sql), [0009](../../apps/control-plane/migrations/0009_automation_cursors.sql), [0010](../../apps/control-plane/migrations/0010_drift.sql) | Schedule cursors, drift evidence, trigger edges and outstanding deliveries. Acknowledgement removes a delivery. |
+| [0007](../../apps/control-plane/migrations/0007_gateway.sql), [0012](../../apps/control-plane/migrations/0012_gateway_membership.sql) | Gateway grant epoch and manifest digest. A project move deletes the workspace grants. |
+| [0011](../../apps/control-plane/migrations/0011_maintenance.sql) | Deployment gate and scan revision. |
+
+Look up `api_tokens` by ID, compare `kind` and the SHA-256 `hash` of the entire bearer, check expiry and resolve the current subject. A token is returned once. `last_used` updates when missing or over five minutes old. It is approximate. Executor token hashes live with phase receipts. D1 has no per-run archive, keyring or audit segment manifest.
+
+### 4.2 Actor records and cold pages
+
+The actor constructors define the SQLite tables. [Admission](../../apps/control-plane/src/state/admission.ts) uses SQL triggers to constrain the queue. [State requests](../../apps/control-plane/src/state/actor.ts) deduplicate declarations within a manual lock. [LogStore](../../apps/control-plane/src/runs/log.ts) maps phase, sequence and byte offset to encrypted chunks. [AuditSinkDO](../../apps/control-plane/src/events.ts) uses `intents` and `pending`. Small records, counters, receipts and work awaiting publication also use the actor's SQLite-backed key-value storage.
+
+[Run and configuration indexes](../../apps/control-plane/src/runs/model.ts) keep up to 200 IDs per current page. On rollover, write an immutable page under `history/<workspace>/<collection>/` in `ARTIFACTS_BUCKET` before conditionally replacing the workspace pointer. A losing writer can leave an unreferenced page. Listing follows the linked pages. The run actor owns its status even after the index rolls over.
+
+A [configuration version](../../apps/control-plane/src/runs/configuration-store.ts) can precede every run. The archive key is `config/<workspace>/<cv>.tar.gz`. Append `.pending.json` for the reservation and `.uploaded.json` for the completed manifest. WorkspaceDO accepts the digest under compare-and-set and retains up to 16 unfinished publications. A duplicate upload with matching bytes or a sweep can finish publication. Recheck the requester before automatic dispatch and reuse the deterministic run ID. Only non-speculative, non-provisional versions can advance latest. Successful apply advances the separate committed configuration pointer.
+
+## 5. Workspace state and recovery
+
+### 5.1 Container state path
+
+The [stock client contract](../research/terraform-client-contract.md) governs the wire behavior. The [runner override](../../containers/tf-runner/src/phase.ts) selects Terraform's HTTP backend. `TF_HTTP_USERNAME=run` and the phase credential in `TF_HTTP_PASSWORD` supply Basic authentication over TLS. The [backend](../../apps/control-plane/src/state/backend.ts) verifies the run, workspace, receipt, phase and token hash. Plans read the pinned version. Applies read the current head and can take a subordinate backend lock. The container receives plaintext state as needed and has no R2 credentials or object keys.
+
+### 5.2 Write authority
+
+The FIFO queue grants the next eligible writer. Speculative plans have read authority only. An apply-capable plan can transfer its position to a distinct apply receipt. A saved plan releases its place and must rejoin. See [admission and recovery](10-state-machines.md#admission-and-recovery).
+
+A manual lock binds a principal and a fresh generation. The browser sends the lock ID the operator reviewed. Stock Terraform omits it, so the server pins the generation at request start. Unlock clears the declaration index. An authorized force-unlock can fence an in-flight upload. It cannot clear an active run, an unpublished head or an uncertain apply.
+
+### 5.3 State publication
+
+Follow the [transition diagram](10-state-machines.md#state-writes-and-archive-publication), [ticket types and guards](../../apps/control-plane/src/state/snapshot.ts), [upload handler](../../apps/control-plane/src/state/uploads.ts) and [actor transaction](../../apps/control-plane/src/state/actor.ts). Paths below are relative to `state/<workspace>/` in `STATE_BUCKET`.
+
+1. **Reserve.** Arm recovery before exposing a ticket. Bind its unique version ID to the actor, lock generation, expected head, declaration, deadline and any apply receipt. A conflicting declaration must wait for the live ticket to finish or expire. A backend checkpoint also pins the Terraform lock ID and observed head.
+2. **Receive.** [Stream](../../apps/control-plane/src/state/stream.ts) through a [bounded JSON scan](../../apps/control-plane/src/state/scan.ts) while computing SHA-256 and Terraform's MD5. Check version 4, a nonnegative safe serial, lineage and outputs. A writing ticket fixes the byte digest. Save `<version>/terraform.tfstate` and, when needed, `outputs.json`. Optional `show.json` can arrive independently. Its absence or failure cannot roll back the raw commit.
+3. **Decide.** Recheck authority after upload. In one local transaction check the live holder, generation, receipt, recovery fence, deadline, expected head and declared fields. Serial zero is valid initially. Later writes must keep lineage and increase serial. A separately authorized and audited force push can change lineage or rewind serial. All other guards still apply.
+4. **Commit or refuse.** Replace the ticket with an outbox entry. Success advances the head and sequence and sets `state:publishing`. A refusal advances a separate counter and leaves the head unchanged. No external operation runs inside this transaction.
+5. **Publish.** Write `<version>/metadata.json` and `history/<sequence>.json` or `refused/<sequence>.json`. For successful executor writes also write `receipts/<receipt>/<sha256>.json`. Only a committed version gets `<version>/commit.json` with its predecessor, sequence and content identity. Record a stable audit event. Clear the corresponding outbox entry and matching publication fence only after acknowledgement.
+
+A head can be visible with `marker-pending` while publication is incomplete. Later writers stay blocked. Looking up that version retries publication. Replays must agree on the bytes. A delayed retry for an earlier checkpoint of the same apply can return its archived receipt without moving the head backwards.
+
+### 5.4 Failure boundaries and deadlines
+
+| Interruption | Durable outcome and repair |
+| --- | --- |
+| Process exits during upload | A ticket expires after 15 minutes. An expired writing ticket with matching authenticated bytes can only become refused evidence. After a further 15 minutes without a body, remove write eligibility and queue an authenticated `abort.json` atomically. A late PUT cannot commit. Unused reservations can be dropped after the grace period. |
+| R2 or audit fails after commit | The alarm retries the current publication first. It schedules another wake before I/O, then rotates through up to eight entries per task type for tickets, outbox records, aborts, optional-view failures and scratch cleanup. An older failure cannot permanently occupy the front of a page. |
+| Client disappears during a large upload | Full 2 MiB blocks spill under a private encrypted scratch prefix. New spill writes stop after 15 minutes. Normal completion removes that prefix. After 30 minutes the actor can reap it independently of the current size limit. |
+| Terraform stops after a provider change | There may be no checkpoint. An uncertain apply advances the recovery generation, invalidates prior plans and blocks writes even if the head is unchanged. Preserve the last head, receipt and any staged evidence. |
+
+The default request limit is 95 MiB. Set `MAX_BODY_BYTES` only within the verified zone limit. Inline creation also caps the JSON body at 12 MiB and each decoded file at 8 MiB. The output projection has separate limits of 2 MiB and 150,000 tokens. Use signed upload URLs for larger state. Their deadline cannot extend a live reservation.
+
+### 5.5 Inspection, adoption and rollback
+
+[State routes](../../apps/control-plane/src/state.ts) audit downloads and redirect with `307` to a same-origin [signed URL](../../apps/control-plane/src/signed.ts) valid for 60 seconds. The encrypted grant binds the principal, origin, method, path and deadline. The serving request revalidates the principal and checks permission again. Treat the URL as a credential. [Output lists](../../apps/control-plane/src/state/resources.ts) mask sensitive values. Approved consumers can fetch individual current sensitive outputs with audit. A CI token cannot fetch sensitive details. Reading historical outputs requires raw state permission.
+
+An authenticated runner can preserve a failed checkpoint or `errored.tfstate` for an administrator. Malformed data may retain only a verified size and digests. Diagnostic-only files, empty lineage and oversized projections cannot be adopted. Transport failures and request-size rejection may leave no usable evidence.
+
+Verify termination and account for issued credentials before resolving an interruption. Require an owner for bootstrap and a workspace admin or owner otherwise. The operator can adopt a matching usable checkpoint, reconcile without moving the head, or explicitly accept the warning and request a fresh manual plan. Bind the decision to the interrupted receipt and reviewed head. A retry has a new run ID and cannot resume the old apply.
+
+Adoption and rollback require a reason, an expected head and an exclusive maintenance lock. Check lineage, preserve the source and rewrite only the root serial to `max(head.maxSerial, source.serial) + 1`. Publish a new version through the same write path.
+
+## 6. Key custody and authenticated storage
+
+### 6.1 Trust boundary
+
+The [installer](../../infra/bootstrap/README.md#provision-the-service) escrows a 32-byte X-Wing private seed in canonical standard Base64. The deployed control plane reads `PQ_KEK_PRIV_V1` from Secrets Store. Retain a separately verified offline copy and its fingerprint outside Terraform state. Keep the transfer signing secret separate.
+
+Anyone who can replace the bound Worker can arrange to read state. A holder of the seed and bucket access can decrypt objects. The seed can also authenticate new envelopes. Restrict escrow access to trusted recovery operators. A bucket reader alone can see names, sizes, digests and wrapped keys. A bucket administrator can delete data or restore an older set of objects. Independent proof of the latest head is essential.
+
+A bootstrap plan has read-only Terroir management authority. Its Terraform state can still contain a Cloudflare infrastructure write token. Trust merged bootstrap code at that level. The default disables speculative plans and requires owner approval for apply. Keep release credentials outside the runner.
+
+### 6.2 Envelope format
+
+Use the same [crypto implementation](../../packages/crypto/src/index.ts) online and offline. The [recovery tests](../../apps/cli/src/recovery.test.ts) include a published X-Wing draft-09 vector. The suite is `v=1`, `kem=X-Wing-MLKEM768-X25519`, `aead=A256GCM`, `pqKekId=v1`.
+
+* Generate a fresh random 32-byte data key. Encapsulate with `@noble/post-quantum` using the public key derived from the seed. Web Crypto AES-256-GCM wraps the data key with the shared secret.
+* The binding is a JSON string. For objects it encodes `["object", mode, bucket, key, size, sha256]`. For secrets it encodes `["secret", context]`. Wrap additional authenticated data is the UTF-8 JSON encoding of `["terroir:pq-wrap", suite, binding, kemCtB64]`.
+* Derive a separate 32-byte writer key with HKDF-SHA-256 from the seed and info `terroir:writer:v1`. HMAC-SHA-256 authenticates the JSON encoding of `[suite, binding, kemCtB64, wrapIvB64, wrappedKeyB64]`. Anyone with a public key can encapsulate. The writer MAC protects against forged envelopes. Check the suite and MAC before decapsulation.
+* The wrapped record contains the suite fields and canonical Base64 fields `kemCtB64`, `wrapIvB64`, `wrappedKeyB64` and `macB64`. Their decoded sizes are 1,120, 12, 48 and 32 bytes respectively. Preserve field order when encoding authenticated tuples and the suite object.
+
+For [sensitive variables](../../apps/control-plane/src/variables/values.ts), bind the parent and variable ID with `var:<workspace>:<variable>` or `varset-var:<set>:<variable>`. [Run overrides](../../apps/control-plane/src/runs/admission.ts) bind the run ID. Encrypt the payload under the data key with a separate random IV and the binding as additional authenticated data. Persist `{wrapped, iv, ciphertext}`. A metadata-only edit preserves a sensitive value. Ordinary variable values can be plaintext.
+
+### 6.3 R2 object protocol
+
+[Artifact storage](../../apps/control-plane/src/artifacts.ts) uses native [R2 SSE-C](https://developers.cloudflare.com/r2/examples/ssec/) for deployed payloads. Each raw file, projection, archive index, log chunk, commit marker and audit segment has its own key. State uses the physical `STATE_BUCKET_NAME` in the binding. The other two buckets use the literal binding names `ARTIFACTS_BUCKET` and `AUDIT_BUCKET`.
+
+1. Create `<key>.pqkey.json` conditionally with `etagDoesNotMatch: "*"`. This readable sidecar contains `mode`, `bucket`, `key`, `size`, lowercase `sha256` and `wrapped`. It must be durable before the encrypted payload. A retry authenticates the winning sidecar and reuses its key only for the exact same content.
+2. Create the body conditionally with `ssecKey` and a SHA-256 checksum. Check the returned size and key MD5. MD5 serves protocol compatibility and key identification. SHA-256 binds content to the authenticated envelope.
+3. Read using the expected object identity. Verify length and digest. For native streamed reads compare R2's stored SHA-256 against the authenticated sidecar before releasing the stream. Fail closed on an unexpected envelope, a body without a sidecar or conflicting content.
+
+Local loopback emulation uses the separate `local-aes-gcm` mode. Large local objects use encrypted blocks and a manifest. Local success cannot establish native SSE-C or S3 interoperability. Use the [cold restore rehearsal](../../apps/cli/README.md#rehearse-a-cold-restore) for that check.
+
+### 6.4 Key lifetime
+
+There is one supported seed generation. Rotation is deferred. Replacing the secret in place would prevent the service from authenticating prior envelopes or reading their contents. Retain all sidecars and escrow for as long as any dependent data must remain recoverable.
+
+### 6.5 Offline recovery
+
+Follow the [operator runbook](../../apps/cli/README.md) and use the [read-only CLI](../../apps/cli/src/recovery.ts) when the control plane is unavailable.
+
+1. Fence writers independently. Verify runner termination and outstanding credentials. `--writers-fenced` records the operator's assertion. The CLI cannot enforce it.
+2. Supply the independently proven version ID and SHA-256, the verified seed in a private file and bucket-scoped read-only R2 S3 credentials. The default size limit is 95 MiB plus 16 bytes for serial growth. For larger states, pass the trusted limit used when writing that version as `--max-body-bytes`.
+3. Inventory the workspace across listing pages. Every committed version must belong to a continuous predecessor chain ending at the proven head. Match checkpoint receipts to their markers. Other candidates require authenticated refusal or abort evidence. Stop on an unexplained upload, missing marker, gap or conflicting receipt. Never manufacture a marker or choose the largest serial.
+4. Stream the head into a private temporary file. Verify length, SHA-256, MD5, state format, lineage and serial before linking it to a new `0600` path. This verifies the selected payload. A full historical integrity check and restoration of the databases are separate operations.
+5. Keep the verified copy intact. Repair on a separate local backend. Compare the repaired state with the live destination under a fence. Use a normal locked import or push for a populated destination. Verify a zero-diff plan before reopening writes. Revoke emergency credentials and record the recovery without secrets.
+
+## 7. Retention and audit
+
+### 7.1 Expiry, cleanup and evidence
+
+Check a deadline when exercising authority. Physical cleanup can happen later. [Alarms](https://developers.cloudflare.com/durable-objects/api/alarms/) can be retried, so durable work must be safe to repeat. A timer alone cannot prove that a writer stopped.
+
+| Record | Lifetime and cleanup |
+| --- | --- |
+| Login codes and tokens | [PKCE codes](../../apps/control-plane/src/identity/oauth.ts) last 60 seconds and are single use. CLI login issues a 90-day user token. A later authorization removes expired codes. Token expiry or revocation invalidates access independently of row cleanup. |
+| CI and management tokens | [CI policy](../../packages/oidc/src/index.ts) caps issuance at 900 seconds. Keep a consumed GitHub JTI hash through the upstream expiry plus 60 seconds. Exchange removes expired replay rows and expired CI and management tokens. Bootstrap management requires the live phase. RunDO revokes its token on settlement. A timeout plus five minutes bounds its lifetime. |
+| Admission and approvals | Observation renews a waiting claim for 24 hours. Approval defaults to seven days and is configurable from one to 30. Unused grants can expire. A dispatched attempt requires settlement. Reject first delivery at 65 days. Retain closed receipts for 66 days before lazy cleanup. |
+| Configuration versions | Reservation expires 15 minutes after creation. Automatic dispatch expires separately 15 minutes after upload acceptance. Repair the published manifest even after dispatch expires. The run retention timer leaves configuration archives and indexes intact. |
+| Run logs and plan artifacts | [RunDO](../../apps/control-plane/src/runs/actor.ts) measures `RUN_RETENTION_DAYS` from the terminal timestamp, default 30 days. At expiry, after publishing the terminal result, mark the run expired. Remove indexed log chunks in batches of 50. Delete the plan, JSON plan and provider lock for the plan receipt. Remove their sidecars too. Keep run metadata, active references and recovery evidence, including interrupted runs with an authorized retry. |
+| State and audit | Retain indefinitely, including version indexes, staged evidence, aborts, markers, receipts and sidecars. Never apply a blanket age rule to a bucket. |
+
+### 7.2 Audit publication
+
+The [request middleware](../../apps/control-plane/src/index.ts) records a durable intent before an authenticated API mutation. Run actions use RunDO's own outbox. [AuditSinkDO](../../apps/control-plane/src/events.ts) moves the intent to pending with the HTTP outcome in one transaction. An intent still open after five minutes becomes `unknown`. A lost acknowledgement cannot safely be classified as failure. Use the underlying resource and its receipt to determine the result.
+
+Producers replay stable event IDs for state publication and run decisions. The sink checks pending IDs and archived receipts. It schedules the first flush after five seconds. Before external I/O it seals a batch of up to 100 events by sequence number and arms a 60-second retry. New events cannot change the bytes in a sealed batch. Write the encrypted JSON array to `audit/v1/<16-digit-segment>.json` and stable-ID receipts to `audit/receipts/v1/<sha256-of-event-id>`. Only then advance the archive cursor and delete that batch in one transaction. An R2 outage leaves the sealed work available for retry.
+
+`GET /api/internal/audit` requires `audit:read`. A page spans pending events and up to five archived segments, returning at most 50 events. Keep tokens, request bodies, signed URLs and state out of audit details and free-text reasons.
+
+For validation, use the [property and fault models](../sprint/testing.md#property-and-fault-models) and [state integration histories](../../tests/state/check.ts). Record the environment and evidence for each milestone. Use a deployed rehearsal to verify native encryption and recovery across the Workers and S3 APIs.
