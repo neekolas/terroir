@@ -6,7 +6,7 @@ import type { Phase, PhaseOptions, PhaseResult } from "@terroir/runner-port";
 import { fail, id, run, workspace, type Env, type Principal, type Row } from "../platform";
 import { getObject, putObject } from "../artifacts";
 import { getWorkspace } from "../directory";
-import { can } from "../identity";
+import { can, canContinue } from "../identity";
 
 export interface Configuration {
   id: string;
@@ -85,6 +85,15 @@ export function acceptsCaller(r: RunRecord, p: Principal) {
   return p.kind !== "ci" || (r.creator.kind === "ci" && p.id === r.creator.id);
 }
 
+// A job may end while a plan waits for a person. Its short-lived bearer can
+// expire, but its rule revision, project and authorized scope must still match.
+export async function ciAdmissionCurrent(env: Env, r: RunRecord) {
+  return (
+    r.creator.kind !== "ci" ||
+    canContinue(env, r.creator, r.planOnly ? "plan" : "queue", r.workspaceId)
+  );
+}
+
 export function tryTransition(r: RunRecord, event: RunEvent) {
   const next = nextRun(r, event);
   if (!next) return false;
@@ -149,7 +158,11 @@ export async function livePhase(
   // The runner calls this after cold start and immediately before Terraform.
   // Never prevent a running apply from reporting its checkpoints on a move.
   const r = await activeRun(env, workspaceId, runId, phase, receiptId);
-  return !!r && (phase !== "apply" || (await triggerApprovalCurrent(env, r)));
+  return (
+    !!r &&
+    (await ciAdmissionCurrent(env, r)) &&
+    (phase !== "apply" || (await triggerApprovalCurrent(env, r)))
+  );
 }
 
 async function activeRun(
