@@ -25,6 +25,7 @@ const invalid = (): never => fail(422, "Invalid Terraform v4 state");
 // response even when a large state consists almost entirely of outputs.
 export const MAX_OUTPUTS = 2 * 1024 * 1024;
 const MAX_OUTPUT_TOKENS = 150_000;
+const maxPackedLength = 8192;
 
 class Resource {
   fields: Row = Object.create(null);
@@ -99,7 +100,7 @@ export class StateScan {
     packStrings: false,
     streamNumbers: false,
     maxDepth: 128,
-    maxPackedLength: 8192,
+    maxPackedLength,
   }) as (text: string | typeof none) => ReturnType<ReturnType<typeof jsonParser>>;
   private depth = 0;
   private field = "";
@@ -121,6 +122,10 @@ export class StateScan {
     return this.purpose === "recovery" || this.purpose === "checkpoint";
   }
   private token(t: Token) {
+    // The parser checks partial keys and numbers only between input chunks.
+    // Completed tokens must obey the same limit regardless of packet splits.
+    if ((t.name === "keyValue" || t.name === "numberValue") && t.value.length > maxPackedLength)
+      fail(413, "State key or number too large");
     const depth = this.depth;
     if (t.name === "startArray" || t.name === "startObject") this.depth++;
     if (t.name === "endArray" || t.name === "endObject") this.depth--;

@@ -269,7 +269,7 @@ async function restore(c: Ctx, id: string, staged: boolean) {
     workspaceId: ws,
     reason: why,
     receiptId: source.receiptId,
-    expectedHeadId,
+    headId: expectedHeadId,
   });
   const ticket = await stub.reserve({
     workspaceId: ws,

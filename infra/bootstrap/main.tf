@@ -39,12 +39,12 @@ variable "installation" {
       can(regex("^[^@ ]+@[^@ ]+$", var.installation.owner_email)),
       var.installation.max_body_bytes <= var.installation.verified_body_limit_bytes,
       var.installation.max_body_bytes > 0 && floor(var.installation.max_body_bytes) == var.installation.max_body_bytes,
-      var.installation.run_retention_days >= 1 && floor(var.installation.run_retention_days) == var.installation.run_retention_days,
+      var.installation.run_retention_days >= 1 && var.installation.run_retention_days <= 36500 && floor(var.installation.run_retention_days) == var.installation.run_retention_days,
       var.installation.max_apply_minutes >= 1 && var.installation.max_apply_minutes <= 1440 && floor(var.installation.max_apply_minutes) == var.installation.max_apply_minutes,
       var.installation.approval_timeout_days >= 1 && var.installation.approval_timeout_days <= 30 && floor(var.installation.approval_timeout_days) == var.installation.approval_timeout_days,
       length(trimspace(var.installation.idp_id)) > 0,
     ])
-    error_message = "Use a unique lowercase prefix, valid IDs, organization slug, lowercase hostnames and an owner email. Set positive integer limits and verify every hop before increasing the body limit."
+    error_message = "Use a unique lowercase prefix, valid IDs, organization slug, lowercase hostnames and an owner email. Set retention to 1–36500 days, apply to 1–1440 minutes and approval to 1–30 days. Use whole numbers and verify every hop before increasing the request limit."
   }
 }
 

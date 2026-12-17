@@ -15,6 +15,7 @@ const version = /^sv-[a-zA-Z0-9_-]+$/;
 const digest = /^[0-9a-f]{64}$/;
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const maxMetadata = 8192;
+const maxPackedLength = 8192;
 const defaultMaxBody = 95 * 1024 * 1024;
 // A rollback can replace a one-digit serial with a safe integer of up to 16 digits.
 const serialGrowth = 16;
@@ -68,7 +69,7 @@ async function* verifiedState(body: AsyncIterable<Uint8Array>, head: Marker) {
     packStrings: false,
     streamNumbers: false,
     maxDepth: 128,
-    maxPackedLength: 8192,
+    maxPackedLength,
   }) as (text: string | typeof none) => ReturnType<TokenSource>;
   const seen = new Set<string>();
   let field = "";
@@ -81,6 +82,8 @@ async function* verifiedState(body: AsyncIterable<Uint8Array>, head: Marker) {
     const tokens = parse(text);
     if (tokens === none) return;
     for (const t of getManyValues(tokens)) {
+      if ((t.name === "keyValue" || t.name === "numberValue") && t.value.length > maxPackedLength)
+        mismatch();
       const level = depth;
       if (t.name === "startObject" || t.name === "startArray") depth++;
       if (t.name === "endObject" || t.name === "endArray") depth--;
