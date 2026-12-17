@@ -8,7 +8,7 @@ import { registerVariables } from "./variables";
 import { registerRuns } from "./runs";
 import { registerRunner } from "./runner";
 import { registerGateway } from "./gateway";
-import { registerEvents, audit } from "./events";
+import { registerEvents, beginMutation, finishMutation } from "./events";
 import { registerAutomation, tick } from "./automation";
 
 export { ProjectDO } from "./directory";
@@ -81,26 +81,26 @@ app.use("*", async (c, next) => {
     c.set("principal", principal);
   }
   c.set("db", c.env.DB.withSession("first-primary"));
+  const route = routePath(c, -1);
+  // Run decisions have their own transactional outbox in RunDO.
+  const intent =
+    mutation &&
+    protectedRoute &&
+    route.startsWith("/api/") &&
+    route !== "/api/v2/runs/:id/actions/:action"
+      ? await beginMutation(c, route)
+      : null;
   await next();
   if (c.res.status === 101) return;
-  if (mutation && protectedRoute && c.res.ok) {
-    const route = routePath(c, -1);
-    const target =
-      Object.values(c.req.param() as Record<string, string>).find((x) =>
-        /^[a-z]+-[a-z0-9_-]+$/i.test(x),
-      ) ?? c.env.ORG_NAME;
-    await audit(c.env, c.var.principal, c.req.method + " " + route, target, {
-      status: c.res.status,
-    });
-  }
+  if (intent) await finishMutation(c.env, intent, c.res.status);
   c.header("Cache-Control", "no-store");
   c.header("Referrer-Policy", "no-referrer");
   c.header("X-Content-Type-Options", "nosniff");
 });
 app.get("/api/internal/session", async (c) => {
-  const { name, id, kind, email, owner } = c.var.principal;
+  const { name, id, kind, email, owner, orgRole } = c.var.principal;
   return c.json({
-    principal: { id, name, email, owner, kind },
+    principal: { id, name, email, owner, orgRole, kind },
     organization: c.env.ORG_NAME,
     bootstrap: await bootstrapStatus(c.env),
   });

@@ -1,7 +1,8 @@
+import { sha256Hex } from "@terroir/crypto";
 import { DurableObject } from "cloudflare:workers";
 import { getObject, putObject } from "./artifacts";
 import { revalidate, requirePermission } from "./identity";
-import { fail, id, type Env, type App, type Principal, type Row } from "./platform";
+import { fail, id, type Env, type Ctx, type App, type Principal, type Row } from "./platform";
 
 type Event = {
   id: string;
@@ -28,6 +29,9 @@ export async function audit(
   const safe: Row = {};
   for (const key of [
     "workspaceId",
+    "retryId",
+    "staged",
+    "aux",
     "runId",
     "receiptId",
     "serial",
@@ -73,6 +77,39 @@ export async function audit(
     await hub(env)
       .notify()
       .catch(() => console.warn("Live update unavailable"));
+}
+
+// Hono restores the middleware route index on return. Resolve the matched
+// template against the canonical path now, without capturing query or body.
+export async function beginMutation(c: Ctx, route: string) {
+  const parts = c.req.path.split("/");
+  let target = c.env.ORG_NAME;
+  for (const [i, name] of route.split("/").entries()) {
+    if (!name.startsWith(":") || /^:(action|kind|phase|provider)\b/.test(name)) continue;
+    const value = parts[i] ?? "";
+    if (/^[\w.~-]{1,256}$/.test(value)) target = value;
+  }
+  const event = {
+    id: id("evt"),
+    at: new Date().toISOString(),
+    actor: c.var.principal.id,
+    action: c.req.method + " " + route,
+    target,
+    details: {},
+  };
+  await sink(c.env).begin(event);
+  return event.id;
+}
+
+export async function finishMutation(env: Env, eventId: string, status: number) {
+  // The intent is durable even if acknowledgement is lost. Never replace a
+  // successful, one-time credential response with a retryable audit error.
+  try {
+    await sink(env).finish(eventId, status);
+    if (status >= 200 && status < 300) await hub(env).notify();
+  } catch {
+    console.warn("Mutation acknowledgement unavailable", eventId);
+  }
 }
 
 // A socket advertises only that a fresh, permission-filtered snapshot is
@@ -131,6 +168,11 @@ function objectKey(segment: number) {
   return "audit/v1/" + String(segment).padStart(16, "0") + ".json";
 }
 
+const encoder = new TextEncoder();
+function receiptKey(eventId: string) {
+  return "audit/receipts/v1/" + sha256Hex(encoder.encode(eventId));
+}
+
 // Seal a batch before leaving SQLite. The same exact bytes are written on
 // every alarm retry, even if more events arrived while R2 was unavailable.
 export class AuditSinkDO extends DurableObject<Env> {
@@ -139,35 +181,82 @@ export class AuditSinkDO extends DurableObject<Env> {
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS pending(seq INTEGER PRIMARY KEY, event_id TEXT UNIQUE, body TEXT NOT NULL)",
     );
+    ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS intents(event_id TEXT PRIMARY KEY, started INTEGER NOT NULL, body TEXT NOT NULL)",
+    );
   }
-  async record(event: Event) {
-    const { sql, kv } = this.ctx.storage;
-    if (!kv.get("seen:" + event.id)) {
-      this.ctx.storage.transactionSync(() => {
-        const seq = (kv.get<number>("last") ?? 0) + 1;
-        sql.exec("INSERT INTO pending VALUES(?,?,?)", seq, event.id, JSON.stringify(event));
-        kv.put("last", seq);
-        kv.put("seen:" + event.id, true);
-        kv.put("event:" + seq, event.id);
-        const old = kv.get<string>("event:" + (seq - 10000));
-        if (old) {
-          kv.delete("seen:" + old);
-          kv.delete("event:" + (seq - 10000));
-        }
-      });
-    }
+  private async arm() {
     if ((await this.ctx.storage.getAlarm()) === null)
       await this.ctx.storage.setAlarm(Date.now() + 5000);
   }
+  private append(event: Event) {
+    const { sql, kv } = this.ctx.storage;
+    const seq = (kv.get<number>("last") ?? 0) + 1;
+    sql.exec("INSERT INTO pending VALUES(?,?,?)", seq, event.id, JSON.stringify(event));
+    kv.put("last", seq);
+  }
+  async begin(event: Event) {
+    await this.arm();
+    this.ctx.storage.sql.exec(
+      "INSERT INTO intents VALUES(?,?,?)",
+      event.id,
+      Date.now(),
+      JSON.stringify(event),
+    );
+  }
+  finish(eventId: string, status: number | "unknown") {
+    this.ctx.storage.transactionSync(() => {
+      const [row] = this.ctx.storage.sql
+        .exec<{ body: string }>("DELETE FROM intents WHERE event_id=? RETURNING body", eventId)
+        .toArray();
+      if (row) this.append({ ...JSON.parse(row.body), details: { status } });
+    });
+  }
+  async record(event: Event) {
+    const { sql, kv } = this.ctx.storage;
+    await this.arm();
+    if (event.id.includes(".")) {
+      // Producers replay these IDs until acknowledged. Once a batch is
+      // archived, its receipts live as long as the events, outside SQLite.
+      for (;;) {
+        if (sql.exec("SELECT 1 FROM pending WHERE event_id=?", event.id).toArray().length) return;
+        const archived = kv.get<number>("archived");
+        const receipt = await getObject(this.env, this.env.AUDIT_BUCKET, receiptKey(event.id));
+        if (receipt) {
+          if (new TextDecoder().decode(receipt) !== event.id) throw Error("Audit receipt mismatch");
+          return;
+        }
+        if (kv.get<number>("archived") !== archived) continue;
+        if (sql.exec("SELECT 1 FROM pending WHERE event_id=?", event.id).toArray().length) return;
+        break;
+      }
+    }
+    this.ctx.storage.transactionSync(() => this.append(event));
+    await this.arm();
+  }
   async alarm() {
     const { sql, kv } = this.ctx.storage;
+    // An interrupted HTTP request may have committed. Preserve that fact
+    // without guessing an outcome or retaining a token, payload or query.
+    for (const row of sql
+      .exec<{ event_id: string }>(
+        "SELECT event_id FROM intents WHERE started<=? LIMIT 100",
+        Date.now() - 300000,
+      )
+      .toArray())
+      this.finish(row.event_id, "unknown");
+    const hasIntents = () => sql.exec("SELECT 1 FROM intents LIMIT 1").toArray().length > 0;
+    if (hasIntents()) await this.ctx.storage.setAlarm(Date.now() + 5000);
     const next = (kv.get<number>("archived") ?? 0) + 1;
     const high =
       kv.get<number>("sealed") ??
       Math.min((kv.get<number>("start") ?? 0) + 100, kv.get<number>("last") ?? 0);
     if (!high) return;
     const rows = sql
-      .exec<{ body: string }>("SELECT body FROM pending WHERE seq<=? ORDER BY seq DESC", high)
+      .exec<{ body: string; event_id: string }>(
+        "SELECT body,event_id FROM pending WHERE seq<=? ORDER BY seq DESC",
+        high,
+      )
       .toArray();
     if (!rows.length) return;
     kv.put("sealed", high);
@@ -175,6 +264,15 @@ export class AuditSinkDO extends DurableObject<Env> {
     await this.ctx.storage.setAlarm(Date.now() + 60000);
     const bytes = new TextEncoder().encode("[" + rows.map((r) => r.body).join(",") + "]");
     await putObject(this.env, this.env.AUDIT_BUCKET, objectKey(next), bytes);
+    for (const { event_id } of rows) {
+      if (event_id.includes("."))
+        await putObject(
+          this.env,
+          this.env.AUDIT_BUCKET,
+          receiptKey(event_id),
+          encoder.encode(event_id),
+        );
+    }
     this.ctx.storage.transactionSync(() => {
       sql.exec("DELETE FROM pending WHERE seq<=?", high);
       kv.put("archived", next);
@@ -182,6 +280,7 @@ export class AuditSinkDO extends DurableObject<Env> {
       kv.delete("sealed");
     });
     if ((kv.get<number>("last") ?? 0) > high) await this.ctx.storage.setAlarm(Date.now() + 1000);
+    else if (hasIntents()) await this.ctx.storage.setAlarm(Date.now() + 5000);
     else await this.ctx.storage.deleteAlarm();
   }
   async page(before?: string) {

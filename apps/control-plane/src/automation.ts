@@ -33,6 +33,7 @@ interface Schedule {
   pending_kind: "scheduled" | "drift" | null;
   pending_run: string | null;
   checked: number;
+  run_checked: number | null;
   revision: number;
 }
 const schedules =
@@ -99,7 +100,7 @@ async function save(c: Ctx) {
   const [updated] = await db.batch([
     db
       .prepare(
-        "UPDATE schedules SET cron=?,scheduled_cron=?,auto_apply=?,paused=?,failures=CASE WHEN paused AND NOT ? THEN 0 ELSE failures END,revision=revision+1,checked=unixepoch() WHERE workspace_id=? AND revision=? AND pending_slot IS NULL",
+        "UPDATE schedules SET cron=?,scheduled_cron=?,auto_apply=?,paused=?,failures=CASE WHEN paused AND NOT ? THEN 0 ELSE failures END,revision=revision+1,checked=unixepoch(),run_checked=unixepoch() WHERE workspace_id=? AND revision=? AND pending_slot IS NULL",
       )
       .bind(v.cron, v.scheduledCron, +v.autoApply, +v.paused, +v.paused, s.id, s.revision),
     db
@@ -351,11 +352,16 @@ export async function tick(env: Env, at: number) {
   const due = await db
     .prepare(
       schedules +
-        " AND NOT w.bootstrap AND (s.pending_slot IS NOT NULL OR (NOT s.paused AND (w.assessments_enabled OR s.scheduled_cron IS NOT NULL))) ORDER BY s.checked LIMIT 200",
+        " AND NOT w.bootstrap AND (s.pending_slot IS NOT NULL OR (NOT s.paused AND (w.assessments_enabled OR s.scheduled_cron IS NOT NULL))) ORDER BY s.scanned,w.id LIMIT 200",
     )
     .all<Schedule>();
   for (const s of due.results) {
     try {
+      // Rotate even a busy workspace out of the front of the scan.
+      await db
+        .prepare("UPDATE schedules SET scanned=max(scanned,?) WHERE workspace_id=?")
+        .bind(now, s.id)
+        .run();
       if (s.pending_run) {
         // Completion can win the race with dispatch saving pending_run.
         // A compact terminal record remains available after log retention.
@@ -372,19 +378,31 @@ export async function tick(env: Env, at: number) {
         continue;
       }
       if (!s.pending_slot) {
+        const runChecked = s.run_checked ?? s.checked;
         const drift = s.enabled ? next(s.cron, s.checked) : Infinity;
-        const scheduled = s.scheduled_cron ? next(s.scheduled_cron, s.checked) : Infinity;
+        const scheduled = s.scheduled_cron ? next(s.scheduled_cron, runChecked) : Infinity;
         const time = Math.min(drift, scheduled);
-        if (time <= now && (await workspace(env, s.id).busy())) continue;
-        const kind = time > now ? null : scheduled <= drift ? "scheduled" : "drift";
-        const slot = kind ? String(time) : null;
+        if (time > now || (await workspace(env, s.id).busy())) continue;
+        const kind = scheduled <= drift ? "scheduled" : "drift";
+        // Include the kind so a late completion cannot release the other
+        // claim for the same minute. Advance only to the slot we own.
+        const slot = kind + ":" + time;
         const claim = await db
           .prepare(
-            "UPDATE schedules SET checked=?,pending_slot=?,pending_kind=? WHERE workspace_id=? AND revision=? AND checked=? AND checked<? AND pending_slot IS NULL",
+            "UPDATE schedules SET checked=?,run_checked=?,pending_slot=?,pending_kind=? WHERE workspace_id=? AND revision=? AND checked=? AND coalesce(run_checked,checked)=? AND pending_slot IS NULL",
           )
-          .bind(now, slot, kind, s.id, s.revision, s.checked, now)
+          .bind(
+            kind === "drift" ? time : s.checked,
+            kind === "scheduled" ? time : runChecked,
+            slot,
+            kind,
+            s.id,
+            s.revision,
+            s.checked,
+            runChecked,
+          )
           .run();
-        if (!claim.meta.changes || !slot || !kind) continue;
+        if (!claim.meta.changes) continue;
         s.pending_slot = slot;
         s.pending_kind = kind;
       }

@@ -13,6 +13,7 @@ export interface Principal {
   email?: string;
   kind: "user" | "team" | "organization" | "ci" | "boot" | "management" | "executor";
   owner: boolean;
+  orgRole?: "owner" | "admin" | "member";
   tokenId?: string;
   workspaceId?: string;
   scope?: string;
