@@ -44,6 +44,8 @@ node "$bootstrap" status "$platform"
 
 Expect `managed`. Terraform 1.17.3 gives the empty destination a new lineage at serial 1. The installer requires one finalized version with its recovery marker published. It compares state contents, allowing the new identity and unordered check maps. The private `migration.json` records both lineages, serials and SHA-256 digests plus the cloud version ID.
 
+Expect a `state.force-push` audit entry for this first copy. [Terraform 1.17.3 sends the force flag](https://github.com/hashicorp/terraform/blob/v1.17.3/internal/states/statemgr/migrate.go#L54-L60) after interactive confirmation, even for an empty destination. Check the actor, workspace and serial 1 against the receipt. Stop and investigate any additional force entry before proceeding.
+
 Use the cloud identity from now on. The initial lineage change is specific to this first copy. Test [offline recovery](/operations/backup/) against the verified version before retiring any local backup.
 
 If the infrastructure token stopped working after the organization apply, keep other writers stopped. After verification, follow the [managed token replacement procedure](https://github.com/neekolas/terroir/blob/main/infra/bootstrap/README.md#replace-an-infrastructure-token) before starting a remote run. Preserve the original migration receipt and backup.
