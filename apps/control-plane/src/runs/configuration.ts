@@ -2,16 +2,7 @@ import { extractConfiguration } from "@terroir/runner-port";
 import { getObject, putObject } from "../artifacts";
 import { audit } from "../events";
 import { requirePermission } from "../identity";
-import {
-  ApiError,
-  fail,
-  id,
-  json,
-  type App,
-  type Env,
-  type Principal,
-  type Row,
-} from "../platform";
+import { ApiError, fail, id, json, workspace, type App, type Row } from "../platform";
 import { signedUrl, verifySigned } from "../signed";
 import { deadline, writeConfiguration, acceptConfiguration } from "./configuration-store";
 import {
@@ -26,13 +17,8 @@ import {
 } from "./model";
 import { page, pagination } from "./paging";
 
-export async function configurationResource(env: Env, cv: Configuration, p: Principal) {
-  const remaining = deadline(cv) - Math.floor(Date.now() / 1000);
-  const expired = !cv.digest && remaining <= 0;
-  const uploadUrl =
-    !expired && !cv.digest && cv.creator === p.id
-      ? await signedUrl(env, "PUT", "/configuration-versions/" + cv.id + "/upload", p, remaining)
-      : undefined;
+export function configurationResource(cv: Configuration, uploadUrl?: string) {
+  const expired = !cv.digest && deadline(cv) <= Math.floor(Date.now() / 1000);
   return {
     type: "configuration-versions",
     id: cv.id,
@@ -137,8 +123,10 @@ export function registerConfiguration(app: App) {
     if (speculative && (info.bootstrap || !info.speculativeEnabled || provisional))
       fail(422, "Speculative configuration not permitted");
     const cvId = id("cv") + "-" + ws;
+    const store = workspace(c.env, ws);
     const cv: Configuration = {
       id: cvId,
+      ordinal: await store.reserveConfiguration(),
       workspaceId: ws,
       creator: c.var.principal.id,
       createdAt: new Date().toISOString(),
@@ -150,7 +138,19 @@ export function registerConfiguration(app: App) {
     await writeConfiguration(c.env, cv);
     // This POST just reserved a fresh ID. A subsequent POST gets a new ID.
     await indexReference(c.env, ws, "configurations", cvId, { position: 0 });
-    return json(await configurationResource(c.env, cv, c.var.principal), 201);
+    if (!speculative && !provisional)
+      await store.recordConfiguration({ type: "created", id: cv.id, ordinal: cv.ordinal });
+    // The signed upload URL belongs to this creation response alone.
+    const remaining = deadline(cv) - Math.floor(Date.now() / 1000);
+    if (remaining <= 0) fail(410, "Configuration upload expired");
+    const url = await signedUrl(
+      c.env,
+      "PUT",
+      "/configuration-versions/" + cv.id + "/upload",
+      c.var.principal,
+      remaining,
+    );
+    return json(configurationResource(cv, url), 201);
   });
   app.get(path, async (c) => {
     const ws = c.req.param("ws");
@@ -158,16 +158,14 @@ export function registerConfiguration(app: App) {
     const { offset, limit } = page(c);
     const { ids, total } = await references(c.env, ws, "configurations", offset, limit);
     const list = await Promise.all(
-      ids.map(async (ref) =>
-        configurationResource(c.env, await configuration(c.env, ref), c.var.principal),
-      ),
+      ids.map(async (ref) => configurationResource(await configuration(c.env, ref))),
     );
     return json(list, 200, pagination(offset, limit, total));
   });
   app.get("/api/v2/configuration-versions/:cv", async (c) => {
     const cv = await configuration(c.env, c.req.param("cv"));
     await requirePermission(c, "runs:read", cv.workspaceId);
-    return json(await configurationResource(c.env, cv, c.var.principal));
+    return json(configurationResource(cv));
   });
   app.get("/api/v2/configuration-versions/:cv/download", async (c) => {
     const cv = await configuration(c.env, c.req.param("cv"));

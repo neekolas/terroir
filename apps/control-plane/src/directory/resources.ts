@@ -2,14 +2,15 @@ import { permissions, requirePermission, type visibility } from "../identity";
 import {
   fail,
   json,
+  workspace,
   type Ctx,
   type Env,
   type Permission,
   type Principal,
   type Row,
 } from "../platform";
-import { latestRunId, phaseResource, runResource } from "../runs";
-import { sameActor, stateInfo, stateVersionResource, workspaceOutputs } from "../state";
+import { phaseResource, runResource } from "../runs";
+import { sameActor, stateVersionResource, workspaceOutputs } from "../state";
 import { workspaceVariableRefs } from "../variables";
 import { defaultProject, legacyTag, tagId, type Settings, type Tag } from "./input";
 import { entry, info, select, type Entry } from "./store";
@@ -121,8 +122,11 @@ async function workspaceData(
   browser?: Principal,
 ) {
   const ws = info(row);
-  const { head, locked, holder, reason, manualLockId } = await stateInfo(env, ws.id);
-  const currentRun = allowed.has("runs:read") ? await latestRunId(env, ws.id) : null;
+  const { head, locked, holder, reason, manualLockId, activity } = await workspace(
+    env,
+    ws.id,
+  ).overview(allowed.has("runs:read"));
+  const currentRun = activity?.runId ?? null;
   const holderRef = holder
     ? ref(
         holder.kind === "team" ? "teams" : holder.kind === "executor" ? "runs" : "users",
@@ -142,6 +146,11 @@ async function workspaceData(
       data: head && allowed.has("state:read") ? ref("state-versions", head.id) : null,
     },
     "current-run": { data: currentRun ? ref("runs", currentRun) : null },
+    "current-configuration-version": {
+      data: activity?.configurationId
+        ? ref("configuration-versions", activity.configurationId)
+        : null,
+    },
     "locked-by": { data: holderRef },
     tags: { data: refs(names.map(flatTag)) },
   };
@@ -186,6 +195,7 @@ async function workspaceData(
           ? manualLockId
           : undefined,
       "resource-count": head?.resourceCount ?? 0,
+      "workspace-kpis-runs-count": activity?.runCount,
       "tag-names": names.map((t) => t.key),
       actions: { "is-destroyable": !locked && (head?.resourceCount ?? 0) === 0 && !ws.bootstrap },
       permissions: {
@@ -199,6 +209,7 @@ async function workspaceData(
     },
     relationships: related,
     links: {
+      self: `/api/v2/organizations/${encodeURIComponent(env.ORG_NAME)}/workspaces/${encodeURIComponent(ws.name)}`,
       "self-html": `/app/${encodeURIComponent(env.ORG_NAME)}/workspaces/${encodeURIComponent(ws.name)}`,
     },
   };

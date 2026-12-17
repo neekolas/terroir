@@ -15,6 +15,7 @@ import { can, canContinue } from "../identity";
 
 export interface Configuration {
   id: string;
+  ordinal: number;
   workspaceId: string;
   createdAt: string;
   autoQueue: boolean;

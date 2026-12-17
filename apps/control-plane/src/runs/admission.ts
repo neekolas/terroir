@@ -3,7 +3,6 @@ import { sweepConfigurations } from "./configuration-store";
 import { sealSecret } from "../artifacts";
 import { fail, id, run, workspace, type Env, type Principal, type Row } from "../platform";
 import {
-  read,
   authorize,
   bool,
   configuration,
@@ -133,7 +132,7 @@ export async function prepareRun(
     sealedVariables: variables.length
       ? await sealSecret(env, runId, JSON.stringify(variables))
       : undefined,
-    timestamps: { "pending-at": createdAt },
+    timestamps: { "pending-at": createdAt, "plan-queueable-at": createdAt },
     approvalDays: duration(env.APPROVAL_TIMEOUT_DAYS, 7, 30),
     plan: {
       id: id("receipt") + "-" + Date.now(),
@@ -175,12 +174,9 @@ export async function startRun(
 }
 
 async function findConfiguration(env: Env, ws: string, committedOnly: boolean) {
-  const store = workspace(env, ws);
-  const committed = (await read<string>(store, "committed-configuration")).value;
-  const selected = committedOnly
-    ? committed
-    : ((await read<string>(store, "latest-configuration")).value ?? committed);
-  return selected === null ? null : configuration(env, selected);
+  const heads = await workspace(env, ws).configurationHeads();
+  const selected = committedOnly ? heads.applied : heads.available;
+  return selected ? configuration(env, selected.id) : null;
 }
 
 export async function defaultConfiguration(

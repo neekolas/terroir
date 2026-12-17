@@ -3,7 +3,7 @@ import { fail, workspace, type Env } from "../platform";
 import type { Versioned } from "../records";
 
 type Collection = "runs" | "configurations";
-interface Page {
+export interface Page {
   ids: string[];
   total: number;
 }

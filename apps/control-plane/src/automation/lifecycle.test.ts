@@ -114,7 +114,8 @@ function automationHost(db: DatabaseSync) {
       getByName: () => ({
         busy: () => false,
         beginDelete: () => null,
-        stateInfo: () => ({ locked: false }),
+        overview: () => ({ locked: false, activity: null }),
+        configurationHeads: () => ({ reserved: 0 }),
         readRecord: () => ({ version: 0, value: null }),
         compareAndSet: () => true,
       }),
