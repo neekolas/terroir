@@ -1,0 +1,49 @@
+---
+title: Recover an interrupted apply
+description: Check what changed after an interrupted Terraform apply, choose a safe checkpoint and review a fresh plan before resuming writes.
+---
+
+Open **Runs** in the workspace and select the original run at `/workspaces/<workspace-id>/runs/<run-id>`. Pause other writers, including scheduled runs, upstream triggers and GitHub workflows. Keep them paused until you verify the result.
+
+:::caution[A missing checkpoint proves very little]
+A provider can create a resource before Terraform saves anything. A saved checkpoint can also survive a lost reply. Check the provider’s inventory and activity log even when the state looks unchanged.
+:::
+
+## Identify what is blocking the workspace
+
+| What you see | What to do |
+| --- | --- |
+| GitHub finished and the run awaits approval | Continue with [approval or discard](/runs/approvals/). The job can end while the run waits. |
+| Terraform is still running and needs to stop | Choose **Cancel run** to request a final checkpoint. After 30 seconds an admin can **Force cancel** a run still planning or applying. This can lose the last changes. |
+| A manual workspace lock | Check the holder, reason and lock ID. Ask the holder to **Unlock**. An admin can **Force unlock** a stale lock after verifying the writer has stopped. |
+| **Uncertain apply** | Terroir blocks further writes. Unlocking cannot resolve this incident. Follow the steps below. |
+| The service is unavailable | Keep writers stopped independently and use [offline recovery](/operations/backup/). |
+
+A workspace admin or organization owner can resolve an ordinary incident. Only an organization owner can resolve one in `platform-bootstrap`. State inspection requires state read access. Adoption and reconciliation also require state write access.
+
+## Check the attempt against real resources
+
+1. On **Uncertain apply**, record **Attempt** (the receipt ID), **Checkpoint** (the reviewed state version ID or **None**) and **Last credential expiry** if shown. Check for provider operations still in progress and credentials that outlive the runner.
+2. Choose **Inspect state**. Under **State versions**, select the **Current** serial. Compare **Version**, **Lineage** and **SHA-256** with your records. If **Publication pending** appears, allow publication to finish. Investigate a persistent delay before choosing a checkpoint.
+3. Check **Staged state** for refused writes. Match the receipt to **Attempt** and compare the recorded resources with inventory. For example, if a database exists but its address is absent from current state, look for its exact provider ID in the staged file. Protect every **Download** as plaintext containing secrets.
+
+## Choose one recovery action
+
+| Situation | Action | Result |
+| --- | --- | --- |
+| A staged checkpoint matches this attempt and the actual resources | **Adopt** in **Staged state** | Publishes a new version and unblocks the queue. |
+| Current state is usable, or you have isolated the workspace for manual repair | **Reconcile without retry** on the run | Immediately reopens the queue with saved state unchanged. |
+| You accept the remaining uncertainty and want another plan from this configuration | **Retry with fresh plan** on the run | Creates a new run with auto-apply disabled. Destroy mode, targets, replacements and run variables carry over. |
+
+Adoption requires a verified stop and a nonempty lineage matching any existing head. **Unverified backup** files and checkpoints with oversized outputs cannot be adopted. Preserve useful evidence privately for manual repair. [Restoring an older version](/operations/backup/) is a separate operation for an idle workspace.
+
+Check the displayed checkpoint, enter a reason and type the workspace name. Retry and reconciliation also require acknowledging the risk of duplicate resources, missing state and outstanding credentials. If the executor may still be running, those actions attempt to stop it. They fail if Terroir cannot verify the stop.
+
+## Verify before resuming
+
+- On a conflict or lost reply, reload the original run. Check for **Apply reconciled** or **Open retry** and read the latest checkpoint before acting again.
+- After adoption, verify the new **Current** version. Have an organization admin or owner confirm its `state.committed` event in **Audit log**. Resolve any resources missing from state.
+- Review the retry plan or run `terraform plan` from the initialized ordinary workspace. **Discard** any plan that would duplicate, replace or destroy resources unexpectedly. Use **Confirm & apply** only for reviewed changes.
+- For `platform-bootstrap`, use the [owner verification procedure](/start/migrate/). Speculative plans are disabled by default. Approve token management only for intentional team or organization token changes.
+
+Resume other writers after a fresh plan shows no unexpected changes. Keep a record of the run IDs, checkpoint, inventory checks and decision.
