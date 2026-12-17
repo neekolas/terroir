@@ -1,687 +1,287 @@
-# Architecture 05: Authentication, Granular RBAC, OIDC Workload Identity & R2 Audit Logging
-
-> [Implementation contracts](09-implementation-contracts.md) govern v1 scope, defaults and safety checks. [Stock client behavior](../research/terraform-client-contract.md) governs the wire protocol.
-
-**Document:** `docs/architecture/05-auth-rbac-and-oidc.md`  
-**Status:** Engineering Design (v1.0 Implementation-Ready)  
-**Last Updated:** December 16, 2026  
-**Target Platform:** Cloudflare Workers (`workerd`), SQLite Durable Objects, D1 (Global Read Replication + Sessions), R2, Cloudflare Access, Cloudflare Secrets Store
-
----
-
-## 1. Executive Summary & Security Architecture
-
-`terroir` operates as a self-hosted, single-organization Terraform Cloud control plane with strict separation across four security planes:
-
-1. **Edge & CLI Authentication Plane:** Cloudflare Access provides sole SSO/MFA identity for the Web UI and `/oauth/authorize` via mandatory cryptographic verification of `Cf-Access-Jwt-Assertion` (never relying on `ctx.access` on Static Assets Workers). Path-scoped Bypass rules let the Worker enforce PKCE, bearer credentials or signed GitHub OIDC proof as specified for each [machine route](./09-implementation-contracts.md).
-2. **Bounded Identity & Directory Store (D1 Read Replication + Sessions):** Users, Teams, Organization config, API token SHA-256 hashes (including short-lived 15-min `tfc_ci_` tokens), `github_oidc_trust_rules`, short-lived PKCE auth codes, outbound OIDC provider configs (zero self-hosted OIDC RSA signing keys), and compact directory projections reside in **Cloudflare D1** using `env.DB.withSession(bookmark)` (`first-unconstrained` for low-latency global edge auth reads; `first-primary` for revocations and RBAC mutations) with explicit bookmark propagation (`X-Terroir-D1-Bookmark`).
-3. **Centralized 3-Tier Granular RBAC (`packages/rbac`):** Evaluates permissions across D1 (User → OrgRole + Teams), `ProjectDO` (Team → Project grants), and `WorkspaceDO` (Team → Workspace overrides), enforcing strict `401` vs. `403` vs. `404` responses and broadcasting real-time revocation tombstones via `OrgHubDO`.
-4. **Inbound GitHub OIDC, Managed Outbound OIDC Gateway & Unbounded R2 Audit Plane:** `packages/oidc` implements **Inbound GitHub Actions OIDC verification** (`POST /api/v1/ci/token-exchange` against `https://token.actions.githubusercontent.com/.well-known/jwks` -> 15-min `tfc_ci_` token; full spec in [08-github-actions-and-inbound-oidc.md](./08-github-actions-and-inbound-oidc.md)) and **Outbound STS / RFC 8693 credential exchange codecs** backed 100% by **Cloudflare's Managed OIDC Issuer** (`https://oidc.cloudflare.com/accounts/<ACCOUNT_ID>`, and `/federated` for `federated_credentials`) inside a dedicated isolated **`terroir-oidc-gateway` Worker** (`apps/oidc-gateway/`, `workersDev: false`, zero public routes, private RPC `env.OIDC_GATEWAY`). Zero self-hosted OIDC RSA signing keys or `/.well-known/jwks.json` exist, and raw Cloudflare OIDC JWTs never leave the gateway or enter runner containers. All append-only audit logs stream asynchronously through `AuditSinkDO` to immutable time-partitioned compressed/encrypted JSONL files in **R2** — **never D1**.
-
-```mermaid
-flowchart TB
-    subgraph Clients["Clients & External Callers"]
-        Browser["Web UI (TanStack Start + DB)"]
-        CLI["Stock Terraform CLI (>1.17)<br/>& hashicorp/tfe"]
-        GHA["GitHub Actions<br/>(actions/terroir-auth & terroir-run)<br/>Inbound OIDC RS256 JWT"]
-        CloudIdP["Cloud Verifiers<br/>(AWS STS, GCP WIF)"]
-    end
-
-    subgraph Edge["Cloudflare Edge & Access"]
-        AccessAllow["Cloudflare Access: Allow<br/>/*, /oauth/authorize"]
-        AccessBypass["Cloudflare Access: Bypass<br/>/.well-known/terraform.json, /oauth/token,<br/>/api/* (/api/v2/* + /api/v1/ci/token-exchange)"]
-    end
-
-    subgraph Worker["Control-Plane Worker (workerd · Zero oidc_tokens bindings)"]
-        AuthMW["Auth Middleware<br/>Cf-Access-Jwt-Assertion (JWKS)<br/>6-Tier Bearer Token Hash (incl. tfc_ci_)<br/>GitHub OIDC JWKS Verifier"]
-        RBAC["packages/rbac<br/>3-Tier Policy Resolver"]
-        CredRelay["/internal/tf-credentials/v1/*<br/>tfc_exec_ Loopback Cred Refresh"]
-    end
-
-    subgraph Gateway["Isolated OIDC Gateway Worker (terroir-oidc-gateway)"]
-        OIDCGW["workersDev: false · No Public Routes<br/>Private RPC env.OIDC_GATEWAY<br/>Static oidcToken & federatedCredential<br/>Cloudflare Managed OIDC -> STS Exchange<br/>(Raw JWT NEVER leaves gateway)"]
-    end
-
-    subgraph State["Authoritative State & Actors"]
-        D1[("Cloudflare D1<br/>Global Read Replication<br/>withSession(bookmark)<br/>Users, Teams, Tokens, github_oidc_trust_rules, OIDC Configs")]
-        ProjDO["ProjectDO<br/>Project Grants & VarSets"]
-        WsDO["WorkspaceDO<br/>Workspace Overrides, Locks, State"]
-        RunDO["RunDO & RunnerDO<br/>Phase Token & STS Cred Delivery"]
-        OrgHub["OrgHubDO<br/>Hibernated WS Fan-Out<br/>Revocation Tombstones"]
-        AuditDO["AuditSinkDO<br/>Crash-Safe Batch Buffer"]
-    end
-
-    subgraph Root["Root Secrets & Immutable Archive"]
-        Secrets["Cloudflare Secrets Store<br/>PQ_KEK_PRIV_V1 (X-Wing: ML-KEM-768 + X25519)<br/>Single active slot in v1.0; v1.1 rotation-ready"]
-        R2[("Cloudflare R2<br/>audit/YYYY/MM/DD/HH/*.jsonl.gz<br/>+ SSE-C Encrypted .tfstate")]
-    end
-
-    Browser --> AccessAllow --> AuthMW
-    CLI --> AccessBypass --> AuthMW
-    GHA --> AccessBypass --> AuthMW
-
-    AuthMW <-->|"first-unconstrained /<br/>first-primary + bookmark"| D1
-    AuthMW --> RBAC
-    RBAC --> ProjDO
-    RBAC --> WsDO
-    RBAC -->|"Revocation RPC"| OrgHub
-    CredRelay -->|"Private RPC<br/>mintRunCredentials()"| OIDCGW
-    RunDO -->|"Private RPC<br/>mintRunCredentials()"| OIDCGW
-    OIDCGW <-->|"Exchange 5m CF OIDC JWT<br/>(verified vs oidc.cloudflare.com)"| CloudIdP
-    OIDCGW -.->|"Short-lived STS creds ONLY"| RunDO
-    AuthMW -.->|"Async Audit Events"| AuditDO
-    RBAC -.->|"Async Audit Events"| AuditDO
-    AuditDO -->|"Immutable Write-Once Flush"| R2
-```
-
----
-
-## 2. Identity & Org Config Storage: D1 Global Read Replication + Sessions vs. `OrgDO`
-
-### 2.1 Architectural Decision Record: Why D1 (with Read Replication) Instead of a Single `OrgDO`
-
-In the Noun-per-DO actor model (7 DOs in v1.0: `ProjectDO`, `WorkspaceDO`, `RunDO`, `VariableSetDO`, `RunnerDO`, `OrgHubDO`, `AuditSinkDO`; `RepoDO` for GitHub App webhooks is deferred post-1.0), every high-contention, strongly-serialized domain noun owns its own Durable Object. However, **authentication and org-wide directory lookups** happen on *every single HTTP request* from globally distributed engineers, CI runners, and Terraform CLIs polling `/api/v2/runs/:id` every 1–2 seconds.
-
-| Dimension | **Cloudflare D1 + Global Read Replication (`withSession`)** *(Selected)* | **Single Global `OrgDO` (DO SQLite)** *(Rejected)* |
-| :--- | :--- | :--- |
-| **Global Edge Auth Latency** | **Excellent (~1–5 ms read).** `first-unconstrained` serves `api_tokens`, `users`, and `teams` from the nearest global read replica to the calling Worker isolate. | **Poor for remote regions (+50–250 ms RTT).** Every single `/api/v2/*` request globally must traverse the WAN to the single DO's pinned region for token verification. |
-| **Horizontal Read Throughput** | **High.** Read replicas absorb high-frequency Terraform CLI run-polling (`GET /runs/:id`), UI page loads, and token lookups horizontally. | **Single-threaded bottleneck.** One JS isolate + SQLite instance serializes all auth checks, token lookups, and catalog queries for the entire organization. |
-| **Write Consistency & Revocation** | **Sequential read-your-writes via Sessions.** Using `first-primary` for writes (token revoke, RBAC update) and propagating `session.getBookmark()` via `X-Terroir-D1-Bookmark` guarantees causal consistency across subsequent reads without penalizing unrelated readers. | **Strong linearizable consistency** natively on every read/write without bookmark plumbing. |
-| **Relational Queries & Search** | **Native SQL joins & indexes** for org-wide filtering (e.g., workspace tag search including Terraform 1.16+ uppercase key/value tags, user/team listing, token inventory). | Native SQLite inside DO, but all catalog queries contend with auth reads on the same single thread. |
-| **Storage Ceiling Risk (10 GB)** | **Safe because strictly bounded.** Only low-cardinality org metadata lives in D1 (<50 MB even at 5,000 workspaces and 2,000 users). **Unbounded audit logs, run logs, and state blobs are strictly banned from D1** and live in R2. | Same 10 GB per-DO limit; also requires offloading audit logs and blobs to R2. |
-| **Operational Resilience & Backups** | Built-in **D1 Time Travel** (30-day point-in-time recovery on Paid) and standard SQL migrations. | Requires custom snapshotting/export for point-in-time recovery across DO SQLite. |
-| **Trade-off to Manage** | Must discipline all handlers to propagate `X-Terroir-D1-Bookmark` and use `first-primary` on revocation/RBAC writes and critical security transitions (e.g. PKCE code redemption, `apply` approval). | Zero replication lag logic, at the cost of a global single-point latency & throughput choke point. |
-
-**Verdict:** Use **D1 with Global Read Replication** for bounded identity, token hashes, OIDC configs, and compact directory projections; use **Noun DOs** (`ProjectDO`, `WorkspaceDO`, etc.) as the single-threaded source of truth for mutable resource grants, locks, queues, and live streams; and use **R2** via `AuditSinkDO` for all unbounded append-only audit logs.
-
-### 2.2 D1 Session & Bookmark Propagation Protocol
-
-Every request entering the Control-Plane Worker opens a D1 session via `env.DB.withSession(...)` following [Cloudflare's D1 Read Replication Best Practices](https://developers.cloudflare.com/d1/best-practices/read-replication/):
-
-- **Default Read Path (`first-unconstrained`):** When a request carries no bookmark and performs only read operations (e.g., `GET /api/v2/workspaces/:id`, `GET /api/v2/runs/:id`), open `env.DB.withSession("first-unconstrained")` to execute against the nearest global read replica.
-- **Explicit Bookmark Continuation (`<bookmark>`):** If the request provides a bookmark in the `X-Terroir-D1-Bookmark` HTTP header, the `terroir_d1_bookmark` cookie, or the WebSocket query parameter `?bookmark=...`, open `env.DB.withSession(bookmark)` so the replica guarantees it is caught up to at least that commit sequence before answering.
-- **Security-Critical & Mutation Paths (`first-primary`):** Always open `env.DB.withSession("first-primary")` for:
-  - Token creation, revocation, or expiration updates (`POST/DELETE /api/v2/.../authentication-tokens`)
-  - PKCE authorization code issuance and single-use consumption (`POST /oauth/authorize`, `POST /oauth/token`)
-  - RBAC membership or role changes (User `org_role`, Team memberships, IdP group sync writes)
-  - High-privilege mutating gates (`apply` confirmation, `force-unlock`, `state rollback`, outbound OIDC provider config mutations; and KEK rotation once introduced in v1.1) — ensuring a freshly revoked token or demoted user cannot slip through a stale replica window!
-- **Bookmark Propagation Back to Clients:** After any D1 session executes a query, read `const nextBookmark = session.getBookmark()`. If present:
-  - Set response header `X-Terroir-D1-Bookmark: <nextBookmark>` on all JSON / API responses.
-  - Set cookie `terroir_d1_bookmark=<nextBookmark>; Path=/; HttpOnly; SameSite=Lax; Secure` on Web UI / TanStack Start responses so subsequent SSR navigations and WebSocket upgrades to `OrgHubDO` automatically carry the causal watermark.
-
-```typescript
-// packages/db/session.ts
-export type D1SessionMode = "read" | "write" | "critical-auth";
-
-export interface RequestD1Context {
-  session: D1DatabaseSession;
-  getResponseBookmark(): string | null;
-}
-
-const BOOKMARK_HEADER = "X-Terroir-D1-Bookmark";
-const BOOKMARK_COOKIE = "terroir_d1_bookmark";
-const BOOKMARK_RE = /^[a-zA-Z0-9._:-]{1,256}$/;
-
-export function extractBookmark(request: Request): string | null {
-  const headerVal = request.headers.get(BOOKMARK_HEADER)?.trim();
-  if (headerVal && BOOKMARK_RE.test(headerVal)) return headerVal;
-
-  const urlBookmark = new URL(request.url).searchParams.get("bookmark")?.trim();
-  if (urlBookmark && BOOKMARK_RE.test(urlBookmark)) return urlBookmark;
-
-  const cookieHeader = request.headers.get("Cookie");
-  if (cookieHeader) {
-    for (const part of cookieHeader.split(";")) {
-      const [k, v] = part.trim().split("=");
-      if (k === BOOKMARK_COOKIE && v && BOOKMARK_RE.test(v)) return v;
-    }
-  }
-  return null;
-}
-
-export function openD1Session(
-  db: D1Database,
-  request: Request,
-  mode: D1SessionMode
-): RequestD1Context {
-  const clientBookmark = extractBookmark(request);
-  const constraint: D1SessionBookmark =
-    mode === "write" || mode === "critical-auth"
-      ? "first-primary"
-      : (clientBookmark ?? "first-unconstrained");
-
-  const session = db.withSession(constraint);
-  return {
-    session,
-    getResponseBookmark: () => session.getBookmark() ?? clientBookmark,
-  };
-}
-
-export function attachBookmarkHeaders(
-  headers: Headers,
-  bookmark: string | null,
-  isBrowserRequest: boolean
-): void {
-  if (!bookmark) return;
-  headers.set(BOOKMARK_HEADER, bookmark);
-  if (isBrowserRequest) {
-    headers.append(
-      "Set-Cookie",
-      `${BOOKMARK_COOKIE}=${bookmark}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=300`
-    );
-  }
-}
-```
-
-### 2.3 Bounded D1 Schema (Identity, RBAC Directory, Tokens & OIDC)
-
-Use [02 `4.1](02-actor-state-and-crypto.md) as the only initial migration, then [08 `2.4](08-github-actions-and-inbound-oidc.md). Do not create a parallel identity schema. Resolve API tokens by `token_hash_sha256` and `token_type`. Executor receipts live in the run actors. Bootstrap management credentials have a separate phase-bound scope.
-
-## 3. Cloudflare Access Edge SSO & Cryptographic Verification
-
-### 3.1 Path-Scoped Cloudflare Access Topology
-
-Stock Terraform CLI (`>=1.17.3`) and GitHub Actions CI runners cannot follow interactive HTML SSO redirects, and **Cloudflare Access does not natively verify GitHub Actions OIDC JWTs**. `terraform/bootstrap` configures **reusable Cloudflare Access policies** via `/access/policies` (never legacy inline `reusable: false` policies) attached to path-scoped Access Applications on `tf.<domain>`:
-
-| Path Pattern on `tf.<domain>` | Access Action | Policy Type & Purpose | Worker-Side Verification |
-| :--- | :--- | :--- | :--- |
-| `/*` (Web UI, TanStack Start SSR, static assets, `/ws/*`, `/api/internal/*`) | **Allow** | Reusable Org IdP + MFA / Device Posture policy. | Mandatory cryptographic verification of `Cf-Access-Jwt-Assertion` against `cdn-cgi/access/certs`. |
-| `/oauth/authorize` | **Allow** | Same Reusable Org IdP + MFA policy as Web UI. | Mandatory `Cf-Access-Jwt-Assertion` verification before rendering Wireframe #10 consent or issuing a PKCE auth code. |
-| `/.well-known/*` | **Bypass** | Public Terraform CLI service discovery (`/.well-known/terraform.json` only — zero self-hosted OIDC discovery or JWKS endpoints). | Unauthenticated, strictly read-only, edge-cached. |
-| `/oauth/token` | **Bypass** | CLI loopback PKCE token exchange cannot send browser Access cookies. | Worker enforces single-use 60s code + constant-time PKCE `S256` verification + `redirect_uri` & `client_id` match. |
-| `/api/v1/ci/token-exchange` | **Bypass** | GitHub Actions OIDC exchange for `terroir-auth` and `terroir-run`. | Verify the signed GitHub JWT, reject replay and evaluate workspace trust rules before issuing a short-lived `tfc_ci_` bearer token ([Doc 08](./08-github-actions-and-inbound-oidc.md)). |
-| `/api/v2/*` and `/api/v1/admin/*` | Bypass | Noninteractive clients | Check route-scoped Bearer credentials. |
-| `/signed/*` | Bypass | Signed transfers | Verify path capability and live grant. |
-| `/internal/tf-http-backend/*` | Bypass | Terraform | Basic with scoped phase token over TLS. |
-| `/internal/tf-credentials/*` and `/internal/executor/*` | Bypass | Runner | Phase Bearer and receipt. |
-
-### 3.2 Mandatory `Cf-Access-Jwt-Assertion` Verification (Why `ctx.access` Is Forbidden)
-
-> **Critical Platform Constraint:** On Workers using **Workers Static Assets** (which `terroir` uses for TanStack Start via `@cloudflare/vite-plugin`), Cloudflare's internal asset router sits in front of the user Worker and **does not propagate `ctx.access`**, leaving `ctx.access === undefined`. Likewise, `ctx.access` is not propagated across Service Bindings or Durable Object RPCs. Therefore, **`terroir` MUST NEVER rely on `ctx.access` for authorization.**
-
-Every browser/SSO request must pass through `verifyAccessJwt(request, env)` in `packages/auth/access.ts`:
-
-1. **Extract Token:** Read strictly from the `Cf-Access-Jwt-Assertion` HTTP header (never fall back to unverified identity headers like `Cf-Access-Authenticated-User-Email`, and only inspect the `CF_Authorization` cookie for WebSocket upgrade handshakes where browsers cannot attach custom headers if Access didn't inject the header — still cryptographically verifying the exact same JWT!).
-2. **Parse Header & Validate `alg`:** Reject anything where `header.alg !== "RS256"` or `header.kid` is missing (prevents `alg: none` and HS256 confusion attacks).
-3. **Fetch & Cache JWKS:**
-   - Source: `https://${env.CF_ACCESS_TEAM_DOMAIN}/cdn-cgi/access/certs`
-   - Two-tier cache: in-isolate `Map<kid, CryptoKey>` (TTL 5 min) backed by `caches.default` (TTL 5 min).
-   - **Key Rotation Handling:** If `header.kid` is not found in cache, trigger a single-flight JWKS refresh (rate-limited to at most once every 30 seconds per isolate to prevent `kid`-spray DoS). If still absent, return `401 Unauthorized`.
-4. **Verify Signature & Claims:**
-   - Verify RS256 signature via `crypto.subtle.verify("RSASSA-PKCS1-v1_5", publicKey, sigBytes, signingInputBytes)`.
-   - Assert `payload.iss === "https://" + env.CF_ACCESS_TEAM_DOMAIN` (exact match, no trailing slash).
-   - Assert `Array.isArray(payload.aud) && payload.aud.includes(env.CF_ACCESS_AUD)` (prevents cross-application JWT replay from other Access apps on the same Cloudflare account).
-   - Assert `now <= payload.exp + 30` and `(!payload.nbf || now + 30 >= payload.nbf)`.
-   - Extract `sub` (immutable user ID — primary key in `users.access_sub`), `email`, `name`, and optional `custom` IdP claims.
-5. **User Provisioning & Case-Sensitive Group Sync:**
-   - Look up `users` by `access_sub` via D1 (`read` session).
-   - If user is missing (first login) or `groups_synced_at` is older than 5 minutes:
-     - Read IdP groups from JWT `custom.groups` (preferred when configured in Access OIDC/SAML claims) or call `https://${env.CF_ACCESS_TEAM_DOMAIN}/cdn-cgi/access/get-identity` forwarding `Cookie: CF_Authorization=<jwt>`.
-     - Match groups **case-sensitively** against `team_idp_group_mappings.idp_group_name`.
-     - Upsert `users` and reconcile `team_memberships WHERE source = 'access_group'` inside a `first-primary` D1 batch transaction.
-     - If team memberships changed (especially removals), notify `OrgHubDO.notifyPermissionChanged(...)` immediately.
-   - If `user.disabled_at !== null`, immediately return `401 Unauthorized`.
-
-```typescript
-// packages/auth/access.ts (core verification contract)
-export interface VerifiedAccessIdentity {
-  sub: string;
-  email: string;
-  name?: string;
-  groups: string[];
-  iat: number;
-  exp: number;
-}
-
-export async function verifyAccessJwt(
-  request: Request,
-  env: Pick<Env, "CF_ACCESS_TEAM_DOMAIN" | "CF_ACCESS_AUD" | "MODE">
-): Promise<VerifiedAccessIdentity | null> {
-  const jwt = request.headers.get("Cf-Access-Jwt-Assertion");
-  if (!jwt) return null;
-
-  const parts = jwt.split(".");
-  if (parts.length !== 3) return null;
-
-  const header = decodeJsonSegment<{ alg?: string; kid?: string }>(parts[0]);
-  if (!header || header.alg !== "RS256" || !header.kid) return null;
-
-  const key = await getAccessPublicKey(env.CF_ACCESS_TEAM_DOMAIN, header.kid);
-  if (!key) return null;
-
-  const signingInput = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
-  const signature = base64UrlDecode(parts[2]);
-  const valid = await crypto.subtle.verify(
-    "RSASSA-PKCS1-v1_5",
-    key,
-    signature,
-    signingInput
-  );
-  if (!valid) return null;
-
-  const payload = decodeJsonSegment<Record<string, unknown>>(parts[1]);
-  const now = Math.floor(Date.now() / 1000);
-  const expectedIss = `https://${env.CF_ACCESS_TEAM_DOMAIN}`;
-  const audList = Array.isArray(payload?.aud) ? payload.aud : [payload?.aud];
-
-  if (
-    !payload ||
-    payload.iss !== expectedIss ||
-    !audList.includes(env.CF_ACCESS_AUD) ||
-    typeof payload.sub !== "string" ||
-    typeof payload.exp !== "number" ||
-    now > payload.exp + 30 ||
-    (typeof payload.nbf === "number" && now + 30 < payload.nbf)
-  ) {
-    return null;
-  }
-
-  return {
-    sub: payload.sub,
-    email: String(payload.email ?? ""),
-    name: typeof payload.name === "string" ? payload.name : undefined,
-    groups: extractGroupsFromPayload(payload),
-    iat: Number(payload.iat ?? now),
-    exp: payload.exp,
-  };
-}
-```
-
----
-
-## 4. `terraform login` (`login.v1`) OAuth 2.0 + PKCE Protocol
-
-### 4.1 Remote Service Discovery (`GET /.well-known/terraform.json`)
-
-Served unauthenticated (Cloudflare Access Bypass) with `Content-Type: application/json` and `Cache-Control: public, max-age=300`:
-
-```json
-{
-  "tfe.v2": "/api/v2/",
-  "tfe.v2.1": "/api/v2/",
-  "tfe.v2.2": "/api/v2/",
-  "state.v2": "/api/v2/",
-  "login.v1": {
-    "client": "terraform-cli",
-    "grant_types": ["authz_code"],
-    "authz": "/oauth/authorize",
-    "token": "/oauth/token",
-    "ports": [10000, 10010]
-  }
-}
-```
-
-### 4.2 Authorization & Consent (`GET /oauth/authorize` & `POST /oauth/authorize`)
-
-Protected by Cloudflare Access (**Allow** policy).
-
-1. **Strict Parameter Validation (`GET /oauth/authorize`):**
-   - `response_type` MUST equal `"code"`.
-   - `client_id` MUST equal `"terraform-cli"` (or configured allowlisted CLI client ID).
-   - `code_challenge_method` MUST equal `"S256"` (reject `plain` or omitted).
-   - `code_challenge` MUST match `/^[A-Za-z0-9_-]{43,128}$/`.
-   - `state` MUST be non-empty (`<= 512` chars).
-   - **`redirect_uri` Loopback Pinning:** MUST parse cleanly as URL with `protocol === "http:"`, `hostname` strictly `"127.0.0.1"` or `"localhost"` (or `"[::1]"`), `port` an integer in `[10000, 10010]`, no username/password, and pathname matching `/^\/[A-Za-z0-9/_-]*$/`. Any violation returns HTTP `400 Bad Request` directly (never redirects to an untrusted URI).
-2. **Consent Screen Rendering:**
-   - Verifies `Cf-Access-Jwt-Assertion` and loads user + teams from D1.
-   - Generates a short-lived HMAC-signed CSRF nonce bound to `(user.id, code_challenge, state)` and renders Wireframe #10 (`10-cli-login-device-auth.html`) displaying user email, org role, team badges, target loopback port, and token description/expiry.
-3. **Code Issuance (`POST /oauth/authorize`):**
-   - Re-verifies `Cf-Access-Jwt-Assertion` and CSRF nonce.
-   - If user clicked **Deny**, redirects `302` to `${redirect_uri}?error=access_denied&state=${encodeURIComponent(state)}`.
-   - If user clicked **Authorize CLI**:
-     - Generates 32 random bytes (`crypto.getRandomValues`) encoded as base64url (`rawCode`).
-     - Computes `codeHash = sha256Hex(rawCode)`.
-     - Inserts into D1 `oauth_authorization_codes` using a **`first-primary`** session with `expires_at = now + 60s`.
-     - Redirects `302` to `${redirect_uri}?code=${rawCode}&state=${encodeURIComponent(state)}` with `Cache-Control: no-store`.
-
-### 4.3 Token Exchange (`POST /oauth/token`)
-
-Configured with Cloudflare Access **Bypass** (`application/x-www-form-urlencoded`).
-
-1. **Client ID Extraction (Basic Auth OR Form Body):**
-   - RFC 6749 §2.3.1 & `hashicorp/terraform`'s OAuth2 client may pass `client_id` either inside the form body (`client_id=terraform-cli`) **or** via HTTP Basic Authentication (`Authorization: Basic <base64(client_id:)>` with empty password).
-   - Parse both sources: if both are present and differ, reject with `400 { "error": "invalid_client" }`. If neither is present, reject with `400 { "error": "invalid_client" }`.
-2. **Grant & Field Validation:**
-   - Require `grant_type === "authorization_code"`, non-empty `code`, `code_verifier` (43–128 chars `[A-Za-z0-9._~-]`), and `redirect_uri`.
-3. **Atomic Single-Use Consumption (`first-primary` D1 Session):**
-   - Execute:
-     ```sql
-     DELETE FROM oauth_authorization_codes
-     WHERE code_hash = ?1 AND expires_at > ?2
-     RETURNING user_id, client_id, redirect_uri, code_challenge;
-     ```
-   - If zero rows returned (expired, unknown, or replayed code), emit `auth.cli_login_failed` audit event and return `400 { "error": "invalid_grant" }`.
-4. **Constant-Time PKCE S256 Verification:**
-   - Compute `computedChallenge = base64Url(await crypto.subtle.digest("SHA-256", utf8(code_verifier)))`.
-   - Compare `computedChallenge` vs `row.code_challenge` using `crypto.subtle.timingSafeEqual` (after length check).
-   - Verify exact `row.client_id === clientId` and `row.redirect_uri === redirectUri`.
-   - Verify user is not disabled (`users.disabled_at IS NULL`).
-5. **Mint `tfc_u_` User Token:**
-   - Generate `tfc_u_<ulid>.<base64url(32 random bytes)>`.
-   - Store `SHA-256(fullToken)` in `api_tokens` (`tier = 'user'`, `prefix = 'tfc_u_'`, `expires_at = now + org.default_token_ttl_s`) using the same `first-primary` session.
-   - Emit `auth.cli_login` audit event asynchronously to `AuditSinkDO`.
-   - Return `200 OK` with `Cache-Control: no-store`, `Pragma: no-cache`, and body:
-     ```json
-     {
-       "access_token": "tfc_u_01JFK8...<secret>",
-       "token_type": "bearer"
-     }
-     ```
-   - *(Note: Terraform CLI writes `access_token` directly to `~/.terraform.d/credentials.tfrc.json` and does not request or process refresh tokens.)*
-
----
-
-## 5. 6-Tier API Token Partitioning & Lifecycle
-
-Every bearer token issued by `terroir` uses a fixed, secret-scanner-friendly prefix that partitions blast radius, routing, and authorization semantics before any database query even runs.
-
-### 5.1 Token Format & Prefix Partitioning
-
-**Wire Format:** `<prefix><tokenId>.<secret>`  
-- `<tokenId>`: lowercase Crockford ULID (`at_<ulid>` stripped or 26-char ULID) enabling log correlation without exposing secret material.
-- `<secret>`: 32 bytes (256 bits) from `crypto.getRandomValues`, base64url-encoded (43 chars).
-- **Database Storage:** Only `SHA-256(rawToken)` (hex-encoded) is stored in `api_tokens.token_hash`. Plaintext is returned **once** at creation and never persisted or logged.
-
-| Tier | Prefix | Issuer / Endpoint | Principal Identity | Scope & Privileges | TTL & Revocation |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **1. User Token** | `tfc_u_` | `terraform login` (`/oauth/token`) or `POST /api/v2/users/:id/authentication-tokens` | `user_id` | Inherits live User `org_role` + all User Team memberships → `ProjectDO` + `WorkspaceDO` grants. | Default 90d (org policy); user or org owner can revoke instantly; auto-invalidated if `users.disabled_at` set. |
-| **2. Team Token** | `tfc_t_` | `POST /api/v2/teams/:id/authentication-tokens` (+ legacy `/teams/:id/authentication-token`) | `team_id` (no user) | Inherits **only** that single Team's org flags, `ProjectDO` grants, and `WorkspaceDO` overrides. Cannot manage other teams or user profiles. | Optional/policy expiry; multiple named tokens supported per team; instant revocation. |
-| **3. Organization Token** | `tfc_o_` | `POST /api/v2/organizations/:org/authentication-token` | `org_id` | Org-level automation/CI identity (manages projects, workspaces, teams, variable sets, runs). Cannot bypass audit logging or perform offline KEK deletion. | Optional/policy expiry; single active token per TFE API spec (creating new replaces old atomically). |
-| **4. Short-Lived CI OIDC Token** | `tfc_ci_` | `POST /api/v1/ci/token-exchange` (exchanged from verified GitHub Actions RS256 OIDC JWT; see [Doc 08](./08-github-actions-and-inbound-oidc.md)) | `{ ruleId, repo, ref, workflowRef }` | Strictly pinned to the matched `github_oidc_trust_rules` row's `scope_type` (`org` \| `project` \| `workspace`), `scope_id`, and `permissions_preset` (`read` \| `plan` \| `write` \| `admin`). Used by `actions/terroir-auth` & `actions/terroir-run` to call standard `/api/v2/*` endpoints (`configuration-versions`, `runs`, `plans/:id/json-output`). Cannot mint other tokens or escalate outside its trust rule. | Hard short TTL (**15 minutes** max, `<= 900s`); non-renewable (workflow re-exchanges fresh GitHub OIDC JWT if needed); instantly revocable. |
-| **5. Ephemeral Run Execution Token** | `tfc_exec_` | Minted internally by `RunDO` / `TerraformRunWorkflow` before starting `RunnerDO` container | `{ runId, workspaceId, phase }` | Strictly pinned to single `(runId, workspaceId, phase)`: authenticates stock `terraform` **`backend "http"`** (`GET`/`POST`/`LOCK`/`UNLOCK` against `WorkspaceDO`, which proxies SSE-C encrypted state to R2 — **zero R2 credentials or `ssecKey` ever enter the container**), downloads config tarball, streams `terraform -json` NDJSON logs to `RunDO`, and reads outputs from explicitly shared `remote_state_consumer_ids` workspaces (`data.tfe_outputs`). **Cannot** mutate workspace settings, RBAC, variables, or other workspaces. | Hard TTL = `phaseTimeout + 300s` (max 2h 5m); explicitly revoked by `RunDO` on phase exit or `force-cancel`. |
-| **6. Bootstrap Token** | `tfc_boot_` | Generated once during Day-0 local seed (`terraform/bootstrap` Phase 1) | `bootstrap` | Full initial org/project/workspace/team/OIDC provisioning via `hashicorp/tfe` during Phase 1 → Phase 2 cutover. Blocked from normal runtime workspace applies once cutover completes. | Hard short TTL (2 hours); automatically revoked by `bootstrap` cutover helper upon `platform-bootstrap` state migration. |
-
-### 5.2 Authentication Middleware & Anti-Amplification Rules
-
-1. **Prefix Pre-Filter:** Reject any `Authorization: Bearer <token>` whose prefix is not in `{ tfc_u_, tfc_t_, tfc_o_, tfc_ci_, tfc_exec_, tfc_boot_, tfc_mgmt_ }` before touching D1 (`401 Unauthorized`).
-2. **Hash Lookup + Constant-Time Verification:**
-   - Compute `hash = sha256Hex(rawToken)`.
-   - Query a fresh primary session for the token and current grants. Use `token_hash_sha256`. A client bookmark does not carry independent revocations.
-   - Perform `crypto.subtle.timingSafeEqual(hexToBytes(hash), hexToBytes(row.token_hash_sha256))` as defense-in-depth, then verify `row.revoked_at IS NULL`, `(!row.expires_at || now < row.expires_at)`, and (for `tfc_u_`) `user.disabled_at IS NULL`.
-3. **Debounced `last_used_at` Updates:** Terraform CLI polls `/api/v2/runs/:id` dozens of times per minute. To prevent D1 primary write amplification, only issue a background `ctx.waitUntil(...)` `UPDATE api_tokens SET last_used_at = ? WHERE id = ?` if `row.last_used_at` is null or older than **5 minutes**.
-4. **Instant Revocation:** `DELETE /api/v2/authentication-tokens/:id` writes `revoked_at = now` on `first-primary`, returns the new `X-Terroir-D1-Bookmark`, emits `token.revoked` to `AuditSinkDO`, and notifies `OrgHubDO` if any active session/WS needs teardown.
-
----
-
-## 6. Centralized 3-Tier Granular RBAC (`packages/rbac`)
-
-All REST endpoints (`/api/v2/*`, `/api/internal/*`), TanStack Start server functions, and WebSocket handshakes (`OrgHubDO`, `RunDO`) delegate authorization exclusively to `packages/rbac`. No handler implements ad-hoc permission checks.
-
-> **UI Presentation Note:** While this architecture document refers to the three evaluation layers internally as Tier 1 / Tier 2 / Tier 3, the Web UI presents this section cleanly as **`Projects & Permissions`** (`Permissions`) with zero "Tier 1/2/3" jargon exposed to end users.
-
-### 6.1 Authoritative Data Ownership Across D1 & Noun DOs
-
-| RBAC Tier | Authoritative Store | What It Holds | Consistency Model |
-| :--- | :--- | :--- | :--- |
-| **Tier 1: Org Role & Teams** | **D1** (`users`, `teams`, `team_memberships`) | `org_role` (`owner` \| `admin` \| `member`), user → `teamIds[]`, team org-level flags (`manage_projects`, `manage_workspaces`, `manage_vcs_settings`, `read_projects`, `read_workspaces`). | `env.DB.withSession(bookmark)` (`first-primary` on writes & critical gates). |
-| **Tier 2: Project Access** | **`ProjectDO`** (SQLite table `project_team_grants`) | Per-team preset (`read` \| `write` \| `maintain` \| `admin` \| `custom`) + granular boolean flags for the project. | Single-threaded strong consistency in `ProjectDO` (1 DO per `projectId`). |
-| **Tier 3: Workspace Access** | **`WorkspaceDO`** (SQLite table `workspace_team_grants`) | Per-team workspace preset (`read` \| `plan` \| `write` \| `admin` \| `custom`) + granular overrides matching `tfe_team_access`. | Single-threaded strong consistency in `WorkspaceDO` (1 DO per `workspaceId`). |
-
-### 6.2 Granular Capability Schema & Preset Mappings
-
-```typescript
-// packages/rbac/types.ts
-export type OrgRole = "owner" | "admin" | "member";
-
-export type ProjectPreset = "read" | "write" | "maintain" | "admin" | "custom";
-export type WorkspacePreset = "read" | "plan" | "write" | "admin" | "custom";
-
-export interface EffectiveWorkspacePermissions {
-  read_workspace: boolean;
-  read_runs: boolean;
-  plan: boolean;
-  apply: boolean;
-  lock_unlock: boolean;
-  force_unlock: boolean;
-  read_variables: boolean;      // Metadata & non-sensitive values ONLY (sensitive always write-only)
-  manage_variables: boolean;
-  read_state_outputs: boolean;  // `tfe_outputs` / output summary
-  read_state_versions: boolean; // Download state / view redacted diff
-  write_state_versions: boolean;// Local apply / `state push`
-  manage_state_rollback: boolean;
-  manage_schedules: boolean;
-  manage_run_triggers: boolean;
-  manage_workspace_settings: boolean;
-  delete_workspace: boolean;
-  manage_workspace_access: boolean;
-}
-
-export interface ProjectGrant {
-  teamId: string;
-  preset: ProjectPreset;
-  // Project-level capabilities
-  projectSettings: "read" | "update" | "delete";
-  projectTeams: "none" | "read" | "manage";
-  // Default workspace capabilities inherited by every workspace in this project
-  createWorkspaces: boolean;
-  deleteWorkspaces: boolean;
-  moveWorkspaces: boolean;
-  workspaceRuns: "read" | "plan" | "apply";
-  workspaceVariables: "none" | "read" | "write";
-  workspaceStateVersions: "none" | "read-outputs" | "read" | "write";
-  workspaceLocking: boolean;
-  manageStateRollback: boolean;
-  manageSchedules: boolean;
-}
-
-export interface WorkspaceGrant {
-  teamId: string;
-  preset: WorkspacePreset;
-  runs: "read" | "plan" | "apply";
-  variables: "none" | "read" | "write";
-  stateVersions: "none" | "read-outputs" | "read" | "write";
-  workspaceLocking: boolean;
-  manageStateRollback: boolean;
-  manageSettings: boolean;
-  deleteWorkspace: boolean;
-}
-```
-
-**Built-In Project Presets (`tfe_team_project_access` parity):**
-- **`read`:** `read_workspace`, `read_runs`, `read_variables`, `read_state_versions`.
-- **`write`:** All `read` + `plan`, `apply`, `lock_unlock`, `manage_variables`, `write_state_versions`.
-- **`maintain`:** All `write` + `create_workspaces`, `manage_schedules`, `manage_run_triggers`, `manage_workspace_settings`, `manage_state_rollback`.
-- **`admin`:** All `maintain` + `delete_workspaces`, `force_unlock`, `manage_workspace_access`, `projectTeams: 'manage'`, `projectSettings: 'delete'`.
-
-**Built-In Workspace Presets (`tfe_team_access` parity):**
-- **`read`:** `runs: 'read'`, `variables: 'read'`, `stateVersions: 'read'`.
-- **`plan`:** `runs: 'plan'`, `variables: 'read'`, `stateVersions: 'read'`.
-- **`write`:** `runs: 'apply'`, `variables: 'write'`, `stateVersions: 'write'`, `workspaceLocking: true`.
-- **`admin`:** All `write` + `force_unlock`, `manageStateRollback: true`, `manageSettings: true`, `deleteWorkspace: true`.
-
-### 6.3 Deterministic Resolution Algorithm (`packages/rbac/resolve.ts`)
-
-Given an authenticated `AuthPrincipal` and target `(projectId, workspaceId)`:
-
-1. **Ephemeral `exec` & Short-Lived `ci` Token Gates:**
-   - If `principal.tier === "exec"`, ignore user/team tiers completely:
-     - If `workspaceId === principal.execScope.workspaceId`, grant ONLY phase-appropriate execution actions (`plan`: `backend "http"` `GET` + config read + `RunDO` `terraform -json` streaming + plan upload; `apply`: `backend "http"` `GET`/`POST`/`LOCK`/`UNLOCK` against `WorkspaceDO` + saved-plan read + `RunDO` streaming). Containers never receive R2 credentials or `STATE_SSE_KEY_*`.
-     - If `workspaceId ∈ principal.execScope.allowedOutputWorkspaceIds`, grant ONLY `read_state_outputs: true`.
-     - Deny everything else.
-   - If `principal.tier === "ci"` (`tfc_ci_` minted via Inbound GitHub Actions OIDC; see [Doc 08](./08-github-actions-and-inbound-oidc.md)), ignore user/team tiers completely:
-     - Verify target `(projectId, workspaceId)` falls strictly within `principal.ciScope` (`scopeType === "workspace"` matching `workspaceId`, `scopeType === "project"` matching `projectId`, or `scopeType === "org"`).
-     - Apply the explicit CI allowlist in 08 `2.6. Never inherit human state or variable permissions.
-2. **Org-Wide Superuser Short-Circuit:**
-   - If `principal.tier === "boot"` or `principal.tier === "org"` or (`principal.tier === "user"` && `principal.orgRole === "owner"`): grant all workspace/project capabilities (subject to `boot` cutover guard).
-   - If `principal.tier === "user"` && `principal.orgRole === "admin"`: grant project/workspace/team management capabilities (excluding owner-only KEK lifecycle deletion).
-3. **Team Org-Level Capability Check:**
-   - Check D1 `teams` rows for `principal.teamIds`: if any team has `manage_workspaces = 1`, grant full workspace management; if `read_workspaces = 1`, seed baseline `read` access.
-4. **3-Tier Union Across `ProjectDO` and `WorkspaceDO`:**
-   - Fetch in parallel via DO-RPC:
-     - `projectGrants = await ctx.exports.ProjectDO.getByName("project:" + projectId).getGrantsForTeams(principal.teamIds)`
-     - `workspaceGrants = await ctx.exports.WorkspaceDO.getByName("workspace:" + workspaceId).getGrantsForTeams(principal.teamIds)`
-   - **Precedence Rule (HCP Terraform Compatible):**
-     - Start with an all-false capability bitmap.
-     - For each `teamId ∈ principal.teamIds`, take the **additive union (logical OR / highest ordinal level)** of that team's `ProjectGrant` (Tier 2) and `WorkspaceGrant` (Tier 3) — matching HCP Terraform's model where workspace grants layer additional permissions on top of project grants, and multi-team membership yields the union of all teams' grants.
-     - *(Note: If an explicit workspace-level `custom` grant is marked `override_project = true` in internal RBAC settings, that team's Tier 3 grant replaces its Tier 2 project baseline for that specific workspace, enabling strict least-privilege exceptions for sensitive production workspaces without breaking `tfe_team_access` defaults.)*
-5. **Effective Permission Simulator (`POST /api/internal/rbac/simulate`):**
-   - Powers Wireframe #07 (`07-rbac-teams-projects.html`): runs the exact same resolver for any `(userId | teamId, projectId, workspaceId)` and returns both the final `EffectiveWorkspacePermissions` and the **provenance trace** (`[{ capability, grantedBy: 'org_role' | 'project_grant' | 'workspace_override', teamName, preset }]`).
-
-### 6.4 Strict HTTP Status Semantics (`401` vs. `403` vs. `404`)
-
-| Condition | HTTP Status | JSON:API Error Title | Rationale & `go-tfe` Parity |
-| :--- | :--- | :--- | :--- |
-| Missing/malformed `Authorization` header or `Cf-Access-Jwt-Assertion`, expired/revoked token, disabled user, invalid Access JWT signature | **`401 Unauthorized`** | `"unauthorized"` | `go-tfe` maps `401` → `ErrUnauthorized`; browser redirects to Access login. |
-| Authenticated user lacks **any** read permission on a specific Project or Workspace (`GET /api/v2/workspaces/:id`, `GET /api/v2/projects/:id`) | **`404 Not Found`** | `"not found"` | Prevents resource enumeration / existence leakage; matches HCP Terraform & `go-tfe` (`ErrResourceNotFound`). |
-| Authenticated user **can read** a workspace/project/org, but lacks write/plan/apply/lock/admin permission for the requested action (e.g., `read`-only user calling `POST .../actions/apply`, `POST .../actions/lock`, `PATCH /workspaces/:id`, or `member` calling org admin `/api/v2/organizations/:org/teams`) | **`403 Forbidden`** | `"forbidden"` | Explicit authorization failure with required capability logged in `AuditSinkDO` (`outcome: "deny"`). |
-| Sensitive variable value requested on read | **`200 OK`** with `value: null`, `sensitive: true` | N/A | Write-only contract; plaintext never leaves server via API. |
-
-### 6.5 Real-Time Revocation Tombstones via `OrgHubDO`
-
-When an administrator mutates RBAC or disables a user:
-1. Authoritative write commits (`first-primary` in D1 for User/Team membership, or `transactionSync()` in `ProjectDO` / `WorkspaceDO`).
-2. Caller invokes `OrgHubDO.notifyPermissionChanged({ affectedUserIds, projectId, workspaceId, d1Bookmark })` via DO-RPC.
-3. `OrgHubDO` re-evaluates authorized project/workspace sets for each connected `affectedUserId` (using `d1Bookmark` so it never reads stale D1 state):
-   - For every newly **revoked** `workspaceId`, `projectId`, or active `runId`, `OrgHubDO` immediately sends `{ type: "DELTA", delta: { collection, op: "delete", key } }` tombstones over every Hibernated WebSocket tagged `user:<userId>`.
-   - If the user has an open live log WebSocket on a revoked workspace's `RunDO`, `OrgHubDO` invokes `RunDO.disconnectUser(userId)` which closes the socket with code `4003` (`"Permission revoked"`).
-   - For newly **granted** resources, `OrgHubDO` sends `{ type: "RESYNC_COLLECTION", collection: "workspaces", d1Bookmark }` so the user's TanStack DB client fetches the newly visible rows immediately.
-
----
-
-## 7. Inbound GitHub OIDC & Managed Outbound OIDC Gateway (`apps/oidc-gateway` + `packages/oidc`)
-
-`terroir` uses OIDC cleanly in **both directions** with **zero self-hosted OIDC signing keys**:
-- **Inbound CI Federation (GitHub Actions → `terroir`):** Covered in full in **[08-github-actions-and-inbound-oidc.md](./08-github-actions-and-inbound-oidc.md)**. `POST /api/v1/ci/token-exchange` verifies GitHub Actions RS256 OIDC JWTs against `https://token.actions.githubusercontent.com/.well-known/jwks`, evaluates D1 `github_oidc_trust_rules`, and mints 15-minute `tfc_ci_` Bearer tokens (eliminating GitHub App private keys and inbound webhooks in v1.0).
-- **Outbound Workload Identity (`terroir` → Cloud Providers):** Defer **100% of outbound OIDC cryptographic authority** to **Cloudflare's Managed OIDC Issuer** (`https://oidc.cloudflare.com/accounts/<ACCOUNT_ID>`, and `/federated` for built-in `federated_credentials` bindings) via a **dedicated, isolated gateway Worker (`apps/oidc-gateway` / `terroir-oidc-gateway`)**.
-
-> **Zero Self-Hosted Signing Keys or JWKS Invariant:** `terroir` does **NOT** host `/.well-known/openid-configuration`, does **NOT** host `/.well-known/jwks.json`, stores **zero** RSA signing keys in D1 (`oidc_signing_keys` is removed), and **never** self-mints `TFC_WORKLOAD_IDENTITY_TOKEN` JWTs. (`/.well-known/terraform.json` remains solely for Terraform CLI service discovery.) Cloudflare manages OIDC signing keys, JWKS distribution, and automated key rotation natively.
-
-### 7.1 Dedicated Isolated Gateway Worker (`terroir-oidc-gateway`)
-
-Following Cloudflare's official [Custom Provider Gateway pattern](https://developers.cloudflare.com/workers/configuration/federated-credentials/custom-provider-gateways/), outbound OIDC bindings are strictly isolated into a separate Worker:
-
-1. **Zero Public Exposure (`workersDev: false`):** `apps/oidc-gateway/cloudflare.config.ts` sets `workersDev: false` and configures **zero public routes or custom domains**. It is reachable **ONLY** via a private Workers RPC Service Binding (`env.OIDC_GATEWAY`) from `apps/control-plane`.
-2. **Privilege Isolation (`terroir-control-plane` Holds Zero `oidc_tokens`):** The main `terroir-control-plane` Worker (which handles public HTTP requests, TanStack Start assets, WebSockets, and user inputs) declares **zero** `oidc_tokens` bindings. Every outbound credential exchange must pass through `env.OIDC_GATEWAY.mintRunCredentials(...)` with explicit `(bindingKey, provider, roleArn, runId, phase, durationSeconds)` arguments validated against the active run's scope.
-3. **Scoped Static `oidc_tokens` Audiences & Provider Limit Scaling:**
-   - Each workspace + phase declares two static `bindings.oidcToken` entries on `terroir-oidc-gateway`:
-     - Plan binding: `audience: "terroir:<org>:<project>:<workspace>:plan"`
-     - Apply binding: `audience: "terroir:<org>:<project>:<workspace>:apply"`
-   - **Cloud Provider Audience Limits (Scaling Rule at >40 Workspaces):** AWS IAM allows up to **100 `client_id_list` audiences per OIDC provider** (50 workspaces × 2 phases), and GCP Workload Identity Federation allows up to **50 `allowed_audiences` per provider** (25 workspaces × 2 phases). Organizations exceeding **40 workspaces** (or >20 GCP workspaces) switch declaratively in `bootstrap` Terraform to **per-project + phase** audiences (`terroir:<org>:<project>:<plan|apply>`), preserving strict project & plan-vs-apply isolation while staying comfortably below both cloud limits!
-   - **Declarative Provisioning:** `infra/bootstrap` manages `terroir-oidc-gateway`'s static `oidc_tokens` bindings alongside the AWS/GCP trust policies in a single unified Terraform apply (see [07-bootstrap-and-terraform-module.md](./07-bootstrap-and-terraform-module.md)).
-   - **Dev Isolation Guarantee:** Local live OIDC runs use `dev: { remote: true }`, which causes Cloudflare to sign JWTs with `sub: worker:<GATEWAY_WORKER_ID>:dev` — strictly rejected by production AWS/GCP trust policies pinning `worker:<GATEWAY_WORKER_ID>`.
+# 05 — Authentication, permissions, workload identity and audit
+
+<a name="architecture-05-authentication-granular-rbac-oidc-workload-identity--r2-audit-logging"></a>
+
+A caller, a queued run and a running Terraform process have different credentials. To decide whether an operation may proceed, identify **who made the request, which resource it targets and which grant must still be live**. Check again when moving from a request to a phase or releasing protected data.
+
+This chapter maps the implementation. [Chapter 09](09-implementation-contracts.md) sets the requirements. [Chapter 10](10-state-machines.md) covers transitions and replay. See the [stock client contract](../research/terraform-client-contract.md) for Terraform 1.17.3 and [chapter 07](07-bootstrap-and-terraform-module.md) for installation. Hosted Access, GitHub and cloud provider checks require separate [milestone evidence](../sprint/testing.md).
+
+## 1. Executive summary & security architecture
+
+| Decision | Authority | Evidence |
+| --- | --- | --- |
+| Authenticate a browser or CLI consent | Access and the active organization membership | Signed application assertion, bound subject, configured owner email |
+| Authenticate a machine request | Route-specific verifier | Live bearer, single-use code, signed path or phase proof |
+| Admit a run | Current workspace policy and caller permissions | Configuration, creator, workspace generation and, for CI, verified job identity and rule revision |
+| Execute one phase | Run and workspace actors | Matching receipt, admission, phase, pins and token hash |
+| Issue cloud credentials | Private gateway plus control-plane authorization | Live receipt, pinned activation epoch, deployed manifest and recorded expiry |
+| Recover state outside the service | Operator under an external write fence | Escrowed seed, bucket access, authenticated chain and independently known head |
+
+**Restrict who can change running code.** Terraform providers and configurations can read the inputs available during planning. Merged bootstrap code can read a Cloudflare write credential from state before anyone approves apply. Protect the merge branch, release credentials and key escrow separately. A person who can deploy the control plane also controls the code that reads state and authorizes the gateway.
+
+<a name="2-identity--org-config-storage-d1-global-read-replication--sessions-vs-orgdo"></a>
+
+## 2. Identity and directory storage
+
+<a name="21-architectural-decision-record-why-d1-with-read-replication-instead-of-a-single-orgdo"></a>
+
+### 2.1 Why D1 and resource actors share the work
+
+A permission check joins a member, teams, group bindings, project grants and the workspace’s current project. D1 holds these related rows together. This avoids routing every authorization through one organization actor or calling an actor per team. The workspace still serializes state writes, locks and execution grants. A directory permission cannot advance the state head on its own.
+
+<a name="22-d1-session--bookmark-propagation-protocol"></a>
+
+### 2.2 Primary reads and bookmarks
+
+[Request middleware](../../apps/control-plane/src/index.ts), [identity lookup](../../apps/control-plane/src/identity/credentials.ts) and [grant resolution](../../apps/control-plane/src/identity/authorization.ts) start D1 sessions with `first-primary`. The resolver revalidates the principal and batches membership, project, workspace and sharing queries. It computes visible resources from the resulting permissions. Handlers check resource-specific conditions too.
+
+A session bookmark gives a lower bound on the writes a reader has observed. Another administrator can revoke a permission after that point. The GitHub exchange may return `X-Terroir-D1-Bookmark`, but authorization works without a client echo or a bookmark cookie. Do not replace primary checks with a cached permission set. A D1 read and a later actor write are separate operations. Long uploads and delayed starts need their own commit or dispatch checks.
+
+### 2.3 Bounded D1 schema (identity, RBAC directory, tokens & OIDC)
+
+Use the [migrations](../../apps/control-plane/migrations/) in order. The [identity schema](../../apps/control-plane/migrations/0002_identity.sql) stores users, team relationships, grants, token hashes, OAuth codes, GitHub trust and replay records, and day-zero revocations. Later migrations add [delegated roles](../../apps/control-plane/migrations/0008_identity_roles.sql), [gateway activations](../../apps/control-plane/migrations/0007_gateway.sql) and [revocation on workspace moves](../../apps/control-plane/migrations/0012_gateway_membership.sql). D1 holds neither cloud session credentials nor the audit archive.
+
+The [control plane](../../apps/control-plane/src/artifacts.ts) uses the Secrets Store seed to unwrap per-object R2 customer keys. The [X-Wing envelope](../../packages/crypto/src/index.ts) binds the bucket, object key and expected content. A bucket reader also needs the key material to recover state. A trusted run can read decrypted state through the backend without receiving R2 credentials or keys. Restrict both kinds of access.
+
+## 3. Cloudflare Access edge SSO & cryptographic verification
+
+### 3.1 Path-scoped Cloudflare Access topology
+
+The [Access module](../../infra/bootstrap/modules/terroir-cloudflare/access.tf) protects the hostname with a self-hosted application. Its allow policy includes the configured owner and optionally an entire email domain. It selects one IdP, supports an MFA requirement and sets an eight-hour application session. Add a domain only if every eligible address may join.
+
+Use these exact machine exceptions. A Bypass policy skips the interactive login step. The Worker still applies the check in the last column.
+
+| Path | Access | Application behavior |
+| --- | --- | --- |
+| UI, assets, `/oauth/authorize`, `/api/internal/*`, `/ws/*` | Allow | Access gates static assets. Consent, APIs and socket upgrades verify the assertion. Browser mutations and upgrades require the configured origin. |
+| `/.well-known/terraform.json`, `/api/v2/ping` | Bypass | Public discovery and version metadata only. Ping falls under the v2 rule. |
+| `/oauth/token` | Bypass | Authorization code and PKCE verifier |
+| `/api/v2/*`, `/api/v1/admin/*` | Bypass | Bearer identity, route and target grants, except public ping |
+| `/api/v1/ci/token-exchange` | Bypass | Signed GitHub proof, workspace policy and replay guard |
+| `/signed/*` | Bypass | Authenticated method, path and deadline, then live principal and resource check |
+| `/internal/tf-http-backend/*` | Bypass | HTTP Basic over TLS with the active phase credential |
+| `/internal/tf-credentials/*` | Bypass | Phase bearer, run ID and activation epoch |
+| `/internal/executor/*` | Bypass | Phase bearer and runner secret, with a separate bounded recovery check |
+
+Keep the default protection over every browser route. The [Worker configuration](../../apps/control-plane/cloudflare.config.ts) sends API requests to the Worker before the static asset fallback. That routing rule grants no Access exception. The router maps `/api/internal/v2/` and `/api/internal/admin/` to shared handlers. It selects the **credential type from the original URL**. A bearer cannot stand in for browser SSO, and an Access assertion cannot replace machine authorization. Mixed credentials fail authentication on those protected routes. Both Workers disable preview URLs and `workers.dev`.
+
+### 3.2 Mandatory `Cf-Access-Jwt-Assertion` verification (why `ctx.access` is forbidden)
+
+The [authentication adapter](../../apps/control-plane/src/identity/credentials.ts) passes the signed assertion to the [verifier](../../apps/control-plane/src/identity/common.ts). Identity comes from verified claims. Request email headers, cookies and runtime context are insufficient. Require RS256, a key ID, the configured team issuer and application audience, `sub`, `iat` and `exp`. Validate time bounds, reject issuance more than 30 seconds ahead, require an email and reject a supplied token type other than `app`. The verifier uses `jose` with the team’s `/cdn-cgi/access/certs`, a five-minute key cache and a 30-second refresh cooldown. Loopback fixtures are restricted to local development.
+
+[Membership transitions](../../apps/control-plane/src/identity/lifecycle.ts) use a stable Access subject and a distinct Terroir member ID.
+
+| From | Event | Result |
+| --- | --- | --- |
+| Absent | Invite by email | Invited, with no bound subject |
+| Absent or invited | First valid Access sign-in | Active, with normalized email and bound subject. Access can admit a new member without an invitation. |
+| Active | Sign in with a different subject for the same email, or a different email for a bound subject | Reject the mismatched identity |
+| Active | Owner changes delegated role in the browser | `member` or `admin`. Only `OWNER_EMAIL` identifies the owner. |
+| Active or invited | Authorized removal | Disable, clear direct memberships and stored groups, reset role and delete user tokens and pending codes together. The owner cannot be removed. |
+| Disabled | Access sign-in | Deny until explicitly re-invited |
+| Disabled | Re-invite | Allocate a new member ID, retain any previous subject binding and start as a member. Old tokens and queued identities stay revoked. |
+
+The [team directory](../../apps/control-plane/src/identity/teams.ts) distinguishes direct assignments from signed `custom.groups` or `groups`. Newer assertions replace the stored groups. A missing list on a newer assertion clears old memberships. Group access expires with the assertion that supplied it, even for a longer-lived CLI token. Removing a direct assignment leaves a matching group grant intact. For immediate removal, change the binding or disable the member. Public team relationships report direct assignments so Terraform can reconcile them. The browser reports direct, group or both.
+
+## 4. `terraform login` (`login.v1`) OAuth 2.0 + PKCE protocol
+
+### 4.1 Remote service discovery (`GET /.well-known/terraform.json`)
+
+[Discovery](../../apps/control-plane/src/index.ts) advertises `login.v1` with client `terraform-cli`, grant `authz_code`, ports 10000–10010, `/oauth/authorize` and `/oauth/token`. The [consent handler](../../apps/control-plane/src/identity/oauth.ts) accepts exactly `http://localhost:<port>/login` within that range. Terraform may listen on IPv4 loopback while sending this literal hostname.
+
+### 4.2 Authorization & consent (`GET /oauth/authorize` & `POST /oauth/authorize`)
+
+1. The CLI generates a verifier and opaque state. Require `response_type=code`, `S256`, a 43-character challenge, nonempty state up to 512 characters, unique parameters and the exact callback.
+2. The browser signs in through Access. The consent form names the account and discloses that an owner login can administer team and organization tokens. A ten-minute HMAC binds the user, deadline and original query.
+3. Recheck the assertion, origin and form proof on submission. Return the original state to the callback. Cancellation returns `access_denied`. Approval writes a 60-second code hash conditional on an active user.
+
+### 4.3 Token exchange (`POST /oauth/token`)
+
+The CLI submits a form with `grant_type=authorization_code`, the same redirect, code and verifier. Accept the public client via Basic with an empty secret or the form’s `client_id`. Reject conflicting identities, nonempty secrets, repeated fields and Access assertions.
+
+`issued → consumed` is a single-use transition. The successful batch checks the live code and member, inserts one user token and deletes the code. A well-formed but wrong verifier or redirect consumes the code. A concurrent redemption cannot mint a second token. Expiry, failed redemption or a lost success response requires a fresh login. The CLI receives a bearer for 90 days and no refresh token.
+
+<a name="5-6-tier-api-token-partitioning--lifecycle"></a>
+
+## 5. Principals, credential lifetimes and revocation
+
+### 5.1 Token format & prefix partitioning
+
+The [credential adapter](../../apps/control-plane/src/identity/credentials.ts) recognizes seven bearer families. The prefix selects a verifier. Capabilities depend on the verified subject and current grants.
+
+| Prefix | Principal and allowed use | Expiry and invalidation |
+| --- | --- | --- |
+| `tfc_u_` | User. Inherits active role, direct teams and valid group grants. | Personal tokens default to the 90-day maximum. CLI login issues a 90-day token. Deletion or member removal revokes access. |
+| `tfc_t_` | One team. Uses that team’s flags and grants independently of the person who created it. | Optional expiry. Named tokens coexist. Replacing the unnamed singleton, deleting a token or deleting the team revokes the corresponding bearer. |
+| `tfc_o_` | Organization automation. Administrative access to ordinary resources and team management. Excludes owner, audit and token administration privileges. | Optional expiry. One singleton. Replacement or deletion revokes the previous token. |
+| `tfc_ci_` | Verified workflow job. Restricted to allowed v2 operations in one workspace. | 60–900 seconds. New proof required for a new bearer. A disabled, superseded or deleted trust rule invalidates the grant. |
+| `tfc_boot_` | Local installation. Initial provisioning with the `owner` capability but no `plan`, `queue`, `apply` or `tokens` capability. | Two hours maximum. A recorded revocation permanently blocks that hash. Expiration alone does not establish cutover. |
+| `tfc_mgmt_` | One post-cutover bootstrap phase. Provider reads for plan and allowlisted administration for apply. | Phase timeout plus five minutes at most. Requires a live receipt and is deleted at phase end. |
+| `tfc_exec_` | One workspace, run, phase and receipt. Backend, approved output reads, runner relay and cloud refresh each have separate checks. | Dispatch timeout plus five minutes at most. Closing admission ends ordinary access earlier. The next phase requires a new credential. |
+
+For database tokens, the wire value is `<prefix><id suffix>.<secret>`. The server generates a 16-character ID suffix and a 32-byte random secret encoded as 43 base64url characters. Look up `api_tokens.id` with the `at-` prefix, check kind and expiry and compare `SHA-256(full bearer)` with `hash` using the timing-safe comparison. The installer supplies the day-zero hash and deadline as Worker secrets. Executor hashes live in workspace admission, outside the token table.
+
+### 5.2 Authentication middleware & anti-amplification rules
+
+- [Token endpoints](../../apps/control-plane/src/identity/tokens.ts) return plaintext once on creation. Later reads return metadata. `last_used` writes are throttled to about once per five minutes. An inventory timestamp cannot establish whether a token is still usable.
+- Only a browser session can create a personal token through the user endpoint, for its own user. CLI authorization is a separate consent flow. A user can list and revoke their own tokens. An owner can also delete another user’s token by ID.
+- Creating or revoking team and organization credentials requires `tokens`. An owner’s browser has it. A personal owner token needs `manage-tokens=true` at creation. Owner CLI login includes it after consent. An approved bootstrap apply explicitly receives it in its capability set. There is no separate per-run switch. The provider can persist the generated secrets in Terraform state.
+- A singleton replacement deletes the old row and inserts the new one in one batch. On a lost response, inspect the inventory and rotate deliberately. Repeating a creation can invalidate a working credential.
+
+### 5.3 Signed transfers
+
+A [signed path](../../apps/control-plane/src/signed.ts) carries an encrypted principal. AES-GCM binds the configured origin, HTTP method, resource path and absolute deadline. The query is reserved for client parameters such as log offsets. Incidental Authorization headers have no authority here. Treat the complete path as a secret. The receiver verifies the path and current principal, then checks the resource, permissions and any upload reservation.
+
+| Transfer | Upper bound |
+| --- | --- |
+| State and plan JSON download redirects | 60 seconds |
+| Configuration and state upload | Remaining reservation, up to 15 minutes |
+| Signed HTTP log stream | Three hours, subject to current identity, permissions and log retention |
+
+### 5.4 Bootstrap and executor phases
+
+The [installer](../../infra/bootstrap/README.md#installer-transitions) revokes day-zero access after organization setup. The [cutover check](../../apps/control-plane/src/identity/credentials.ts) also requires the reserved workspace, a state head and no pending publication marker. The operator separately verifies the migration receipt and recovery chain. Do not issue another day-zero bearer to recover a lost response.
+
+The [bootstrap defaults](../../infra/bootstrap/modules/terroir-org/main.tf) disable speculative plans, auto-apply and unattended automation for `platform-bootstrap`. A trusted merge can [queue a normal plan](../../infra/bootstrap/modules/terroir-org/github.tf). The GitHub job posts the outcome and run link, then exits. Only an owner acting as a user may approve the exact bootstrap plan, discard it or authorize its recovery retry. Authorized self-approval is allowed. A pending decision expires after seven days by default, configurable from one to 30 days.
+
+[Dispatch](../../apps/control-plane/src/runs/dispatch.ts) rechecks workspace policy, authorization and saved pins. [RunDO](../../apps/control-plane/src/runs/actor.ts) generates a fresh executor token, binds its hash to a [workspace receipt](../../apps/control-plane/src/state/admission.ts), then issues separate bootstrap management credentials if eligible. Plan lasts up to 60 minutes. Apply defaults to 120 minutes and is configurable from one to 1,440. The five-minute credential margin permits shutdown work. It does not extend the execution deadline.
+
+| Credential path | Plan | Apply |
+| --- | --- | --- |
+| [HTTP backend](../../apps/control-plane/src/state/backend.ts) | Read the pinned head. Use `TF_HTTP_USERNAME=run` and the executor token as `TF_HTTP_PASSWORD`. | Read the current head and checkpoint under the current lock and receipt. Use POST for lock and state writes, DELETE for unlock. |
+| [Runner relay](../../apps/control-plane/src/runner.ts) | The daemon supplies an additional secret for preflight, configuration, logs and plan artifacts. | Fetch the pinned plan and provider lock. During shutdown the original proof can stage recovery bytes under a bounded permit. Staging cannot publish a new state head. |
+| [Bootstrap management](../../apps/control-plane/src/identity/credentials.ts) | GET or HEAD on the provider allowlist, including metadata needed for refresh. | Owner-approved changes to allowed projects, workspaces, teams, memberships, access, variables, triggers, schedules, trust and service tokens. No user-token minting, gateway activation or run approval. |
+
+The [runner](../../containers/tf-runner/src/phase.ts) writes host-specific credentials under its disposable home. It supplies `TF_VAR_management_token` to an ephemeral, sensitive Terraform input only for bootstrap. The HTTP backend keeps its own executor credential. The Cloudflare infrastructure token in bootstrap state is a third, longer-lived credential. Keep the separate Worker deployment token outside the runner. See [credential lifetimes](07-bootstrap-and-terraform-module.md#23-credential-lifetimes).
+
+## 6. Centralized 3-tier granular RBAC (`packages/rbac`)
+
+### 6.1 Authoritative data ownership across D1 & noun DOs
+
+[Authorization](../../apps/control-plane/src/identity/authorization.ts) checks that the requested workspace exists and belongs to the referenced project. CI, executor, management and day-zero identities have distinct rules. An owner has the full administrative set. The bootstrap workspace rejects ordinary team, organization-token and delegated admin access.
+
+Elsewhere, an organization admin can manage projects, workspaces and teams and read audit history. Only the owner’s browser may assign an organization role. The role is stored in D1. Assigning a team preset cannot promote a member to organization admin. Deleting a team with a live token or a group mapping requires an owner, initial provisioning authority or an approved bootstrap apply.
+
+### 6.2 Granular capability schema & preset mappings
+
+[Grant input](../../apps/control-plane/src/identity/grants.ts) and the [resolver](../../packages/rbac/src/index.ts) share these workspace effects. Project grants also determine access to the project itself.
+
+| Preset | Applicable scope | Effective access |
+| --- | --- | --- |
+| `read` | Project or workspace | Workspace metadata, runs, variable reads, outputs and **raw state reads** |
+| `plan` | Workspace | Read plus speculative planning |
+| `write` | Project or workspace | Read, plan, queue, apply, variable writes, state writes and locking |
+| `maintain` | Project | Write on inherited workspaces plus settings, project updates and workspace creation |
+| `admin` | Project or workspace | Administrative capabilities at the target, including access management. Workspace administration alone cannot move a workspace out of its project. |
+| `custom` | Project or workspace | Set runs, variables, state and locking separately. Project grants can also control creation, moves, deletion, settings, team access and variable sets. |
+
+For example, a reviewer who should see runs without raw state needs a custom grant with `runs=read`, `state-versions=none` and `variables=none`. Use `read-outputs` only when the reviewer may see sensitive output details too. An API read of a sensitive variable hides its value. A plan or raw state can still expose secrets.
+
+<a name="63-deterministic-resolution-algorithm-packagesrbacresolvets"></a>
+
+### 6.3 Deterministic resolution algorithm
+
+1. Load every effective team for the subject. A team token selects only its team.
+2. Add organization flags such as `read-workspaces` or `manage-projects` for the relevant resource type.
+3. For each team, add its project grant unless its workspace grant sets `override-project=true`. Add the workspace grant. Union the results across teams. An override suppresses only that team’s inherited project grant.
+4. Moving a workspace requires authority from the source project and permission on the destination. Re-evaluate membership and cloud grants after the move.
+
+For example, replacing one team’s project write grant with a custom read-only workspace grant still permits apply if a second team supplies write. Inspect both direct and inherited memberships before reducing access.
+
+**Output sharing.** An ordinary producer can share globally, within its project or with named consumers. The [output handler](../../apps/control-plane/src/state/resources.ts) rechecks authorization and the current head. An approved consumer executor can retrieve every current output, including sensitive values through individual detail reads. Historical output access requires state read permission. Sharing grants no state download. A regular `tfe_outputs` data source may copy secrets into consumer state. The reserved bootstrap workspace cannot publish shared outputs.
+
+### 6.4 Strict HTTP status semantics (`401` vs. `403` vs. `404`)
+
+Missing or invalid authentication normally returns 401. The common permission guard returns 404 for an unreadable project or workspace and 403 for a denied action on a visible resource. Route-specific checks can deny earlier. For example, an invalid signed path returns 403. A stale trust editor receives 409 and must reload before deciding again.
+
+<a name="65-real-time-revocation-tombstones-via-orghubdo"></a>
+
+### 6.5 Revocation and live views
+
+- [OrgHubDO](../../apps/control-plane/src/events.ts) sends a sequence watermark and refresh notifications. The browser [resynchronizes](../../apps/web/src/sync.ts) through permission-filtered HTTP reads after a gap or reconnect. The hub revalidates the session on notification and heartbeat. It does not push entity names or individual deletion records.
+- [Run log sockets](../../apps/control-plane/src/runs/log-socket.ts) check `runs:read` independently at subscription, on heartbeat and after storage I/O before sending a protected frame. Revoked sessions close with 4003. A client can hold one unacknowledged frame of at most 64 KiB. A closed organization socket cannot serve as evidence of log revocation.
+- [Continuation checks](../../apps/control-plane/src/runs/model.ts) distinguish a durable run from a new request. A browser-initiated run can outlive the assertion if the member and permissions remain active. Ordinary API-token continuations recheck the token row. Revoking a credential cannot retract data already delivered or undo a provider’s side effects.
+
+For example, a CI job can hand a plan to an owner and exit. When the owner returns the next day, the job bearer has expired. [Confirmation](../../apps/control-plane/src/runs/dispatch.ts) still checks the job’s original project, rule revision and scope as well as the approver’s authority. Disabling the rule blocks approval. An authorized person can still discard the plan.
+
+## 7. Inbound GitHub OIDC & managed outbound OIDC gateway (`apps/oidc-gateway` + `packages/oidc`)
+
+**Inbound.** [Chapter 08](08-github-actions-and-inbound-oidc.md) covers workflow setup. The [exchange](../../apps/control-plane/src/identity/trust.ts) verifies GitHub’s proof and [evaluates policy](../../packages/oidc/src/index.ts) for a single workspace. Record the hashed proof ID and insert the bearer hash in one transaction. A running job must supply fresh proof to obtain another bearer. It can act on its run only when the verified admission identity still matches.
+
+| CI scope | Additional authority beyond workspace and run metadata |
+| --- | --- |
+| `read` | None |
+| `plan` | Upload a speculative configuration and request a plan |
+| `queue` | Upload a normal configuration and queue a plan that awaits approval |
+| `apply` | Both upload modes, apply or discard its own run, and read current nonsensitive outputs |
+
+The [route allowlist](../../apps/control-plane/src/identity/credentials.ts) and [handler checks](../../apps/control-plane/src/runs.ts) both apply. CI can cancel only its own eligible run. No CI scope grants raw state, plan JSON, signed log downloads or token management. Deny queue and apply for PR contexts. Define separate plan and apply conditions per workspace. Repository administrators must protect workflow changes, refs, environments and checked-out code. The repository claim alone cannot establish that a contribution is trusted.
+
+**Outbound.** Cloudflare issues the workload token. Terroir holds no OIDC signing key and publishes no OIDC discovery document or JWKS. Only provider session credentials reach the runner from this exchange. The raw Cloudflare JWT stays out of the runner. Inbound GitHub authorization by itself conveys no cloud role.
+
+### 7.1 Dedicated isolated gateway Worker (`terroir-oidc-gateway`)
+
+The [gateway configuration](../../apps/oidc-gateway/cloudflare.config.ts) creates static RS256 token bindings for distinct audiences. Only the private gateway has these bindings. The [gateway entrypoint](../../apps/oidc-gateway/src/index.ts) returns 404 for HTTP. The control plane uses the `OIDC_GATEWAY` service binding. The gateway calls back to `GatewayAuthority` for live authorization.
+
+The [generated manifest](../../infra/bootstrap/modules/terroir-org/gateway.tf) binds one tenant workspace ID, project ID and phase to fixed destinations. For example, `terroir:acme:Network.Core:prod:plan` represents project `Network Core`. The [AWS](../../infra/bootstrap/modules/terroir-oidc-aws/main.tf) and [GCP](../../infra/bootstrap/modules/terroir-oidc-gcp/main.tf) examples constrain issuer `https://oidc.cloudflare.com/accounts/<account-id>`, deployed gateway subject `worker:<worker-id>` and phase audience. Configure trust and least-privilege permissions in a separate IAM root. The template does not automatically combine audiences when a provider reaches a limit.
+
+[Deployment](../../infra/bootstrap/README.md#deploy-a-release-or-gateway-change) and [activation](../../apps/control-plane/src/gateway/grants.ts) are separate. A Terraform apply produces a manifest. A release operator drains, revokes existing grants, deploys the gateway and verifies the [manifest digest](../../apps/oidc-gateway/build.ts). A human owner then activates a workspace and phase.
+
+| State | Transition and guard |
+| --- | --- |
+| Disabled | No row. An owner requests activation against the deployed digest. Reserve a fresh epoch with a null digest. |
+| Verifying | Probe every configured provider. No session leaves the gateway. Success sets the digest only if the epoch and workspace project still match. Failure removes the matching reservation. |
+| Enabled | The row, project and deployed digest agree. Pin the active epochs for the run. |
+| Stale | A changed digest, missing grant or project mismatch prevents issuance. Revoke before re-enabling. |
+| Any activation | Revocation or a workspace move deletes the row. A late probe cannot recreate it. Returning to a former project does not restore its grant. |
 
 ### 7.2 Private exchange and refresh
 
-See [09](09-implementation-contracts.md) for the grant, destination and refresh checks. The gateway takes a run reference and verifies the live phase. Resolve the role, audience and provider endpoint from trusted deployed configuration. Never accept an exchange URL or binding key from the caller.
+1. A [loopback adapter](../../containers/tf-runner/src/credentials.ts) listens on a dynamically allocated `127.0.0.1` port for the phase. It calls `POST /internal/tf-credentials/v1/:provider` with the executor bearer, run ID and epoch. The [control plane](../../apps/control-plane/src/gateway.ts) derives the workspace, phase and receipt. Reject request bodies, query parameters and caller-selected destinations.
+2. The gateway resolves the deployed entry. Before exchange, the control plane checks the live receipt, pinned epoch, project and digest. The [exchange code](../../apps/oidc-gateway/src/exchange.ts) checks issuer, audience and deployed execution on the managed binding. It uses fixed HTTPS endpoints and rejects redirects. The provider verifies the signed proof.
+3. Before returning credentials, record the latest external expiry on the receipt, audit the issuance and recheck authorization. Repeat for refresh. Closing the phase or revoking the grant blocks future issuance. Already delivered credentials can remain valid through their own expiry.
 
-| Provider | Exchange | Refresh |
+| Provider | Exchange request | Runner interface |
 | --- | --- | --- |
-| AWS | AssumeRoleWithWebIdentity using the phase-specific trust policy | AWS SDK container credential endpoint |
-| GCP | STS federation followed by service-account impersonation | Prove a loopback metadata adapter with the stock provider |
+| AWS | STS `AssumeRoleWithWebIdentity` for 900 seconds | `AWS_CONTAINER_CREDENTIALS_FULL_URI` and a random `AWS_CONTAINER_AUTHORIZATION_TOKEN` |
+| GCP | Workload Identity Federation through STS, then `generateAccessToken` for the target service account for 3,600 seconds | `GCE_METADATA_HOST` and the Google metadata protocol. Return a final access token with expiry. An executable subject-token source expects a different credential type. |
 
-Record credential expiry per receipt. Revoking a grant cuts off refresh but does not invalidate already issued credentials. The gateway is private and has no public or preview endpoint. Other provider integrations are deferred.
+Both integrations require live identity and refresh checks with the stock providers on dedicated targets. A mocked response or a successful activation probe alone cannot qualify refresh. Other outbound exchanges are deferred.
 
-## 8. Unbounded Append-Only Audit Log (`AuditSinkDO` → R2, NEVER D1)
+<a name="8-unbounded-append-only-audit-log-auditsinkdo--r2-never-d1"></a>
 
-### 8.1 Architectural Invariant
+## 8. Append-only audit history
 
-**Audit logs MUST NEVER be written to D1.** D1 has a hard **10 GB per-database ceiling** and single-primary write throughput. Storing high-volume audit events (CLI auth, state reads, run transitions, RBAC changes, webhook verifications) in D1 risks both write contention on the primary and permanent database exhaustion. Instead, every security and state mutation emits structured events asynchronously to **`AuditSinkDO`** (optionally buffered through a Cloudflare Queue for burst absorption), which flushes immutable time-partitioned compressed JSONL archives to **Cloudflare R2**.
+### 8.1 Architectural invariant
 
-### 8.2 Audit Event Schema
+Mutation receipts belong beside the operation or in the [audit sink](../../apps/control-plane/src/events.ts). Keep unbounded history in the audit bucket. State and audit history are retained indefinitely. Closed-run log and plan retention is separate and defaults to 30 days.
 
-```typescript
-// packages/audit/types.ts
-export type AuditAction =
-  | "auth.access_login" | "auth.access_denied" | "auth.cli_login" | "auth.cli_login_failed"
-  | "token.created" | "token.revoked" | "token.auth_failed"
-  | "rbac.user_role_changed" | "rbac.team_changed" | "rbac.project_grant_changed"
-  | "rbac.workspace_grant_changed" | "rbac.access_denied"
-  | "workspace.created" | "workspace.updated" | "workspace.deleted"
-  | "workspace.locked" | "workspace.unlocked" | "workspace.force_unlocked"
-  | "state.uploaded" | "state.downloaded" | "state.diff_viewed" | "state.rolled_back" | "state.refused_staged"
-  | "run.created" | "run.confirmed" | "run.discarded" | "run.canceled" | "run.force_canceled" | "run.completed"
-  | "var.created" | "var.updated" | "var.deleted" | "varset.changed"
-  | "oidc.provider_changed" | "oidc.credentials_exchanged" | "oidc.credentials_refreshed"
-  | "kek.rotation_started" | "kek.rotation_completed" // Reserved for Post-1.0 (v1.1) KeyRotationWorkflow
-  | "ci.oidc_exchange_succeeded" | "ci.oidc_exchange_denied" | "ci.oidc_rule_changed"
-  | "bootstrap.cutover_completed";
+### 8.2 Audit event schema
 
-export interface AuditEvent {
-  event_id: string;                 // ULID (time-ordered, globally unique)
-  ts: string;                       // ISO-8601 UTC millisecond precision
-  org_id: string;
-  actor: {
-    type: "user" | "team_token" | "org_token" | "ci_token" | "exec_token" | "boot_token" | "system";
-    id: string;                     // userId, teamId, ruleId, runId, or 'system'
-    email?: string;
-    token_id?: string;
-    token_tier?: "user" | "team" | "org" | "ci" | "exec" | "boot";
-    ip?: string;
-    cf_ray?: string;
-  };
-  action: AuditAction;
-  target: {
-    type: "org" | "project" | "workspace" | "run" | "state_version" | "variable" | "varset" | "team" | "user" | "token" | "oidc" | "oidc_trust_rule" | "kek";
-    id: string;
-    project_id?: string;
-    workspace_id?: string;
-  };
-  outcome: "allow" | "deny" | "error";
-  http_status?: number;
-  metadata: Record<string, string | number | boolean | null>; // Strictly scrubbed — NO secrets, tokens, or raw state!
-}
-```
+An event contains `id`, `at`, `actor`, `action`, `target` and `details`. Use a route template and bounded target for API mutations. Explicit events allowlist fields such as workspace, run, receipt, decision reason and credential expiry. Keep secrets out of reasons. Never record bearer values, signed URLs, raw claims documents, state or plan contents.
 
-### 8.3 `AuditSinkDO` Batching, R2 Partitioning & Daily Manifests
+[GitHub activity](../../apps/web/src/organization.tsx) uses the same authorized pages. Exchange events record latency and, when verified and associated with a known workspace, workflow context. Planned and terminal run events identify the originating workflow separately from the person who approved or canceled the run. Their elapsed time includes approval waits. The UI resolves a rule name only for the same revision and links runs through visible workspaces.
 
-```mermaid
-flowchart LR
-    Callers["Worker Middleware + Noun DOs<br/>(ctx.waitUntil / Queue)"] -->|"append(AuditEvent[])"| Sink["AuditSinkDO<br/>(DO SQLite Crash-Safe Buffer)"]
-    Sink -->|"Flush on alarm(30s)<br/>or 500 events / 512 KiB"| Gz["Gzip (optional KEK AES-GCM)<br/>Compute SHA-256 Digest"]
-    Gz -->|"PUT onlyIf: etagDoesNotMatch:'*'"| Chunk["R2 Immutable Chunk<br/>audit/YYYY/MM/DD/HH/<ulid>.jsonl.gz"]
-    Gz -->|"ETag CAS Update"| Manifest["R2 Daily Manifest<br/>audit/YYYY/MM/DD/_manifest.json"]
-```
+<a name="83-auditsinkdo-batching-r2-partitioning--daily-manifests"></a>
 
-1. **Crash-Safe Ingestion:** `AuditSinkDO` (sharded by 1 global sink for single-org v1.0, or `audit-sink-<0..3>` if write volume exceeds 1,000 events/s) writes incoming events into its local DO SQLite table `pending_events(event_id TEXT PRIMARY KEY, ts TEXT, payload_json TEXT)` and schedules `ctx.storage.setAlarm(Date.now() + 30_000)` if no alarm is armed.
-2. **Flush Trigger:** Flushes whenever `pending_count >= 500`, buffered bytes `>= 512 KiB`, or the 30-second alarm fires.
-3. **Immutable R2 Object Layout:**
-   - **Chunk Key:** `audit/YYYY/MM/DD/HH/<ulid>.jsonl.gz` (or `.jsonl.gz.enc` when audit encryption-at-rest under `KEK_V*` is enabled, with AAD `audit:<YYYY/MM/DD/HH>/<ulid>`).
-   - **Write-Once Guarantee:** Uses R2 conditional write `onlyIf: { etagDoesNotMatch: "*" }`, preventing accidental overwrite of historical audit files.
-   - **Daily Manifest (`audit/YYYY/MM/DD/_manifest.json`):** Updated via R2 ETag conditional write (`onlyIf: { etagMatches: prevEtag }`, retried on CAS conflict):
-     ```json
-     {
-       "date": "2026-12-16",
-       "updated_at": "2026-12-16T23:25:00.120Z",
-       "total_events": 14820,
-       "chunks": [
-         {
-           "key": "audit/2026/12/16/23/01JFK9Z...jsonl.gz",
-           "sha256": "9c3a...f1",
-           "event_count": 412,
-           "min_ts": "2026-12-16T23:00:01.104Z",
-           "max_ts": "2026-12-16T23:00:31.089Z",
-           "actions": ["run.confirmed", "state.uploaded", "token.created"],
-           "workspace_ids": ["ws-01J...", "ws-01K..."]
-         }
-       ]
-     }
-     ```
-4. **Delete Local Buffer Only After R2 Commit:** `AuditSinkDO` deletes flushed rows from DO SQLite strictly after R2 `PUT` returns HTTP 200.
+### 8.3 AuditSinkDO batching and archive recovery
 
-### 8.4 Audit Retrieval API (`GET /api/internal/audit`)
+- `intent → pending`. After authentication, middleware records an intent before a protected API mutation. Completion atomically replaces it with an outcome. A stranded intent becomes `unknown` after five minutes. Inspect the resource before repeating the operation. Run decisions use a separate durable outbox.
+- `pending → sealed → archived`. Freeze the upper sequence number for a batch of up to 100 events. Write the JSON array to `audit/v1/<16-digit-segment>.json`. For replayable event IDs write deduplication receipts under `audit/receipts/v1/`. Advance the archived cursor and delete pending rows only after publication.
+- A retry uses the same sealed bytes. The [artifact store](../../apps/control-plane/src/artifacts.ts) conditionally publishes wrapped keys and objects, checks content identity and rejects conflicting writes. Stable event IDs are checked against pending rows and archived receipts.
 
-Powers Wireframe #08 (`08-oidc-security-keys.html` Audit tab) and SIEM export. Requires Org `owner` or `admin` role (`403` otherwise):
+### 8.4 Audit retrieval API (`GET /api/internal/audit`)
 
-- **Query Parameters:** `from` (ISO-8601, default `-24h`), `to` (ISO-8601, default `now`), optional `action`, `actor_id`, `workspace_id`, `outcome`, `limit` (default `100`, max `500`), `cursor` (opaque base64url `{ key, lineOffset }`).
-- **Execution Strategy (Memory-Safe Streaming):**
-  1. Enumerate calendar dates across `[from..to]` (capped at 31 days per interactive query; longer ranges use async export).
-  2. Fetch `audit/YYYY/MM/DD/_manifest.json` per day (falling back to `ARTIFACTS_BUCKET.list({ prefix: "audit/YYYY/MM/DD/" })` if a day's manifest is mid-write).
-  3. **Prune chunks before reading** using each manifest entry's `[min_ts, max_ts]`, `actions[]`, and `workspace_ids[]` facets!
-  4. Stream matching chunks in reverse chronological order through `DecompressionStream("gzip")` (and WebCrypto chunk decryption if `.enc`), line-splitting on `\n` so isolate heap stays well under 16 MiB even when scanning thousands of events.
-  5. Return `{ events, nextCursor, scannedChunks }`.
+Browser users need `audit:read`, granted to the owner and organization admins. Read `{ events, next }` newest sequence first. Pass `next` unchanged as `?before=` until it is null. Each page contains at most 50 events and reads at most five archive segments. UI filters apply to that page. A page without GitHub events can still have older matches.
 
----
+## 9. Security threat model & mitigations
 
-## 9. Security Threat Model & Mitigations
+| Operational risk | Response |
+| --- | --- |
+| A user loses one source of authority | Check direct membership, unexpired Access groups, team flags and all grants. Removing an IdP assignment alone does not revoke an existing CLI token. Disable the member to stop user credentials. |
+| Work is queued when permissions change | Recheck the granted identity, receipt and plan pins. Deny stale decisions. A running apply must still be able to report checkpoints under its valid receipt. To stop work, cancel the run and verify termination. |
+| An interrupted apply may have changed infrastructure | Fence writes, retain staged evidence and account for residual credentials. After verified stop, an ordinary workspace admin or owner may reconcile or explicitly authorize a warned retry. Bootstrap requires the owner. See [recovery transitions](10-state-machines.md#admission-and-recovery). |
+| Configuration or a provider discloses secrets | Limit code authors and reviewers, protect state readers, use synthetic inputs for untrusted tests and separate plan and apply cloud permissions. Masking logs cannot constrain arbitrary code. |
+| Access or control-plane lockout | Follow the [operator procedure](../../infra/bootstrap/README.md#lockout) and [offline reader](../../apps/cli/README.md). Verify the authenticated chain under an external fence. Never infer the committed head from the newest object or expose escrow through the UI. |
 
-| Threat / Attack Vector | Severity | Concrete Architectural Mitigation |
-| :--- | :--- | :--- |
-| **Access JWT Forgery / Cross-App Replay / `ctx.access` Bypass** | Critical | Never read `ctx.access` (undefined on Static Assets Workers). Always verify `Cf-Access-Jwt-Assertion` RS256 signature against cached `cdn-cgi/access/certs`, strictly pinning `iss`, exact `CF_ACCESS_AUD`, `exp`/`nbf`, and `alg === "RS256"`. |
-| **Stale D1 Read Replica Accepting Revoked Token or Demoted User** | High | Token revocation, user disabling, and RBAC changes write with `first-primary` and propagate `X-Terroir-D1-Bookmark`. Critical mutating gates (`apply`, `force-unlock`, `rollback`, `oauth/token`) always open `first-primary` sessions. `OrgHubDO` pushes immediate WebSocket revocation tombstones and closes active `RunDO` log sockets. |
-| **PKCE Authorization Code Interception / Open Redirect on `terraform login`** | High | `/oauth/authorize` strictly pins `redirect_uri` to `http://(127.0.0.1\|localhost):(10000..10010)/...`, enforces `S256` only, binds CSRF consent form to Access identity, expires codes in 60s, and consumes codes atomically (`DELETE ... RETURNING`) on `first-primary` with constant-time `timingSafeEqual` S256 verification. |
-| **Cross-Workspace Ciphertext Transplant (D1/DO Tampering) & R2 Blob Encryption** | High | **Unified Hybrid PQ Wrapping (`X-Wing`: `ML-KEM-768 + X25519` → `AES-256-GCM`) under single active `PQ_KEK_PRIV_V1` (v1.1 rotation-ready via `pq_kek_id`):** (1) Small structured secrets in D1/DO SQLite (sensitive variables) use AES-256-GCM envelope encryption with immutable context bound into WebCrypto AAD (`var:<wsId>:<varId>`, `varset-var:<varsetId>:<varId>`), so transplanting ciphertext across workspaces fails GCM authentication. (Zero self-hosted OIDC RSA signing keys exist in D1 or Secrets Store.) (2) Raw `.tfstate` JSON and plan blobs in R2 use **per-object R2 Native SSE-C (`ssecKey`)** wrapped under `PQ_KEK_PUB_V1` — zero custom binary formats, and containers never hold R2 credentials or `ssecKey`. |
-| **Plan-to-Apply OIDC Privilege Escalation & Raw JWT Exfiltration** | Critical | `terroir-control-plane` holds zero `oidc_tokens` bindings. The isolated `terroir-oidc-gateway` Worker (`workersDev: false`, private RPC only) declares separate static `plan` and `apply` audiences (`terroir:<org>:<project>:<workspace>:<plan\|apply>`), exchanges the 5-min Cloudflare Managed OIDC JWT gateway-side at AWS/GCP STS, and returns **only** short-lived session credentials (`plan` `tfc_exec_` tokens cannot request `apply` bindings/roles). Cloud IAM trust policies enforce **BOTH** `sub == worker:<GATEWAY_WORKER_ID>` **AND** exact `aud`, and raw Cloudflare OIDC JWTs never enter runner containers. |
-| **Secret Leakage in Logs, APIs, or Container Reuse** | Critical | Sensitive variables are write-only (`value: null` on read); short-lived STS session credentials, loopback refresh URIs, and sensitive vars are delivered strictly via private loopback `/execute` body (never Dockerfile/envVars), raw Cloudflare OIDC JWTs never leave `terroir-oidc-gateway`, credential helpers live in `/dev/shm` mode `0600`, all secrets/STS tokens are scrubbed from log streams before `RunDO`, and microVMs are hard-destroyed in `finally`. |
-| **D1 10 GB Exhaustion / Audit Log Tampering** | High | Unbounded audit logs are strictly banned from D1. `AuditSinkDO` flushes immutable write-once `.jsonl.gz` objects (`onlyIf: { etagDoesNotMatch: "*" }`) to R2 with SHA-256 manifests and bucket retention policies. |
-| **GitHub Actions OIDC JWT Forgery / Claim Spoofing** | High | `POST /api/v1/ci/token-exchange` verifies RS256 signatures against `https://token.actions.githubusercontent.com/.well-known/jwks` (strict `iss`, `aud`, `exp`/`nbf`, `alg === "RS256"`), matches exact D1 `github_oidc_trust_rules` (repo, ref, optional environment & `job_workflow_ref`), caps minted `tfc_ci_` tokens to 15 minutes (`<= 900s`) and rule-scoped RBAC, and audits each decision in `AuditSinkDO` ([Doc 08](./08-github-actions-and-inbound-oidc.md)). |
-| **Total Control-Plane / Access Lockout (Admin Self-Lockout)** | High | Raw `.tfstate` JSON for `platform-bootstrap` always resides in R2 encrypted natively via per-object R2 SSE-C wrapped under `PQ_KEK_PRIV_V1`. Strictly as an **operator CLI / runbook procedure** (never exposed in the Web UI), an operator with the offline escrowed X-Wing seed decapsulates the state's `ssecKey` and pulls raw state directly using standard `aws s3api get-object --sse-customer-algorithm AES256 --sse-customer-key ...` or runs stock local `terraform` with `backend "s3" { sse_customer_key = ... }` (see `06-frontend-sync-bootstrap-and-testing.md` §3.4). |
+For changes, start with [identity histories](../../apps/control-plane/src/identity/lifecycle.test.ts), [trust properties](../../packages/oidc/src/index.test.ts) and [gateway exchange checks](../../apps/oidc-gateway/src/exchange.test.ts). Use the [testing plan](../sprint/testing.md) for browser, CLI, revocation and hosted milestones.
