@@ -78,29 +78,38 @@ resource "tfe_variable" "cloudflare" {
 module "bootstrap_github" {
   source    = "./modules/terroir-github-oidc"
   workspace = tfe_workspace.bootstrap
-  rules = {
-    # main = {
-    #   repository          = "acme/platform"
-    #   repository_id       = "12345"
-    #   repository_owner_id = "67890"
-    #   workflow            = "platform.yml"
-    #   events              = ["push"]
-    #   ref                 = "refs/heads/main"
-    #   environment         = "production"
-    #   permission          = "queue"
-    # }
-  }
+  rules     = local.bootstrap_github
 }
 
 output "bootstrap_workspace_id" {
   value = tfe_workspace.bootstrap.id
 }
 
+module "workspaces" {
+  source   = "./modules/terroir-workspace"
+  for_each = local.workspaces
+
+  name                      = each.key
+  project                   = each.value.project
+  directory                 = try(each.value.directory, "")
+  drift_cron                = try(each.value.drift_cron, null)
+  github_oidc               = try(each.value.github_oidc, {})
+  cloud_grants              = try(each.value.cloud_grants, {})
+  execution_mode            = try(each.value.execution_mode, "remote")
+  auto_apply                = try(each.value.auto_apply, false)
+  remote_state_consumer_ids = lookup(local.workspace_consumers, each.key, [])
+}
+
+module "cloud_grant_gateway" {
+  source  = "./modules/terroir-cloud-grant-gateway"
+  release = local.terroir_version
+  grants  = flatten(values(module.workspaces)[*].gateway_grants)
+}
+
+output "terroir_version" {
+  value = module.cloud_grant_gateway.release
+}
+
 output "gateway_manifest" {
-  value = {
-    version = 1
-    # With the small organization example, replace [] with
-    # flatten(values(module.workspaces)[*].gateway_grants)
-    grants = []
-  }
+  value = module.cloud_grant_gateway.manifest
 }

@@ -2,13 +2,9 @@
 
 Start with the [installed root](../bootstrap/README.md#provision-the-service). The service creates one organization at startup. The first organization apply [imports it](../bootstrap/org.tf) as `tfe_organization.this`. Projects, teams and variable sets each reference `tfe_organization.this.name`. Workspaces inherit the organization from their project.
 
-After checking the domain, just before running `org`, add [small-org.tf.example](small-org.tf.example) to the generated root. Run this from the Terroir checkout with `platform` set to the new root.
+After checking the domain, just before running `npx @terroir/cli@0.0.1 org "$platform"`, replace the initial [workspaces.tf](../bootstrap/workspaces.tf) with [small-org.tf.example](small-org.tf.example). Preserve any custom edits. Keep `local.bootstrap_github` empty through migration and verification.
 
-```sh
-cp -n infra/examples/small-org.tf.example "$platform/apps.tf"
-```
-
-Keep the generated `org.tf` in place. The installer activates it when it runs `org`. Expect one import and 19 creates, including the four reserved bootstrap resources. To start with just the platform, skip the copy and expect one import and four creates. You can add other `.tf` files later.
+Keep the generated `org.tf` in place. The installer activates it when it runs `org`. Expect one import and 19 creates, including the four reserved bootstrap resources. To start with just the platform, keep the empty workspace map and expect one import and four creates. You can add other `.tf` files later.
 
 ## Follow the references
 
@@ -20,19 +16,21 @@ Keep the generated `org.tf` in place. The installer activates it when it runs `o
 | `module.workspaces["api-prod"].id` | Grant the team read access with `tfe_team_access` or identify a run trigger destination.    |
 | `tfe_team.developers.id`           | Use the same team for multiple grants. Membership is independent of the grants.             |
 
-For multiple workspaces, use a configuration object keyed by stable workspace names. The example passes `local.workspaces` to `for_each`. Add `github_oidc` and `cloud_grants` to individual entries. Keep the reserved bootstrap workspace separate.
+For multiple workspaces, use a configuration object keyed by stable workspace names. The [generated root](../bootstrap/org.tf) passes `local.workspaces` to `for_each`. Add `github_oidc` and `cloud_grants` to individual entries. Keep the reserved bootstrap workspace separate.
 
 Each workspace defaults to Terraform 1.17.3, remote execution, manual approval and private state. Set `directory` relative to the uploaded repository, or omit it for a root-level configuration. The production workspace checks for drift daily at 06:00 UTC.
 
 ## Share outputs by reference
 
-To let `api-dev` read the current outputs of `core-network`, add this argument to `module "workspaces"`. Use a direct reference to the consumer. Looking up a computed key in the same module collection can cause a dependency cycle.
+To let `api-dev` read the current outputs of `core-network`, set `workspace_consumers` in the `locals` block in `workspaces.tf`. Use a direct reference to the consumer. Looking up a computed key in the same module collection can cause a dependency cycle.
 
 ```hcl
-remote_state_consumer_ids = each.key == "core-network" ? [module.workspaces["api-dev"].id] : []
+workspace_consumers = {
+  "core-network" = [module.workspaces["api-dev"].id]
+}
 ```
 
-List every approved consumer. Terraform reconciles the entire set on apply and removes grants added only in the browser. Omitting the argument restores the empty set. Both organization-wide and project-wide sharing stay off. The grant includes **sensitive outputs**. A regular `tfe_outputs` data source can copy them into downstream state.
+List every approved consumer. Terraform reconciles the entire set on apply and removes grants added only in the browser. Removing the producer entry restores the empty set. Both organization-wide and project-wide sharing stay off. The grant includes **sensitive outputs**. A regular `tfe_outputs` data source can copy them into downstream state.
 
 To also plan production after the network workspace commits a change, add a separate run trigger. This does not grant access to outputs. The API rejects cycles.
 
@@ -84,10 +82,14 @@ cloud_grants = {
 }
 ```
 
-In the existing `gateway_manifest` output in `org.tf`, replace `grants = []` with the following expression.
+The generated [org.tf](../bootstrap/org.tf) already combines grants with the [cloud grant gateway module](../bootstrap/modules/terroir-cloud-grant-gateway/main.tf). No additional edit is needed.
 
 ```hcl
-grants = flatten(values(module.workspaces)[*].gateway_grants)
+module "cloud_grant_gateway" {
+  source  = "./modules/terroir-cloud-grant-gateway"
+  release = local.terroir_version
+  grants  = flatten(values(module.workspaces)[*].gateway_grants)
+}
 ```
 
-`values` orders the instances by workspace key. Each returns a list of grants, empty by default. `flatten` combines them into one list. Review each configured phase. Follow the [gateway deployment and verification steps](../bootstrap/README.md#deploy-a-release-or-gateway-change) before enabling any grant.
+`values` orders the instances by workspace key. Each returns a list of grants, empty by default. `flatten` combines them into one list. The root publishes the desired software version in `terroir_version` and the validated grant list in `gateway_manifest`. The manifest's `version = 1` identifies its schema. Only the owner CLI deploys the Worker. Review each configured phase. Follow the [gateway deployment and verification steps](../bootstrap/README.md#deploy-a-release-or-gateway-change) before enabling any grant.

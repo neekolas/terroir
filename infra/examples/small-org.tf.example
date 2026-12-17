@@ -11,6 +11,23 @@ resource "tfe_project" "apps" {
 }
 
 locals {
+  # Configure only after cutover and a clean owner run.
+  bootstrap_github = {
+    # main = {
+    #   repository          = "acme/platform"
+    #   repository_id       = "12345"
+    #   repository_owner_id = "67890"
+    #   workflow            = "platform.yml"
+    #   events              = ["push"]
+    #   ref                 = "refs/heads/main"
+    #   environment         = "production"
+    #   permission          = "queue"
+    # }
+  }
+
+  # Producer workspace name => list of consumer workspace IDs.
+  workspace_consumers = {}
+
   workspaces = {
     "core-network" = {
       project   = tfe_project.network
@@ -27,18 +44,6 @@ locals {
       # Add github_oidc and cloud_grants here after configuring trust.
     }
   }
-}
-
-module "workspaces" {
-  source   = "./modules/terroir-workspace"
-  for_each = local.workspaces
-
-  name         = each.key
-  project      = each.value.project
-  directory    = try(each.value.directory, "")
-  drift_cron   = try(each.value.drift_cron, null)
-  github_oidc  = try(each.value.github_oidc, {})
-  cloud_grants = try(each.value.cloud_grants, {})
 }
 
 resource "tfe_team" "developers" {
