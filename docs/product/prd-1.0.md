@@ -83,7 +83,7 @@ Ordinary assignments favor workspace values and more specific sets. CLI override
 
 ### 4.6 Drift, schedules and run triggers
 
-Use separate five-field UTC schedules for drift checks and ordinary runs. Claim each due slot once and recover a lost acknowledgement. A drift check uses a refresh-only plan against the last applied configuration. Never remediate automatically from a drift result. Show the affected resources and link the plan. A failed check preserves known drift. Pause after five failures and surface the condition. Require explicit opt-in to automatic apply for a scheduled run.
+Use separate five-field UTC schedules for drift checks and ordinary runs. Claim each due slot once and recover a lost acknowledgement. A drift check uses a refresh-only plan against the last applied configuration. Never remediate automatically from a drift result. Show the affected resources and link the plan. A failed check preserves known drift. Pause after five consecutive automatic failures and show why. Manual checks, cancellations, discarded and expired approvals, and results from a superseded policy never consume the budget. A manual check also cannot reset it. Pausing leaves any plan waiting for approval in place. Discard it separately to release the workspace. Require explicit opt-in to automatic apply for a scheduled run.
 
 Reject cycles in the trigger graph, including disabled edges. One successful upstream apply that commits changed state can deliver once per edge and upstream version. A failed, speculative or unchanged result cannot cause a cascade. Give failed deliveries a visible retry. A manual retry or changed destination requires approval.
 

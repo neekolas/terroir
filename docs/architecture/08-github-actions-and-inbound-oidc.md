@@ -68,13 +68,17 @@ The bundled actions support `pull_request`, `push` and `workflow_dispatch`. They
 
 Use [migration 0002](../../apps/control-plane/migrations/0002_identity.sql) and subsequent migrations. A single primary transaction consumes the hash of the proof's `jti` and stores the new bearer hash and admission metadata. A duplicate proof cannot mint another bearer. Replay entries survive through proof expiry plus 60 seconds. Expired rows are eligible for cleanup during exchange.
 
+Record an audit intent before the transaction. A lost database reply leaves the intent open. Return 503 and require a fresh proof. Do not classify it as a replay merely because the JTI now exists. The missing reply could have acknowledged the original mint. Only an acknowledged transaction with no new token proves a duplicate.
+
 A successful JSON response includes `token`, `token_id`, `token_type`, `subject_id`, `expires_at`, `ttl_seconds`, `trust_rule_id`, `granted_permission` and `scope` with organization, project ID and workspace ID. The response uses `Cache-Control: no-store`. A session bookmark may accompany it. Never log the JWT, bearer or signed URL.
 
 ```mermaid
 stateDiagram-v2
     [*] --> Proof
     Proof --> Denied : invalid, unauthorized or replayed
-    Proof --> Issued : consume JTI and insert token
+    Proof --> Issued : acknowledged mint and JTI claim
+    Proof --> Unconfirmed : lost transaction reply
+    Unconfirmed --> Proof : fresh proof only
     Issued --> Expired : lifetime ends
     Issued --> Denied : live admission no longer matches
     Issued --> Admitted : accepted run stores admission
