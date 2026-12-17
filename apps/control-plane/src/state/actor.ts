@@ -1,4 +1,5 @@
-import { getObject } from "../artifacts";
+import { openStreamedObject } from "../artifacts";
+import { discardScratch } from "./stream";
 import { audit } from "../events";
 import { id, type Principal, type Row } from "../platform";
 import { Admission, sameActor } from "./admission";
@@ -114,6 +115,15 @@ export class WorkspaceDO extends Admission {
     if (alarm === null || alarm > Date.now() + 30_000)
       await this.ctx.storage.setAlarm(Date.now() + 30_000);
   }
+  async scratch(ws: string) {
+    await this.arm();
+    const prefix = `state/${ws}/scratch/${crypto.randomUUID()}/`;
+    this.kv.put("scratch:" + prefix, Date.now() + 2 * TTL);
+    return prefix;
+  }
+  forgetScratch(prefix: string) {
+    this.kv.delete("scratch:" + prefix);
+  }
   async reserveRecovery(ws: string, actor: Principal, receiptId: string, evidence: Evidence) {
     await this.arm();
     return this.tx(() => {
@@ -212,7 +222,6 @@ export class WorkspaceDO extends Admission {
       const ticket = this.ticket(stateId);
       if (
         !ticket ||
-        ticket.expires <= Date.now() ||
         !sameActor(ticket.actor, actor) ||
         (ticket.writing && ticket.writing.sha256 !== evidence.sha256)
       )
@@ -349,30 +358,48 @@ export class WorkspaceDO extends Admission {
     const total = staged ? (this.kv.get<number>(refused) ?? 0) : (this.current?.sequence ?? 0);
     const start = total - (page - 1) * size;
     const hot = new Map<number, StateHead>();
+    if (!staged && this.current) hot.set(this.current.sequence, this.current);
     for (const [, entry] of this.kv.list<StateHead>({ prefix: "outbox:" })) {
       if (!!entry.failure === staged) hot.set(entry.sequence, entry);
     }
-    const items = await Promise.all(
-      Array.from({ length: Math.max(0, Math.min(start, size)) }, async (_, offset) => {
-        const n = start - offset;
-        const version = hot.get(n) ?? (await fetchMetadata(this.env, indexKey(ws, staged, n)));
-        if (!version) throw new Error("State history index unavailable");
-        return version;
-      }),
-    );
+    // Limit concurrent decryptions on deep pages. The head and unpublished
+    // rows remain authoritative while older entries live only in R2.
+    const items: StateHead[] = [];
+    const count = Math.max(0, Math.min(start, size));
+    const load = async (n: number) => {
+      const version = hot.get(n) ?? (await fetchMetadata(this.env, indexKey(ws, staged, n)));
+      if (!version) throw new Error("State history index unavailable");
+      return version;
+    };
+    while (items.length < count) {
+      const first = start - items.length;
+      const width = Math.min(4, count - items.length);
+      items.push(...(await Promise.all(Array.from({ length: width }, (_, i) => load(first - i)))));
+    }
     return { total, items, markerPending: this.kv.get<string>(publishing) };
   }
   async alarm() {
     await this.ctx.storage.setAlarm(Date.now() + 60_000);
+    for (const [key, expiry] of this.kv.list<number>({ prefix: "scratch:" })) {
+      if (expiry > Date.now()) continue;
+      await discardScratch(this.env, key.slice("scratch:".length));
+      this.kv.delete(key);
+    }
     for (const [key, ticket] of this.kv.list<Ticket>({ prefix: "pending:" })) {
       if (ticket.expires > Date.now()) continue;
+      // Keep the reservation briefly for an already authenticated upload
+      // that is still receiving bytes. Expiry fences promotion in finalize.
+      if (!ticket.writing && ticket.expires + TTL > Date.now()) continue;
       if (ticket.writing) {
-        const object = await getObject(
+        const object = await openStreamedObject(
           this.env,
           this.env.STATE_BUCKET,
           rawKey(ticket.workspaceId, ticket.id),
         );
         if (object) {
+          await object.body.cancel();
+          if (object.size !== ticket.writing.size || object.sha256 !== ticket.writing.sha256)
+            throw new Error("State envelope mismatch");
           this.tx(() => {
             const latest = this.ticket(ticket.id);
             if (latest?.writing) this.finalize(latest, latest.writing, true);
@@ -388,6 +415,7 @@ export class WorkspaceDO extends Admission {
       await this.publish(item);
     if (
       ![
+        ...this.kv.list({ prefix: "scratch:", limit: 1 }),
         ...this.kv.list({ prefix: "outbox:", limit: 1 }),
         ...this.kv.list({ prefix: "pending:", limit: 1 }),
       ].length

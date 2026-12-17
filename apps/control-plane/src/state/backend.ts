@@ -1,9 +1,9 @@
 import { fail, workspace, type App, type Ctx, type Principal, type Env } from "../platform";
 import { authorizeExecutor } from "../runs";
 import { audit } from "../events";
-import { putObject } from "../artifacts";
-import { digest, rawKey, inspect, fetchMetadata, parse } from "./snapshot";
-import { readBounded, decode, readRaw, commit } from "./uploads";
+import { readRaw, withUpload, type Upload, type Source } from "./stream";
+import { digest, rawKey, type Evidence, fetchMetadata, parse } from "./snapshot";
+import { readBounded, decode, commitPrepared } from "./uploads";
 
 async function executor(c: Ctx, ws: string, write: boolean) {
   const auth = c.req.header("Authorization") ?? "";
@@ -39,7 +39,19 @@ export async function stageState(
   ws: string,
   runId: string,
   receiptId: string,
-  bytes: Uint8Array,
+  source: Source,
+) {
+  return withUpload(env, ws, source, false, async (file) =>
+    stagePrepared(env, ws, runId, receiptId, file, await file.evidence()),
+  );
+}
+async function stagePrepared(
+  env: Env,
+  ws: string,
+  runId: string,
+  receiptId: string,
+  file: Upload,
+  evidence: Evidence,
 ) {
   const stub = workspace(env, ws);
   if (!(await stub.livePhase(runId, "apply", receiptId))) fail(403, "Executor is inactive");
@@ -52,7 +64,7 @@ export async function stageState(
     scope: "apply",
     workspaceId: ws,
   };
-  const evidence = await inspect(bytes);
+
   const ticket = await stub.reserveRecovery(ws, actor, receiptId, evidence);
   if (!ticket) fail(403, "Executor is inactive");
   if ("publishedId" in ticket) {
@@ -60,7 +72,7 @@ export async function stageState(
     if (!prior?.failure) fail(503, "Recovery staging unavailable");
     return prior;
   }
-  await putObject(env, env.STATE_BUCKET, rawKey(ws, ticket.id), bytes);
+  await file.save(rawKey(ws, ticket.id));
   const item =
     (await stub.finishWrite(ticket.id, evidence.sha256, true)) ??
     (await stub.version(ws, ticket.id));
@@ -77,14 +89,14 @@ export function registerBackend(app: App) {
     if (!stateId) return new Response(null, { status: 204 });
     const item = await stub.version(ws, stateId);
     if (!item || item.failure) fail(503, "Pinned state unavailable");
-    const raw = await readRaw(c.env, item);
+
     await audit(c.env, actor, "state.executor-read", item.id, {
       workspaceId: ws,
       runId,
       receiptId,
     });
     if (!(await stub.livePhase(runId, phase, receiptId))) fail(403, "Execution stopped");
-    return new Response(raw as Uint8Array<ArrayBuffer>, {
+    return new Response(await readRaw(c.env, item), {
       headers: { "content-type": "application/json", "cache-control": "no-store" },
     });
   });
@@ -110,43 +122,45 @@ export function registerBackend(app: App) {
     const lockId = c.req.query("ID");
     if (!lockId || c.req.queries("ID")?.length !== 1) fail(409, "Lock ID required");
     const expectedGeneration = await stub.lockGeneration();
-    const bytes = await readBounded(c.req.raw);
-    const contentMd5 = c.req.header("Content-MD5");
-    const md5 = contentMd5
-      ? [...decode(contentMd5)].map((b) => b.toString(16).padStart(2, "0")).join("")
-      : await digest(bytes, "MD5");
-    const sha256 = await digest(bytes);
-    const head = await stub.head();
-    const prior =
-      head?.receiptId === receiptId && head.sha256 === sha256
-        ? head
-        : await fetchMetadata(c.env, `state/${ws}/receipts/${receiptId}/${sha256}.json`);
-    if (prior && prior.md5 === md5) {
-      if (!(await stub.ownsLock(receiptId, lockId))) fail(409, "Lock mismatch");
-      // A repeated earlier checkpoint must never move the head.
-      await stub.version(ws, prior.id);
+    return withUpload(c.env, ws, c.req.raw, false, async (file) => {
+      const evidence = await file.evidence();
+      const contentMd5 = c.req.header("Content-MD5");
+      const md5 = contentMd5
+        ? [...decode(contentMd5)].map((b) => b.toString(16).padStart(2, "0")).join("")
+        : evidence.md5;
+      const sha256 = evidence.sha256;
+      const head = await stub.head();
+      const prior =
+        head?.receiptId === receiptId && head.sha256 === sha256
+          ? head
+          : await fetchMetadata(c.env, `state/${ws}/receipts/${receiptId}/${sha256}.json`);
+      if (prior && prior.md5 === md5) {
+        if (!(await stub.ownsLock(receiptId, lockId))) fail(409, "Lock mismatch");
+        // A repeated earlier checkpoint must never move the head.
+        await stub.version(ws, prior.id);
+        return new Response(null);
+      }
+      const ticket =
+        expectedGeneration &&
+        (await stub.reserve({
+          workspaceId: ws,
+          actor,
+          receiptId,
+          runId,
+          lockId,
+          expectedGeneration,
+          force: false,
+          lineage: null,
+          serial: null,
+          md5,
+          outputsHash: null,
+        }));
+      if (!ticket) {
+        await stagePrepared(c.env, ws, runId, receiptId, file, evidence);
+        fail(409, "Lock mismatch");
+      }
+      await commitPrepared(c.env, ticket, file, evidence);
       return new Response(null);
-    }
-    const ticket =
-      expectedGeneration &&
-      (await stub.reserve({
-        workspaceId: ws,
-        actor,
-        receiptId,
-        runId,
-        lockId,
-        expectedGeneration,
-        force: false,
-        lineage: null,
-        serial: null,
-        md5,
-        outputsHash: null,
-      }));
-    if (!ticket) {
-      await stageState(c.env, ws, runId, receiptId, bytes);
-      fail(409, "Lock mismatch");
-    }
-    await commit(c.env, ticket, bytes);
-    return new Response(null);
+    });
   });
 }

@@ -1,25 +1,13 @@
 import { can } from "../identity";
-import { getObject, putObject } from "../artifacts";
-import { fail, workspace, type Env, type Principal } from "../platform";
-import {
-  asRow,
-  parse,
-  inspect,
-  digest,
-  auxiliaryKey,
-  rawKey,
-  saveJson,
-  type Ticket,
-  type StateHead,
-} from "./snapshot";
+import { ApiError, fail, workspace, type Env, type Principal } from "../platform";
+import { auxiliaryKey, rawKey, saveJson, type Ticket, type Evidence } from "./snapshot";
 import { sameActor } from "./admission";
+import { withUpload, type Upload, type Source } from "./stream";
 
-// Parsed JSON, request buffers and object encryption all share one isolate.
-// Keep endpoint limits below the outer limit, including encoded inline bodies.
-const RAW_LIMIT = 8 * 1024 * 1024;
+const INLINE_DECODED = 8 * 1024 * 1024;
 export const INLINE_LIMIT = 12 * 1024 * 1024;
 
-export async function readBounded(req: Request, max = RAW_LIMIT) {
+export async function readBounded(req: Request, max: number) {
   const length = req.headers.get("content-length");
   if (length !== null && Number(length) > max) fail(413, "State request too large");
   const reader = req.body?.getReader();
@@ -53,40 +41,43 @@ export function decode(value: unknown) {
   } catch {
     fail(422, "Invalid base64");
   }
-  if (decoded.length > RAW_LIMIT) fail(413, "State too large");
+  if (decoded.length > INLINE_DECODED) fail(413, "State too large");
   const bytes = new Uint8Array(decoded.length);
   for (let i = 0; i < decoded.length; i++) bytes[i] = decoded.charCodeAt(i);
   return bytes;
 }
-export async function jsonUpload(env: Env, ws: string, id: string, bytes: Uint8Array) {
+export async function jsonUpload(env: Env, ws: string, id: string, source: Source) {
   const key = auxiliaryKey(ws, id);
   try {
-    asRow(parse(bytes));
-    await putObject(env, env.STATE_BUCKET, key, bytes);
+    await withUpload(env, ws, source, true, (file) => file.save(key));
   } catch (error) {
     await saveJson(env, key + ".failed", { failed: true });
     throw error;
   }
 }
 
-export async function readRaw(env: Env, item: StateHead) {
-  const bytes = await getObject(env, env.STATE_BUCKET, item.key);
-  if (!bytes || (await digest(bytes)) !== item.sha256) fail(503, "State integrity check failed");
-  return bytes;
-}
-
-export async function commit(env: Env, ticket: Ticket, bytes: Uint8Array) {
-  const { actor, workspaceId: ws, id, receiptId } = ticket;
-  const stub = workspace(env, ws);
-  const evidence = await inspect(bytes).catch(async (error) => {
-    await stub.cancelUpload(id, actor);
+export async function commit(env: Env, ticket: Ticket, source: Source) {
+  return withUpload(env, ticket.workspaceId, source, false, async (file) =>
+    commitPrepared(env, ticket, file, await file.evidence()),
+  ).catch(async (error) => {
+    // Keep retryable network failures pending for go-tfe to repeat the PUT.
+    if (ticket.maintenance || error instanceof ApiError)
+      await workspace(env, ticket.workspaceId).cancelUpload(ticket.id, ticket.actor);
     throw error;
   });
+}
+
+export async function commitPrepared(env: Env, ticket: Ticket, file: Upload, evidence: Evidence) {
+  const { actor, workspaceId: ws, id, receiptId } = ticket;
+  const stub = workspace(env, ws);
   if (await stub.beginWrite(id, evidence, actor)) {
-    await putObject(env, env.STATE_BUCKET, rawKey(ws, id), bytes);
+    await file.save(rawKey(ws, id));
+    // Output-only callers should not have to reread a full state per field.
+    if (evidence.outputsCount) await file.saveProjection(id);
     const authorized = receiptId
       ? await stub.livePhase(actor.id, "apply", receiptId)
-      : await can(env, actor, ticket.maintenance || ticket.force ? "admin" : "state:write", ws);
+      : (await can(env, actor, "state:write", ws)) &&
+        (!(ticket.maintenance || ticket.force) || (await can(env, actor, "admin", ws)));
     const result = await stub.finishWrite(id, evidence.sha256, authorized);
     if (result) {
       if (result.failure) fail(409, result.failure);

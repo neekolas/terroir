@@ -1,0 +1,232 @@
+import { streamingHash } from "@terroir/crypto";
+import { getObject, putObject, putStreamedObject, openStreamedObject } from "../artifacts";
+import { fail, workspace, type Env } from "../platform";
+import { StateScan } from "./scan";
+import { type Evidence, type StateHead, encoder, outputKey, saveJson } from "./snapshot";
+
+const MAX_RAW = 95 * 1024 * 1024;
+const BLOCK = 2 * 1024 * 1024;
+export type Source = Request | Uint8Array | AsyncIterable<Uint8Array>;
+
+export async function discardScratch(env: Env, prefix: string) {
+  const keys = Array.from({ length: Math.ceil(MAX_RAW / BLOCK) }, (_, i) => [
+    prefix + i,
+    prefix + i + ".pqkey.json",
+  ]).flat();
+  await env.STATE_BUCKET.delete(keys);
+}
+
+async function* bodyChunks(stream: ReadableStream<Uint8Array>) {
+  const reader = stream.getReader();
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      yield value;
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
+async function* chunks(source: Source) {
+  if (source instanceof Uint8Array) {
+    yield source;
+    return;
+  }
+  if (!(source instanceof Request)) {
+    yield* source;
+    return;
+  }
+  const length = source.headers.get("content-length");
+  if (length !== null && Number(length) > MAX_RAW) fail(413, "State request too large");
+  let total = 0;
+  if (source.body)
+    for await (const value of bodyChunks(source.body)) {
+      total += value.length;
+      yield value;
+    }
+  if (length !== null && Number(length) !== total) fail(422, "Truncated state upload");
+}
+
+// The sidecar authenticates the final digest and length before R2 receives
+// the immutable file. Spill only when needed, under a fresh prefix per HTTP
+// request. The alarm can remove interrupted spills without touching retries.
+export class Upload {
+  private buffer = new Uint8Array(16384);
+  private used = 0;
+  private blocks = 0;
+  private prefix = "";
+  private size = 0;
+  private sha256 = "";
+  private md5 = "";
+  private readonly scan: StateScan;
+  constructor(
+    private readonly env: Env,
+    private readonly ws: string,
+    aux: boolean,
+  ) {
+    this.scan = new StateScan(aux ? "show" : "state");
+  }
+  private async append(data: Uint8Array) {
+    while (data.length) {
+      if (this.used === BLOCK) {
+        if (!this.prefix) this.prefix = await workspace(this.env, this.ws).scratch(this.ws);
+        await putObject(this.env, this.env.STATE_BUCKET, this.prefix + this.blocks++, this.buffer);
+        this.used = 0;
+      }
+      const take = Math.min(BLOCK - this.used, data.length);
+      if (this.used + take > this.buffer.length) {
+        const next = new Uint8Array(
+          Math.min(BLOCK, Math.max(this.buffer.length * 2, this.used + take)),
+        );
+        next.set(this.buffer);
+        this.buffer = next;
+      }
+      this.buffer.set(data.subarray(0, take), this.used);
+      this.used += take;
+      data = data.subarray(take);
+    }
+  }
+  async receive(source: Source) {
+    // A rollback can add decimal digits to the serial of a file already at
+    // the HTTP ceiling. Only the internal serial rewriter uses an iterable.
+    const max = source instanceof Request || source instanceof Uint8Array ? MAX_RAW : MAX_RAW + 16;
+    const sha = streamingHash(),
+      md5 = streamingHash("md5");
+    for await (const data of chunks(source)) {
+      this.size += data.length;
+      if (this.size > max) fail(413, "State request too large");
+      this.scan.write(data);
+      sha.update(data);
+      md5.update(data);
+      await this.append(data);
+    }
+    this.scan.write();
+    this.sha256 = sha.hex();
+    this.md5 = md5.hex();
+  }
+  async evidence(): Promise<Evidence> {
+    return {
+      size: this.size,
+      md5: this.md5,
+      sha256: this.sha256,
+      ...(await this.scan.metadataFields()),
+    };
+  }
+  private async *parts() {
+    for (let i = 0; i < this.blocks; i++) {
+      const block = await getObject(this.env, this.env.STATE_BUCKET, this.prefix + i);
+      if (!block) fail(503, "State upload interrupted");
+      yield block;
+    }
+    yield this.buffer.subarray(0, this.used);
+  }
+  async saveProjection(stateId: string) {
+    await saveJson(this.env, outputKey(this.ws, stateId), this.scan.outputState());
+  }
+  async save(key: string) {
+    if (!this.blocks)
+      return putObject(this.env, this.env.STATE_BUCKET, key, this.buffer.subarray(0, this.used));
+    const content = { size: this.size, sha256: this.sha256 };
+    await putStreamedObject(this.env, this.env.STATE_BUCKET, key, content, this.parts());
+  }
+  async cleanup() {
+    if (this.prefix) {
+      await discardScratch(this.env, this.prefix);
+      await workspace(this.env, this.ws).forgetScratch(this.prefix);
+    }
+  }
+}
+
+export async function withUpload<T>(
+  env: Env,
+  ws: string,
+  source: Source,
+  aux: boolean,
+  fn: (file: Upload) => Promise<T>,
+) {
+  const file = new Upload(env, ws, aux);
+  try {
+    await file.receive(source);
+    return await fn(file);
+  } finally {
+    // Cleanup failure does not turn a successful commit into a failed upload.
+    // The durable alarm owns this exact prefix until deletion succeeds.
+    await file.cleanup().catch(() => {});
+  }
+}
+
+export async function readRaw(env: Env, item: StateHead) {
+  const result = await openStreamedObject(env, env.STATE_BUCKET, item.key);
+  if (!result || result.size !== item.size || result.sha256 !== item.sha256) {
+    await result?.body.cancel();
+    fail(503, "State integrity check failed");
+  }
+  return result.body;
+}
+
+export async function project(env: Env, item: StateHead, purpose: "state" | "diff") {
+  const scan = new StateScan(purpose);
+  for await (const chunk of bodyChunks(await readRaw(env, item))) scan.write(chunk);
+  scan.write();
+  return scan;
+}
+
+// Replace only the already validated root serial token. Any provider number
+// beyond JavaScript's precision and all unknown fields retain their raw bytes.
+export async function* advance(input: ReadableStream<Uint8Array>, serial: number) {
+  if (!Number.isSafeInteger(serial)) fail(422, "Serial overflow");
+  let depth = 0,
+    inString = false,
+    escape = false,
+    atKey = false;
+  let key = "";
+  let phase: "scan" | "colon" | "number" | "digits" | "done" = "scan";
+  for await (const bytes of bodyChunks(input)) {
+    let offset = 0;
+    for (let i = 0; i < bytes.length && phase !== "done"; i++) {
+      const c = bytes[i];
+      if (phase === "digits") {
+        if (c >= 48 && c <= 57) {
+          offset = i + 1;
+          continue;
+        }
+        phase = "done";
+        break;
+      }
+      if (phase === "colon") {
+        if (c === 58) phase = "number";
+        continue;
+      }
+      if (phase === "number") {
+        if (c === 32 || c === 9 || c === 10 || c === 13) continue;
+        if (c < 48 || c > 57) fail(422, "Invalid serial");
+        if (i > offset) yield bytes.subarray(offset, i);
+        yield encoder.encode(String(serial));
+        phase = "digits";
+        offset = i + 1;
+        continue;
+      }
+      if (inString) {
+        if (atKey && key.length < 64) key += String.fromCharCode(c);
+        if (escape) escape = false;
+        else if (c === 92) escape = true;
+        else if (c === 34) {
+          inString = false;
+          if (atKey && key.length < 64 && JSON.parse(key) === "serial") phase = "colon";
+          atKey = false;
+        }
+      } else if (c === 34) {
+        inString = true;
+        key = '"';
+      } else if (c === 123 || c === 91) {
+        depth++;
+        atKey = depth === 1;
+      } else if (c === 125 || c === 93) depth--;
+      else if (c === 44 && depth === 1) atKey = true;
+    }
+    if (offset < bytes.length) yield bytes.subarray(offset);
+  }
+  if (phase !== "done") fail(422, "Invalid serial");
+}
