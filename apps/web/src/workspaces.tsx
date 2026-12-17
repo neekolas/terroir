@@ -27,6 +27,7 @@ import {
 } from "./api";
 import {
   Action,
+  ActionDialog,
   type ActionProps,
   Badge,
   CheckBox,
@@ -69,7 +70,7 @@ export function ProjectForm({ project }: { project?: Resource }) {
       title={a ? "Project settings" : "New project"}
       label={
         a ? (
-          "Edit"
+          "Edit project"
         ) : (
           <>
             <FolderPlus />
@@ -112,7 +113,15 @@ export function ProjectForm({ project }: { project?: Resource }) {
   );
 }
 
-function WorkspaceForm({ item, project }: { item?: Resource; project?: string }) {
+function WorkspaceForm({
+  item,
+  project,
+  onOpen,
+}: {
+  item?: Resource;
+  project?: string;
+  onOpen?: (action: ActionProps) => void;
+}) {
   const { session, projects, organization } = useOrg();
   const a = item?.attributes;
   const target = project ?? rel(item, "project") ?? rel(organization, "default-project");
@@ -123,6 +132,7 @@ function WorkspaceForm({ item, project }: { item?: Resource; project?: string })
   return (
     <Action
       primary
+      onOpen={onOpen}
       title={item ? "Workspace settings" : "New workspace"}
       label={
         item ? (
@@ -233,6 +243,8 @@ export function Workspaces({ project }: { project?: string }) {
   const { session, organization, projects, workspaces, error, loading } = useOrg();
   const [search, change] = useState("");
   const [filter, set] = useState("All workspaces");
+  // A live update can move the button from the empty state into the header mid-edit.
+  const [creating, open] = useState<ActionProps>();
   const navigate = useNavigate();
   const current = projects.find((p) => p.id === project);
   const rows = project ? workspaces.filter((w) => w.projectId === project) : workspaces;
@@ -261,31 +273,84 @@ export function Workspaces({ project }: { project?: string }) {
       ),
     )
     .sort((a, b) => a.attributes.name.localeCompare(b.attributes.name));
+  if (project && !current && !loading && !error)
+    return (
+      <Empty title="Project unavailable">
+        <Link to="/workspaces">Back to workspaces</Link>
+      </Empty>
+    );
+  const create = (current || organization?.attributes.permissions?.["can-create-workspace"]) && (
+    <WorkspaceForm project={project} onOpen={open} />
+  );
+  const projectFilter = (
+    <select
+      aria-label="Filter by project"
+      value={project ?? ""}
+      onChange={(e) =>
+        void navigate({
+          to: e.target.value ? "/projects/" + e.target.value : "/workspaces",
+        })
+      }
+    >
+      <option value="">All projects</option>
+      {projects.map((p) => (
+        <option key={p.id} value={p.id}>
+          {p.attributes.name}
+        </option>
+      ))}
+    </select>
+  );
   return (
     <>
       <Head
         title={current?.attributes.name ?? "Workspaces"}
+        badges={<Managed item={current} />}
         description={
-          current?.attributes.description ||
-          session.organization +
-            " · " +
-            projects.length +
-            (projects.length === 1 ? " project" : " projects")
+          current
+            ? current.attributes.description || "Project in " + session.organization
+            : session.organization +
+              " · " +
+              projects.length +
+              (projects.length === 1 ? " project" : " projects")
         }
       >
         {organization?.attributes.permissions?.["can-create-project"] &&
           (current ? <ProjectForm project={current} /> : <ProjectForm />)}
-        {(project || organization?.attributes.permissions?.["can-create-workspace"]) && (
-          <WorkspaceForm project={project} />
-        )}
+        {!!rows.length && create}
       </Head>
+      {creating && <ActionDialog opened={creating} close={() => open(undefined)} />}
       {error ? (
         <ErrorBox error={error} />
       ) : loading ? (
-        <p>Loading workspaces…</p>
+        <p role="status">Loading workspaces…</p>
+      ) : !rows.length ? (
+        <>
+          {(project || projects.length > 1) && <div className="row">{projectFilter}</div>}
+          <section className="welcome">
+            <Boxes />
+            <h2>
+              {!create
+                ? "No visible workspaces"
+                : project
+                  ? "No workspaces in this project"
+                  : "Create your first workspace"}
+            </h2>
+            <p>
+              {create ? (
+                <>
+                  A workspace stores state and run history. Once you create it, copy its{" "}
+                  <code>cloud</code> block into your Terraform configuration.
+                </>
+              ) : (
+                "Ask your organization administrator for access to a workspace."
+              )}
+            </p>
+            {create}
+          </section>
+        </>
       ) : (
         <>
-          <section className="metrics">
+          <section className="metrics" aria-label="Filter workspaces">
             {Object.entries(filters).map(([name, predicate]) => (
               <button key={name} aria-pressed={filter === name} onClick={() => set(name)}>
                 <small>{name}</small>
@@ -293,33 +358,31 @@ export function Workspaces({ project }: { project?: string }) {
               </button>
             ))}
           </section>
-          <div className="spread">
-            <SearchBox label="Search workspaces, projects, tags…" value={search} change={change} />
-            <select
-              aria-label="Filter by project"
-              value={project ?? ""}
-              onChange={(e) =>
-                void navigate({
-                  to: e.target.value ? "/projects/" + e.target.value : "/workspaces",
-                })
-              }
-            >
-              <option value="">All projects</option>
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.attributes.name}
-                </option>
-              ))}
-            </select>
+          <div className="spread workspace-filters">
+            <SearchBox
+              id="workspace-search"
+              label="Search workspaces, projects, tags…"
+              placeholder="Search workspaces"
+              value={search}
+              change={change}
+            />
+            {projectFilter}
+            <span role="status" className="sr-only">
+              {shown.length} {shown.length === 1 ? "workspace" : "workspaces"}
+            </span>
           </div>
-          <Panel>
+          <section className="workspace-results">
             {!shown.length ? (
-              <Empty title={rows.length ? "No matching workspaces" : "No workspaces yet"}>
-                <p>
-                  {rows.length
-                    ? "Try a different filter."
-                    : "Workspaces hold the settings, runs and state for a Terraform configuration."}
-                </p>
+              <Empty title="No matching workspaces">
+                <button
+                  onClick={() => {
+                    set("All workspaces");
+                    change("");
+                    document.getElementById("workspace-search")?.focus();
+                  }}
+                >
+                  Clear filters
+                </button>
               </Empty>
             ) : (
               <Table
@@ -342,7 +405,12 @@ export function Workspaces({ project }: { project?: string }) {
                         {!!a["tag-names"]?.length && (
                           <div className="tags">
                             {a["tag-names"].map((tag) => (
-                              <button className="chip" key={tag} onClick={() => change(tag)}>
+                              <button
+                                className="chip"
+                                key={tag}
+                                aria-label={"Search for " + tag}
+                                onClick={() => change(tag)}
+                              >
                                 {tag}
                               </button>
                             ))}
@@ -375,7 +443,7 @@ export function Workspaces({ project }: { project?: string }) {
                 })}
               </Table>
             )}
-          </Panel>
+          </section>
         </>
       )}
     </>
@@ -454,14 +522,15 @@ export function Workspace({ id, tab = "", run }: { id: string; tab?: string; run
         return (
           <>
             <Head
-              title={
+              title={a.name}
+              badges={
                 <>
-                  {a.name} <Managed item={data} />
+                  {a.locked && <Badge status="Locked" />}
+                  <Managed item={data} />
                 </>
               }
               description={a.description || id}
             >
-              {a.locked && <Badge status="Locked" />}
               {lock && <Action {...lock} />}
               {queue && <Action {...queue} />}
             </Head>
@@ -491,6 +560,7 @@ export function Workspace({ id, tab = "", run }: { id: string; tab?: string; run
 function Overview({ item }: { item: Resource }) {
   const { session, projects } = useOrg();
   const a = item.attributes;
+  const project = projects.find((p) => p.id === rel(item, "project"));
   const configuration = [
     "terraform {",
     "  cloud {",
@@ -504,7 +574,7 @@ function Overview({ item }: { item: Resource }) {
     <>
       <section className="metrics">
         {Object.entries({
-          Project: projects.find((p) => p.id === rel(item, "project"))?.attributes.name,
+          Project: project && <Link to={"/projects/" + project.id}>{project.attributes.name}</Link>,
           Execution: a["execution-mode"],
           Terraform: a["terraform-version"],
           Resources: a["resource-count"],

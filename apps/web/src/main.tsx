@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   createRootRoute,
@@ -377,6 +377,8 @@ function Shell({ session, sync }: { session: Session; sync: Sync }) {
   const { principal } = session;
   const [light, toggle] = useState(() => localStorage.getItem("theme") === "light");
   const [menu, open] = useState(false);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const menuClose = useRef<HTMLButtonElement>(null);
   const [palette, show] = useState(false);
   const pathname = useLocation({ select: (l) => l.pathname });
   const normalized = pathname
@@ -407,8 +409,19 @@ function Shell({ session, sync }: { session: Session; sync: Sync }) {
     localStorage.setItem("theme", light ? "light" : "dark");
   }, [light]);
   useEffect(() => {
+    if (!menu) return;
+    const mobile = matchMedia("(max-width: 850px)");
+    const dismiss = () => open(false);
+    menuClose.current?.focus();
+    mobile.addEventListener("change", dismiss);
+    return () => {
+      mobile.removeEventListener("change", dismiss);
+      menuButton.current?.focus();
+    };
+  }, [menu]);
+  useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") open(false);
+      if (e.key === "Escape" && !document.querySelector("dialog[open]")) open(false);
       if ((e.metaKey || e.ctrlKey) && e.key === "k") {
         e.preventDefault();
         if (!document.querySelector("dialog[open]")) show(true);
@@ -419,7 +432,12 @@ function Shell({ session, sync }: { session: Session; sync: Sync }) {
   }, []);
   function nav([key, label, Icon]: Entry) {
     return (
-      <Link key={key} to={"/" + key} className={path === key ? "selected" : ""}>
+      <Link
+        key={key}
+        to={"/" + key}
+        onClick={() => open(false)}
+        className={path === key ? "selected" : ""}
+      >
         <Icon />
         {label}
         {key === "workspaces" && <small>{workspaces.length}</small>}
@@ -428,19 +446,31 @@ function Shell({ session, sync }: { session: Session; sync: Sync }) {
   }
   return (
     <Directory value={directory}>
-      <a href="#main" className="skip">
+      <a href="#main" className="skip" inert={menu}>
         Skip to content
       </a>
       {menu && (
-        <button className="scrim" onClick={() => open(false)} aria-label="Dismiss navigation" />
+        <button
+          className="scrim"
+          tabIndex={-1}
+          onClick={() => open(false)}
+          aria-label="Dismiss navigation"
+        />
       )}
-      <aside className={menu ? "open" : ""}>
+      <aside
+        id="navigation"
+        className={menu ? "open" : ""}
+        role={menu ? "dialog" : undefined}
+        aria-modal={menu || undefined}
+        aria-label="Navigation"
+      >
         <div className="brand">
-          <Link to="/workspaces">
+          <Link to="/workspaces" onClick={() => open(false)}>
             <Orbit />
             terroir
           </Link>
           <button
+            ref={menuClose}
             className="ghost mobile"
             onClick={() => open(false)}
             aria-label="Close navigation"
@@ -464,7 +494,12 @@ function Shell({ session, sync }: { session: Session; sync: Sync }) {
             <nav aria-label="Projects">
               <small>Projects</small>
               {projects.slice(0, 8).map((p) => (
-                <Link key={p.id} to={"/projects/" + p.id} className={id === p.id ? "selected" : ""}>
+                <Link
+                  key={p.id}
+                  to={"/projects/" + p.id}
+                  onClick={() => open(false)}
+                  className={id === p.id ? "selected" : ""}
+                >
                   <Folder />
                   {p.attributes.name}
                 </Link>
@@ -490,12 +525,15 @@ function Shell({ session, sync }: { session: Session; sync: Sync }) {
           </div>
         </div>
       </aside>
-      <div className="layout">
+      <div className="layout" inert={menu}>
         <div className="top spread">
           <div className="crumbs">
             <button
+              ref={menuButton}
               className="mobile ghost"
               aria-label="Open navigation"
+              aria-controls="navigation"
+              aria-expanded={menu}
               onClick={() => open(true)}
             >
               <Menu />
