@@ -9,7 +9,7 @@ import {
   configuration,
   references,
   remoteWorkspace,
-  sha256,
+  systemRunId,
   type Configuration,
   type RunRecord,
 } from "./model";
@@ -200,7 +200,7 @@ export async function startSystemRun(
   autoApply: boolean,
   triggerRevision?: number,
 ) {
-  const runId = "run-" + (await sha256(JSON.stringify([ws, kind, key])));
+  const runId = await systemRunId(ws, kind, key);
   if (await run(env, runId).snapshot()) return runId;
   const config = await defaultConfiguration(env, ws, true);
   const actor: Principal = {

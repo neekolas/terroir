@@ -1,8 +1,12 @@
+import type { RunStatus } from "@terroir/domain";
 import { pageMeta } from "@terroir/tfe-protocol";
 import {
   next,
   scheduleStep,
   claimSlot,
+  manualCheck,
+  editSchedule,
+  scheduleOutcome,
   completeSlot,
   claimDelivery,
   acknowledgeDelivery,
@@ -39,8 +43,6 @@ interface Schedule extends ScheduleClock {
   run_id: string | null;
   last_attempt_run_id: string | null;
   drifted_at: string | null;
-  auto_apply: number;
-  revision: number;
 }
 const schedules =
   "SELECT w.id,w.name,w.bootstrap,w.assessments_enabled enabled,s.* FROM workspaces w JOIN schedules s ON s.workspace_id=w.id WHERE w.delete_token IS NULL";
@@ -101,9 +103,7 @@ async function save(c: Ctx) {
   const db = c.var.db;
   const [updated] = await db.batch([
     db
-      .prepare(
-        "UPDATE schedules SET cron=?,scheduled_cron=?,auto_apply=?,paused=?,failures=CASE WHEN paused AND NOT ? THEN 0 ELSE failures END,revision=revision+1,checked=CASE WHEN ? THEN unixepoch() ELSE checked END,run_checked=CASE WHEN ? THEN unixepoch() ELSE coalesce(run_checked,checked) END WHERE workspace_id=? AND revision=? AND pending_slot IS NULL",
-      )
+      .prepare(editSchedule)
       .bind(
         v.cron,
         v.scheduledCron,
@@ -125,7 +125,13 @@ async function save(c: Ctx) {
       )
       .bind(JSON.stringify(v.enabled), s.id),
   ]);
-  if (!updated.meta.changes) fail(409, "Schedule changed or a check is in progress");
+  if (!updated.meta.changes)
+    fail(
+      409,
+      s.pending_policy === "auto-apply"
+        ? "Wait for the automatic run to finish before editing this schedule."
+        : "The schedule changed or a run is starting. Refresh and try again.",
+    );
   if (reset) return c.body(null, 204);
   const saved = await get(c);
   return c.json({ ...present(saved), ...(browser && { revision: saved.revision }) });
@@ -213,20 +219,9 @@ export function registerAutomation(app: App) {
     await requirePermission(c, "plan", ws);
     if (await workspace(c.env, ws).busy()) fail(409, "Workspace busy");
     const claim = id("manual");
-    const db = c.var.db;
-    const result = await db
-      .prepare(
-        "UPDATE schedules SET pending_slot=?,pending_kind='drift' WHERE workspace_id=? AND pending_slot IS NULL AND EXISTS(SELECT 1 FROM workspaces WHERE id=? AND bootstrap=0)",
-      )
-      .bind(claim, ws, ws)
-      .run();
+    const result = await c.var.db.prepare(manualCheck).bind(claim, ws).run();
     if (!result.meta.changes) fail(409, "Drift check unavailable");
-    const s = await db
-      .prepare(schedules + " AND w.id=?")
-      .bind(ws)
-      .first<Schedule>();
-    if (!s) fail(404, "Workspace not found");
-    return c.json({ runId: await dispatch(c.env, s) }, 202);
+    return c.json({ runId: await dispatch(c.env, ws, claim, "drift", false) }, 202);
   });
   app.post("/api/v2/workspaces/:workspaceId/run-triggers", async (c) => {
     const dest = c.req.param("workspaceId");
@@ -319,18 +314,15 @@ function complete(
   ws: string,
   slot: string,
   runId: string | null,
-  success: boolean,
-  drift: boolean,
+  outcome: NonNullable<ReturnType<typeof scheduleOutcome>>,
 ) {
-  return db
-    .prepare(completeSlot)
-    .bind(+success, drift ? "drifted" : "healthy", new Date().toISOString(), runId, ws, slot);
+  return db.prepare(completeSlot).bind(outcome, new Date().toISOString(), runId, ws, slot);
 }
 export async function onRunComplete(
   env: Env,
   ws: string,
   runId: string,
-  status: string,
+  status: RunStatus,
   hasChanges: boolean,
   stateChanged: boolean,
   appliedAt?: string,
@@ -340,15 +332,8 @@ export async function onRunComplete(
     .prepare("SELECT pending_slot FROM schedules WHERE workspace_id=? AND pending_run=?")
     .bind(ws, runId)
     .first<string>("pending_slot");
-  if (pending)
-    await complete(
-      db,
-      ws,
-      pending,
-      runId,
-      ["applied", "planned_and_finished"].includes(status),
-      hasChanges && status !== "applied",
-    ).run();
+  const outcome = scheduleOutcome(status, hasChanges);
+  if (pending && outcome) await complete(db, ws, pending, runId, outcome).run();
   if (stateChanged && status === "applied") {
     await db
       .prepare(
@@ -361,26 +346,26 @@ export async function onRunComplete(
       .run();
   }
 }
-async function dispatch(env: Env, s: Schedule) {
+async function dispatch(
+  env: Env,
+  ws: string,
+  slot: string,
+  kind: NonNullable<ScheduleClock["pending_kind"]>,
+  autoApply: boolean,
+) {
   const db = env.DB.withSession("first-primary");
-  const slot = s.pending_slot!,
-    kind = s.pending_kind!;
   try {
-    const runId = await startSystemRun(
-      env,
-      s.id,
-      kind,
-      slot,
-      kind === "scheduled" && !!s.auto_apply,
-    );
+    const runId = await startSystemRun(env, ws, kind, slot, kind === "scheduled" && autoApply);
     await db
-      .prepare("UPDATE schedules SET pending_run=? WHERE workspace_id=? AND pending_slot=?")
-      .bind(runId, s.id, slot)
+      .prepare(
+        "UPDATE schedules SET pending_run=? WHERE workspace_id=? AND pending_slot=? AND pending_run IS NULL",
+      )
+      .bind(runId, ws, slot)
       .run();
     return runId;
   } catch (error) {
     if (error instanceof ApiError && error.status >= 400 && error.status < 500)
-      await complete(db, s.id, slot, null, false, false).run();
+      await complete(db, ws, slot, null, "errored").run();
     throw error;
   }
 }
@@ -421,17 +406,21 @@ export async function tick(env: Env, at: number) {
           );
         continue;
       }
+      // A lost acknowledgement must recover a scheduled writer even when it
+      // owns the lease. A deferred refresh-only check can wait for idle.
+      if (
+        (step.kind === "claim" || step.operation !== "scheduled") &&
+        (await workspace(env, s.id).busy())
+      )
+        continue;
       if (step.kind === "claim") {
-        if (await workspace(env, s.id).busy()) continue;
         const claim = await db
           .prepare(claimSlot)
           .bind(...step.values, s.id, s.revision, s.checked, s.run_checked ?? s.checked)
           .run();
         if (!claim.meta.changes) continue;
-        s.pending_slot = step.slot;
-        s.pending_kind = step.operation;
       }
-      await dispatch(env, s);
+      await dispatch(env, s.id, step.slot, step.operation, step.autoApply);
     } catch {
       console.warn("Schedule unavailable", s.id);
     }

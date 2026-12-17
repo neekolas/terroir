@@ -1,6 +1,6 @@
 import { nextRun, terminal, type RunEvent, type RunState } from "@terroir/domain";
 export { waiting, terminal } from "@terroir/domain";
-import { triggerAuthorization } from "../automation/lifecycle";
+import { scheduleAuthorization, triggerAuthorization } from "../automation/lifecycle";
 import type { Versioned } from "../records";
 import type { Phase, PhaseOptions, PhaseResult } from "@terroir/runner-port";
 import { fail, run, workspace, type Env, type Principal, type Row } from "../platform";
@@ -141,8 +141,24 @@ export async function authorizeExecutor(env: Env, token: string) {
   };
 }
 
-export async function triggerApprovalCurrent(env: Env, r: RunRecord) {
-  if (r.automation !== "trigger" || !r.autoApply) return true;
+export async function systemRunId(
+  ws: string,
+  kind: NonNullable<RunRecord["automation"]>,
+  key: string,
+) {
+  return "run-" + (await sha256(JSON.stringify([ws, kind, key])));
+}
+
+export async function automationApprovalCurrent(env: Env, r: RunRecord) {
+  if (!r.autoApply) return true;
+  if (r.automation === "scheduled") {
+    const slot = await env.DB.withSession("first-primary")
+      .prepare(scheduleAuthorization)
+      .bind(r.workspaceId, r.id)
+      .first<string>("pending_slot");
+    return !!slot && r.id === (await systemRunId(r.workspaceId, r.automation, slot));
+  }
+  if (r.automation !== "trigger") return true;
   if (r.triggerRevision === undefined) return false;
   return !!(await env.DB.withSession("first-primary")
     .prepare(triggerAuthorization)
@@ -163,7 +179,7 @@ export async function livePhase(
   return (
     !!r &&
     (await ciAdmissionCurrent(env, r)) &&
-    (phase !== "apply" || (await triggerApprovalCurrent(env, r)))
+    (phase !== "apply" || (await automationApprovalCurrent(env, r)))
   );
 }
 
