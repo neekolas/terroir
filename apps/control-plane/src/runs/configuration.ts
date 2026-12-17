@@ -1,0 +1,184 @@
+import { extractConfiguration } from "@terroir/runner-port";
+import { getObject, putObject } from "../artifacts";
+import { audit } from "../events";
+import { requirePermission } from "../identity";
+import {
+  ApiError,
+  fail,
+  id,
+  json,
+  workspace,
+  type App,
+  type Env,
+  type Principal,
+  type Row,
+} from "../platform";
+import { signedUrl, verifySigned } from "../signed";
+import { startRun } from "./admission";
+import {
+  read,
+  authorize,
+  bool,
+  configuration,
+  indexReference,
+  references,
+  remoteWorkspace,
+  sha256,
+  type Configuration,
+} from "./model";
+import { page, pagination } from "./paging";
+
+export async function configurationResource(env: Env, cv: Configuration, p: Principal) {
+  const uploadUrl =
+    !cv.digest && cv.creator === p.id
+      ? await signedUrl(env, "PUT", "/configuration-versions/" + cv.id + "/upload", p, 900)
+      : undefined;
+  return {
+    type: "configuration-versions",
+    id: cv.id,
+    attributes: {
+      "auto-queue-runs": cv.autoQueue,
+      "upload-url": uploadUrl,
+      source: "tfe-api",
+      status: cv.digest ? "uploaded" : "pending",
+      speculative: cv.speculative,
+      provisional: cv.provisional,
+      "status-timestamps": { "queued-at": cv.createdAt, "finished-at": cv.uploadedAt },
+    },
+  };
+}
+
+async function readBounded(stream: ReadableStream<Uint8Array>, size: number) {
+  const bytes = new Uint8Array(size);
+  const reader = stream.getReader();
+  let offset = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return bytes.subarray(0, offset);
+    if (value.length > size - offset) {
+      await reader.cancel();
+      fail(413, "Configuration archive too large");
+    }
+    bytes.set(value, offset);
+    offset += value.length;
+  }
+}
+async function archive(req: Request) {
+  const limit = 32 * 1024 * 1024;
+  const length = Number(req.headers.get("content-length") ?? limit);
+  if (!req.body || !Number.isSafeInteger(length) || length < 1 || length > limit)
+    fail(413, "Invalid configuration size");
+  const bytes = await readBounded(req.body, length);
+  try {
+    const expanded = new DataView(bytes.buffer, bytes.length - 4, 4).getUint32(0, true);
+    if (expanded > 48 * 1024 * 1024) fail(413, "Expanded configuration too large");
+    const decompressor = new DecompressionStream("gzip");
+    const writer = decompressor.writable.getWriter();
+    const [tar] = await Promise.all([
+      readBounded(decompressor.readable, expanded),
+      writer.write(bytes).then(() => writer.close()),
+    ]);
+    let count = 0;
+    for (const _file of extractConfiguration(tar)) count++;
+    if (count === 0) fail(422, "Empty configuration archive");
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    fail(422, "Invalid or unsafe configuration archive");
+  }
+  return bytes;
+}
+
+export function registerConfiguration(app: App) {
+  const path = "/api/v2/workspaces/:ws/configuration-versions";
+  app.post(path, async (c) => {
+    const ws = c.req.param("ws");
+    const attrs = (await c.req.json<{ data?: { attributes?: Row } }>()).data?.attributes ?? {};
+    const speculative = bool(attrs, "speculative");
+    const provisional = bool(attrs, "provisional");
+    await requirePermission(c, speculative ? "plan" : "queue", ws);
+    const info = await remoteWorkspace(c.env, ws);
+    if (speculative && (info.bootstrap || !info.speculativeEnabled || provisional))
+      fail(422, "Speculative configuration not permitted");
+    const cvId = id("cv") + "-" + ws;
+    const cv: Configuration = {
+      id: cvId,
+      workspaceId: ws,
+      creator: c.var.principal.id,
+      createdAt: new Date().toISOString(),
+      speculative,
+      provisional,
+      autoQueue: bool(attrs, "auto-queue-runs", true),
+      configKey: "config/" + ws + "/" + cvId + ".tar.gz",
+    };
+    if (!(await workspace(c.env, ws).compareAndSet(cv.id, 0, cv)))
+      fail(409, "Configuration already exists");
+    await indexReference(c.env, ws, "configurations", cvId);
+    return json(await configurationResource(c.env, cv, c.var.principal), 201);
+  });
+  app.get(path, async (c) => {
+    const ws = c.req.param("ws");
+    await requirePermission(c, "runs:read", ws);
+    const { offset, limit } = page(c);
+    const { ids, total } = await references(c.env, ws, "configurations", offset, limit);
+    const list = await Promise.all(
+      ids.map(async (ref) =>
+        configurationResource(c.env, await configuration(c.env, ref), c.var.principal),
+      ),
+    );
+    return json(list, 200, pagination(offset, limit, total));
+  });
+  app.get("/api/v2/configuration-versions/:cv", async (c) => {
+    const cv = await configuration(c.env, c.req.param("cv"));
+    await requirePermission(c, "runs:read", cv.workspaceId);
+    return json(await configurationResource(c.env, cv, c.var.principal));
+  });
+  app.get("/api/v2/configuration-versions/:cv/download", async (c) => {
+    const cv = await configuration(c.env, c.req.param("cv"));
+    await requirePermission(c, "state:read", cv.workspaceId);
+    if (!cv.digest) fail(404, "Configuration not uploaded");
+    await audit(c.env, c.var.principal, "configuration.download", cv.id, {
+      workspaceId: cv.workspaceId,
+    });
+    const data = await getObject(c.env, c.env.ARTIFACTS_BUCKET, cv.configKey);
+    if (!data) fail(404, "Configuration unavailable");
+    return new Response(new Uint8Array(data), {
+      headers: { "cache-control": "no-store", "content-type": "application/octet-stream" },
+    });
+  });
+  app.put("/signed/:sig/configuration-versions/:cv/upload", async (c) => {
+    const p = await verifySigned(c);
+    const cv = await configuration(c.env, c.req.param("cv"));
+    const ws = cv.workspaceId;
+    if (p.id !== cv.creator) fail(403, "Not the configuration owner");
+    await authorize(c.env, p, cv.speculative ? "plan" : "queue", ws);
+    const bytes = await archive(c.req.raw);
+    const digest = await sha256(bytes);
+    const store = workspace(c.env, ws);
+    if (cv.digest && cv.digest !== digest) fail(409, "Configuration is immutable");
+    if (!cv.digest) {
+      await putObject(c.env, c.env.ARTIFACTS_BUCKET, cv.configKey, bytes);
+      cv.digest = digest;
+      cv.uploadedAt = new Date().toISOString();
+      if (
+        !(await store.compareAndSet(cv.id, 1, cv)) &&
+        (await configuration(c.env, cv.id)).digest !== digest
+      )
+        fail(409, "Configuration changed");
+    }
+    if (!cv.speculative && !cv.provisional) {
+      const prior = await read<string>(store, "latest-configuration");
+      if (!prior.value || (await configuration(c.env, prior.value)).createdAt < cv.createdAt)
+        await store.compareAndSet("latest-configuration", prior.version, cv.id);
+    }
+    if (cv.autoQueue)
+      await startRun(
+        c.env,
+        ws,
+        p,
+        cv,
+        { "save-plan": cv.provisional, "auto-apply": false },
+        "run-" + (await sha256(cv.id)),
+      );
+    return new Response(null, { status: 200 });
+  });
+}
