@@ -191,6 +191,8 @@ The selected token must be active and have its original value in protected state
 4. Review one intended token creation and a write-only workspace variable update if the variable exists. During initial setup also review the expected additions for the installer step. Stop on unrelated changes. Use the installer before the organization apply succeeds. For a managed installation, apply in the isolated local backend and reconcile the updated state under lock using the same cloud lineage, an advancing serial and the previously confirmed destination head. Keep the reviewed configuration in sync.
 5. Verify a zero-change run using the replacement. If it fails, keep the fence and repair the variable with the independent operator session. If a separate old token remains, revoke it externally. Remove only its retired module and state binding after verifying the exact ID and revocation. Recheck the plan before reopening the queue. Revoke the temporary operator credential once the operation is complete.
 
+If an emergency repair changed a bundled module, reconcile the surviving resources with the original addresses and settings under the same fence. Restore the released module files and require a clean plan before the next upgrade. The CLI rejects local edits to managed files. Never change the release receipt to bypass the check.
+
 For a release token, use the [separate release root](release/main.tf) and its own local state. Follow the same selection and revocation rules with the `release` module and `local.token_source`. Deliver the replacement to the release secret manager and verify it there. Keep release credentials outside the bootstrap workspace.
 
 ## Lockout
