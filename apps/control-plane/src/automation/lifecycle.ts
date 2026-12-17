@@ -65,16 +65,19 @@ export function scheduleStep(s: ScheduleClock, now: number) {
   } as const;
 }
 
+// Deletion may have reserved the workspace since the schedule was read.
+const workspaceAvailable = `EXISTS(
+  SELECT 1 FROM workspaces WHERE id=schedules.workspace_id AND NOT bootstrap AND delete_token IS NULL)`;
+
 export const claimSlot = `UPDATE schedules SET checked=?1,run_checked=?2,pending_slot=?3,pending_kind=?4,
   pending_revision=revision,
   pending_policy=CASE WHEN ?4='scheduled' AND auto_apply THEN 'auto-apply' ELSE 'scheduled' END
   WHERE workspace_id=?5 AND revision=?6 AND checked=?7 AND coalesce(run_checked,checked)=?8
-    AND pending_slot IS NULL AND NOT paused`;
+    AND pending_slot IS NULL AND NOT paused AND ${workspaceAvailable}`;
 
 export const manualCheck = `UPDATE schedules SET pending_slot=?,pending_kind='drift',
   pending_revision=revision,pending_policy='manual-check'
-  WHERE workspace_id=? AND pending_slot IS NULL AND EXISTS(
-    SELECT 1 FROM workspaces WHERE id=schedules.workspace_id AND NOT bootstrap AND delete_token IS NULL)`;
+  WHERE workspace_id=? AND pending_slot IS NULL AND ${workspaceAvailable}`;
 
 // Only reset the clock that changed. Both share one failure streak.
 const driftChanged = "(cron<>?1 OR paused<>?4)";

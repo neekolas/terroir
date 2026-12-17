@@ -113,6 +113,7 @@ function automationHost(db: DatabaseSync) {
     WORKSPACES: {
       getByName: () => ({
         busy: () => false,
+        beginDelete: () => null,
         stateInfo: () => ({ locked: false }),
         readRecord: () => ({ version: 0, value: null }),
         compareAndSet: () => true,
@@ -262,24 +263,32 @@ test("a schedule edit leaves a parked run alone and excludes its stale result", 
   }
 });
 
-test("a workspace edit cannot revoke a scheduled automatic approval", async () => {
+test("workspace edits and deletion cannot revoke a scheduled automatic approval", async () => {
   const ws = "ws-test";
   using db = setup(ws);
   const { request, env } = automationHost(db);
   db.exec("UPDATE schedules SET scheduled_cron='* * * * *',auto_apply=1,failures=4");
   const slot = "scheduled:60";
   const run = await systemRunId(ws, "scheduled", slot);
-  db.prepare(claimSlot).run(0, 60, slot, "scheduled", ws, 1, 0, 0);
+  const claim = () => db.prepare(claimSlot).run(0, 60, slot, "scheduled", ws, 1, 0, 0).changes;
+  // A tick read this slot before deletion reserved the workspace.
+  db.exec("UPDATE workspaces SET delete_token='token',safe_delete=0");
+  expect(claim()).toBe(0);
+  db.exec("UPDATE workspaces SET delete_token=NULL,safe_delete=NULL");
+  expect(claim()).toBe(1);
   const workspace = db.prepare("SELECT name,revision,assessments_enabled FROM workspaces");
   const policy = db.prepare("SELECT revision,failures,pending_slot FROM schedules");
   const grant = db.prepare(scheduleAuthorization);
+  const remove = () => request("DELETE", "/api/v2/workspaces/" + ws);
   const toggle = () =>
     request("PATCH", "/api/v2/workspaces/" + ws, {
       data: { type: "workspaces", attributes: { name: "edited", "assessments-enabled": false } },
     });
   const before = workspace.get();
+  expect((await remove()).status).toBe(409);
   expect((await toggle()).status).toBe(409);
   db.prepare("UPDATE schedules SET pending_run=?").run(run);
+  expect((await remove()).status).toBe(409);
   expect((await toggle()).status).toBe(409);
   expect(workspace.get()).toEqual(before);
   expect(policy.get()).toEqual({ revision: 1, failures: 4, pending_slot: slot });
@@ -291,6 +300,8 @@ test("a workspace edit cannot revoke a scheduled automatic approval", async () =
   expect((await toggle()).status).toBe(200);
   expect(workspace.get()).toMatchObject({ name: "edited", assessments_enabled: 0 });
   expect(policy.get()).toEqual({ revision: 2, failures: 0, pending_slot: null });
+  expect((await remove()).status).toBe(204);
+  expect(policy.get()).toBeUndefined();
 });
 
 test("lost acknowledgements keep one run identity and stale leases cannot deliver or apply again", async () => {
