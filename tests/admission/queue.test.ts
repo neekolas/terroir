@@ -421,11 +421,11 @@ test("configuration selection survives reordered uploads and older saved plans",
   );
 });
 
-async function loseTransfer(db: DatabaseSync, scheduled = false) {
+async function loseTransfer(db: DatabaseSync, policy?: "scheduled" | "auto-apply") {
   const { ctx, q, work, approver, jobs, env, run } = await runHost(db, {
     RUNNERS: { getByName: () => receiver },
   });
-  if (scheduled) {
+  if (policy) {
     const slot = "scheduled:60";
     const previous = job();
     await q.admit(previous.run, "apply", previous.apply);
@@ -441,8 +441,14 @@ async function loseTransfer(db: DatabaseSync, scheduled = false) {
     run.id = await systemRunId(run.workspaceId, "scheduled", slot);
     run.creator = { id: "system-scheduled", name: "Terroir", kind: "organization", owner: false };
     run.automation = "scheduled";
-    db.prepare(`UPDATE schedules SET pending_kind='scheduled', pending_policy='scheduled',
-      pending_slot=?, pending_run=?, pending_revision=revision, failures=4`).run(slot, run.id);
+    run.autoApply = policy === "auto-apply";
+    db.prepare(`UPDATE schedules SET scheduled_cron='* * * * *',auto_apply=?,pending_kind='scheduled',pending_policy=?,
+      pending_slot=?, pending_run=?, pending_revision=revision, failures=4`).run(
+      +run.autoApply,
+      policy,
+      slot,
+      run.id,
+    );
   }
   const artifacts = planArtifacts(run.workspaceId, run.id, run.plan.id);
   const savedPlan: SavedPlan = {
@@ -506,23 +512,37 @@ async function loseTransfer(db: DatabaseSync, scheduled = false) {
   };
 }
 
-// Owner: execution. A replay can arrive after the reservation was swept.
-test("a lost transfer and expired decision do not pause a scheduled workspace", async () => {
-  using db = new DatabaseSync(":memory:");
-  const now = Date.now();
-  using clock = vi.spyOn(Date, "now").mockReturnValue(now);
-  const { ctx, env, run, q, jobs } = await loseTransfer(db, true);
-  clock.mockReturnValue(now + run.approvalDays * 86_400_000 + 300_000);
-  assert.equal(q.busy(), false);
-  const resumed = new RunDO(ctx, env);
-  for (let i = 0; i < 4 && !resumed.snapshot()?.published; i++) await resumed.alarm();
-  assert.equal(resumed.snapshot()?.status, "discarded");
-  assert.deepEqual(jobs, []);
-  assert.deepEqual(
-    { ...db.prepare("SELECT pending_slot, failures, paused FROM schedules").get() },
-    { pending_slot: null, failures: 4, paused: 0 },
-  );
-});
+// Owner: execution. Even the plan tombstone can disappear before recovery.
+test.each(["scheduled", "auto-apply"] as const)(
+  "a lost transfer and expired decision do not pause %s",
+  async (policy) => {
+    using db = new DatabaseSync(":memory:");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { ctx, env, run, q, jobs } = await loseTransfer(db, policy);
+      vi.advanceTimersByTime(run.approvalDays * 86_400_000 + 300_000);
+      assert.equal(q.busy(), false);
+      if (policy === "auto-apply") {
+        vi.advanceTimersByTime(67 * 86_400_000);
+        assert.equal(q.busy(), false);
+        assert.equal((await q.admit(run.id, "apply", run.apply.id)).state, "closed");
+      }
+      const resumed = new RunDO(ctx, env);
+      for (let i = 0; i < 4 && !resumed.snapshot()?.published; i++) await resumed.alarm();
+      assert.equal(resumed.snapshot()?.status, "discarded");
+      assert.deepEqual(jobs, []);
+      assert.deepEqual(
+        { ...db.prepare("SELECT pending_slot, failures, paused FROM schedules").get() },
+        { pending_slot: null, failures: 4, paused: 0 },
+      );
+      vi.advanceTimersByTime(67 * 86_400_000);
+      assert.equal(q.busy(), false);
+      assert.equal(db.prepare("SELECT 1 FROM admission WHERE runId=?").get(run.id), undefined);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
 
 // Owner: execution. A deployment between approval and dispatch must drain
 // and resume the same approval, even when its Workflow already returned.

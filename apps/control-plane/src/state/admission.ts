@@ -24,7 +24,12 @@ type Slot = {
   transferredFrom: string | null;
   decisionDeadline: number | null;
 } & (
-  | { state: "reserved"; grantedAt: null; transferredFrom: string }
+  | {
+      state: "reserved" | "expired";
+      grantedAt: null;
+      transferredFrom: string;
+      decisionDeadline: number;
+    }
   | { state: "waiting" | "closed"; grantedAt: number | null }
   | { state: "granted"; grantedAt: number }
   | { state: "dispatched" | "closing"; grantedAt: number; boundAt: number }
@@ -85,7 +90,7 @@ export class Admission extends Records {
       transferredFrom TEXT,
       decisionDeadline INTEGER,
       CHECK((transferredFrom IS NULL) = (decisionDeadline IS NULL)),
-      CHECK(state!='reserved' OR (transferredFrom IS NOT NULL AND grantedAt IS NULL)),
+      CHECK(state NOT IN ('reserved','expired') OR (transferredFrom IS NOT NULL AND grantedAt IS NULL)),
       CHECK(state NOT IN ('granted','dispatched','closing') OR grantedAt IS NOT NULL),
       CHECK(state NOT IN ('dispatched','closing') OR boundAt IS NOT NULL)
     );
@@ -93,7 +98,7 @@ export class Admission extends Records {
     CREATE INDEX IF NOT EXISTS admission_run ON admission(runId);
     CREATE INDEX IF NOT EXISTS admission_executing ON admission(position) WHERE state IN ('dispatched','closing');
     CREATE INDEX IF NOT EXISTS admission_queue ON admission(position) WHERE state IN ('waiting','reserved','granted','dispatched');
-    CREATE INDEX IF NOT EXISTS admission_live ON admission(position) WHERE state!='closed' AND speculative=0;`);
+    CREATE INDEX IF NOT EXISTS admission_live ON admission(position) WHERE state NOT IN ('closed','expired') AND speculative=0;`);
     // Transfer is the sole identity change: replace a dispatched plan
     // with a reserved apply at the same position and tombstone the plan.
     this.sql.exec(`CREATE TRIGGER IF NOT EXISTS admission_initial BEFORE INSERT ON admission
@@ -108,7 +113,8 @@ export class Admission extends Records {
             (OLD.grantedAt IS NULL OR OLD.grantedAt IS NEW.grantedAt) AND
             (OLD.boundAt IS NULL OR OLD.boundAt IS NEW.boundAt) AND (
             (OLD.state = NEW.state AND (OLD.state != 'reserved' OR OLD.expires = NEW.expires)) OR
-            (OLD.state = 'reserved' AND NEW.state IN ('waiting','granted','closed')) OR
+            (OLD.state = 'reserved' AND NEW.state IN ('waiting','granted','expired','closed')) OR
+            (OLD.state = 'expired' AND NEW.state = 'closed') OR
             (OLD.state = 'waiting' AND NEW.state IN ('granted','closed')) OR
             (OLD.state = 'granted' AND NEW.state IN ('waiting','dispatched','closed')) OR
             (OLD.state = 'dispatched' AND NEW.state IN ('closing','closed')) OR
@@ -160,8 +166,10 @@ export class Admission extends Records {
   private sweep() {
     const now = Date.now();
     this.sql.exec("DELETE FROM admission WHERE expires<=? AND state='closed'", now);
+    // An expired reservation yields the writer but still owes the run its
+    // original decision deadline. Only the run can settle it for collection.
     this.sql.exec(
-      `UPDATE admission SET state='closed',tokenHash=NULL,expires=?
+      `UPDATE admission SET state=CASE WHEN state='reserved' THEN 'expired' ELSE 'closed' END,tokenHash=NULL,expires=?
       WHERE expires<=? AND state IN ('waiting','reserved','granted')`,
       now + TOMBSTONE,
       now,
@@ -171,7 +179,7 @@ export class Admission extends Records {
     this.sweep();
     return this.sql
       .exec<Slot>(
-        "SELECT * FROM admission WHERE state!='closed' AND speculative=0 ORDER BY position LIMIT 1",
+        "SELECT * FROM admission WHERE state NOT IN ('closed','expired') AND speculative=0 ORDER BY position LIMIT 1",
       )
       .toArray()[0];
   }
@@ -251,7 +259,9 @@ export class Admission extends Records {
       if (this.holder) return "Workspace is locked.";
       if (
         this.busy() ||
-        this.sql.exec("SELECT 1 FROM admission WHERE state!='closed' LIMIT 1").toArray().length
+        this.sql
+          .exec("SELECT 1 FROM admission WHERE state NOT IN ('closed','expired') LIMIT 1")
+          .toArray().length
       )
         return "Workspace is being processed.";
       if (safe && this.current?.resourceCount) return "Workspace still has resources.";
@@ -287,6 +297,7 @@ export class Admission extends Records {
           item.runId !== runId ||
           item.phase !== phase ||
           item.speculative !== +speculative ||
+          item.state === "expired" ||
           item.state === "closed" ||
           item.state === "closing"
         )
@@ -320,21 +331,12 @@ export class Admission extends Records {
       if (prior) {
         // A swept reservation still proves the transfer committed. Replaying
         // its decision deadline lets the run discard it without reopening it.
-        if (
-          prior.runId !== runId ||
-          prior.phase !== "apply" ||
-          prior.transferredFrom !== planReceiptId ||
-          prior.decisionDeadline === null ||
-          prior.grantedAt !== null ||
-          this.slot(planReceiptId)?.state !== "closed"
-        )
-          return null;
-        if (
-          prior.state === "reserved" ||
-          (prior.state === "closed" && prior.decisionDeadline <= Date.now())
-        )
-          return { decisionDeadline: prior.decisionDeadline };
-        return null;
+        return prior.runId === runId &&
+          prior.phase === "apply" &&
+          prior.transferredFrom === planReceiptId &&
+          (prior.state === "reserved" || prior.state === "expired")
+          ? { decisionDeadline: prior.decisionDeadline }
+          : null;
       }
       if (!freshReceipt(applyReceiptId)) return null;
       const plan = this.liveReceipt(planReceiptId, "plan");

@@ -86,7 +86,9 @@ stateDiagram-v2
     dispatched --> reserved : transfer the writer to a new apply receipt
     reserved --> granted : approved and eligible
     reserved --> waiting : approved during a deployment pause
-    reserved --> closed : expired, discarded or stopped
+    reserved --> closed : discarded or stopped
+    reserved --> expired : decision and delivery grace elapsed
+    expired --> closed : run settles the decision
     dispatched --> closing : revoke phase authority
     waiting --> closed
     granted --> closed
@@ -95,7 +97,7 @@ stateDiagram-v2
 ```
 
 * A transfer preserves the position, writes a tombstone for the old plan and binds a **different** apply receipt to that exact plan. The workspace fixes the decision deadline in this transaction. A retry returns the original deadline. A five-minute margin lets a decision made just before expiry reach the queue without extending the time to approve. The holder remains visible and blocks rollback, including when the approved apply must wait for a deployment.
-* Keep the decision deadline on the closed receipt through tombstone retention. A delayed acknowledgement can arrive after the claim expires. Discard that plan without starting an apply, reopening the slot or counting a schedule failure.
+* An expired reservation releases the writer immediately. Its apply receipt preserves the original run, plan and deadline until the run closes it. A delayed acknowledgement can arrive after the plan tombstone is collected. Discard that plan without starting an apply, reopening the slot or counting a schedule failure.
 * Speculative readers cannot transfer. Expired or canceled receipts cannot reopen. A first delivery must be less than 65 days old. Tombstones last at least 66 days so garbage collection cannot make a duplicate look new.
 * The first non-speculative waiter owns the next turn. A lock, unresolved interruption, unpublished head or deployment barrier can prevent progress. A dispatched apply cannot become available solely because its timer fired. A parked saved plan rejoins FIFO and can fail as stale.
 * A provider can change infrastructure before writing any state. An uncertain apply blocks writes and invalidates old plans even if head and serial are unchanged. Record the receipt, head and stop evidence. Verify termination and account for already issued credentials. An unreachable runner is not evidence of a stop.
