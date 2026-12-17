@@ -2,7 +2,7 @@ import { fail, workspace, type App, type Ctx, type Principal, type Env } from ".
 import { authorizeExecutor } from "../runs";
 import { audit } from "../events";
 import { readRaw, withUpload, type Upload, type Source } from "./stream";
-import { digest, rawKey, type Evidence, fetchMetadata, parse } from "./snapshot";
+import { digest, rawKey, type Evidence, type StateHead, fetchMetadata, parse } from "./snapshot";
 import { readBounded, decode, commitPrepared } from "./uploads";
 
 async function executor(c: Ctx, ws: string, write: boolean) {
@@ -127,7 +127,8 @@ export function registerBackend(app: App) {
     return withUpload(c.env, ws, c.req.raw, "checkpoint", async (file) => {
       const evidence = await file.evidence();
       if (evidence.diagnosticOnly || evidence.projectionTooLarge) {
-        if (!(await stub.ownsLock(receiptId, lockId))) fail(409, "Lock mismatch");
+        if (!(await stub.ownsLock(receiptId, lockId, expectedGeneration)))
+          fail(409, "Lock mismatch");
         await stagePrepared(c.env, ws, runId, receiptId, file, evidence);
         fail(
           evidence.projectionTooLarge ? 413 : 422,
@@ -139,17 +140,26 @@ export function registerBackend(app: App) {
         ? [...decode(contentMd5)].map((b) => b.toString(16).padStart(2, "0")).join("")
         : evidence.md5;
       const sha256 = evidence.sha256;
+      const acknowledged = async (head: StateHead | null) => {
+        // An executor advances serials strictly. Only an earlier checkpoint
+        // from the same apply needs the archived receipt lookup.
+        if (head?.receiptId !== receiptId || head.serial < evidence.serial) return false;
+        const prior =
+          head.serial === evidence.serial
+            ? head
+            : await fetchMetadata(c.env, `state/${ws}/receipts/${receiptId}/${sha256}.json`);
+        if (!prior || prior.md5 !== md5 || prior.sha256 !== sha256 || prior.receiptId !== receiptId)
+          return false;
+        // Complete any interrupted publication before acknowledging the POST.
+        const version = await stub.version(ws, prior.id);
+        if (!version || version.failure || version.sha256 !== sha256)
+          fail(503, "Checkpoint publication unavailable");
+        if (!(await stub.ownsLock(receiptId, lockId, expectedGeneration)))
+          fail(409, "Lock mismatch");
+        return true;
+      };
       const head = await stub.head();
-      const prior =
-        head?.receiptId === receiptId && head.sha256 === sha256
-          ? head
-          : await fetchMetadata(c.env, `state/${ws}/receipts/${receiptId}/${sha256}.json`);
-      if (prior && prior.md5 === md5) {
-        if (!(await stub.ownsLock(receiptId, lockId))) fail(409, "Lock mismatch");
-        // A repeated earlier checkpoint must never move the head.
-        await stub.version(ws, prior.id);
-        return new Response(null);
-      }
+      if (await acknowledged(head)) return new Response(null);
       const ticket =
         expectedGeneration &&
         (await stub.reserve({
@@ -159,6 +169,7 @@ export function registerBackend(app: App) {
           runId,
           lockId,
           expectedGeneration,
+          expectedHeadId: head?.id ?? null,
           force: false,
           lineage: null,
           serial: null,
@@ -166,8 +177,13 @@ export function registerBackend(app: App) {
           outputsHash: null,
         }));
       if (!ticket) {
+        // Another copy can commit between reading the head and reserving.
+        // A changed head allows a replay check, never a second write.
+        const latest = await stub.head();
+        const changed = latest?.id !== head?.id;
+        if (changed && (await acknowledged(latest))) return new Response(null);
         await stagePrepared(c.env, ws, runId, receiptId, file, evidence);
-        fail(409, "Lock mismatch");
+        fail(409, changed ? "State head changed" : "Lock mismatch");
       }
       await commitPrepared(c.env, ticket, file, evidence);
       return new Response(null);

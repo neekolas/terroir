@@ -18,20 +18,22 @@ import {
 
 export type Reservation = Pick<
   Ticket,
-  | "workspaceId"
-  | "actor"
-  | "serial"
-  | "lineage"
-  | "md5"
-  | "outputsHash"
-  | "force"
-  | "runId"
-  | "receiptId"
-> & {
-  maintenance?: { expectedHeadId: string | null; adoptReceiptId: string | null };
-  lockId?: string;
-  expectedGeneration?: string;
-};
+  "workspaceId" | "actor" | "serial" | "lineage" | "md5" | "outputsHash" | "force" | "runId"
+> &
+  (
+    | { receiptId: null; expectedGeneration: string; maintenance?: never }
+    | {
+        receiptId: string;
+        expectedGeneration: string;
+        expectedHeadId: string | null;
+        lockId: string;
+        maintenance?: never;
+      }
+    | {
+        receiptId: null;
+        maintenance: { expectedHeadId: string | null; adoptReceiptId: string | null };
+      }
+  );
 type AbortedUpload = Pick<StateHead, "workspaceId" | "id" | "sha256">;
 const TTL = 900_000;
 const pending = (id: string) => "pending:" + id;
@@ -139,11 +141,12 @@ export class WorkspaceDO extends Admission {
       return { denied: false };
     });
   }
-  ownsLock(receiptId: string, lockId: string) {
+  ownsLock(receiptId: string, lockId: string, generation: string | null) {
     const lock = this.holder;
     return (
       !!this.liveReceipt(receiptId, "apply") &&
       lock?.receiptId === receiptId &&
+      lock.generation === generation &&
       lock.info?.ID === lockId
     );
   }
@@ -245,8 +248,10 @@ export class WorkspaceDO extends Admission {
         if (!input.maintenance && (lock.expires || input.expectedGeneration !== lock.generation))
           return null;
         if (
-          input.receiptId &&
-          (!this.liveReceipt(input.receiptId, "apply") || lock.info?.ID !== input.lockId)
+          input.receiptId !== null &&
+          (!this.liveReceipt(input.receiptId, "apply") ||
+            lock.info?.ID !== input.lockId ||
+            input.expectedHeadId !== (this.current?.id ?? null))
         )
           return null;
         const request = declaration(input);
@@ -305,24 +310,26 @@ export class WorkspaceDO extends Admission {
       if (ticket.maintenance && this.holder?.generation === ticket.generation) this.holder = null;
     });
   }
-  private finalize(ticket: WritingTicket, authorized: boolean) {
+  private finalize(ticket: WritingTicket, decision: "authorized" | "revoked" | "expired") {
     const { actor, id, workspaceId, runId, receiptId, writing: evidence } = ticket;
     const lock = this.holder;
     const current = this.current;
     const recovery = this.recovery();
-    const failure = ticket.recoveryOnly
-      ? recoveryFailure
-      : !authorized
-        ? "Write authorization revoked"
-        : !lock ||
-            !sameActor(lock.holder, actor) ||
-            lock.generation !== ticket.generation ||
-            receiptId !== lock.receiptId ||
-            (receiptId && !this.liveReceipt(receiptId, "apply")) ||
-            (recovery && (!recovery.stopped || recovery.receiptId !== ticket.adoptReceiptId)) ||
-            this.blocked
-          ? "Write fence is no longer valid"
-          : rejection(ticket, evidence, current);
+    let failure: string | null;
+    if (ticket.recoveryOnly) failure = recoveryFailure;
+    else if (decision === "expired") failure = "Upload expired";
+    else if (decision === "revoked") failure = "Write authorization revoked";
+    else if (
+      !lock ||
+      !sameActor(lock.holder, actor) ||
+      lock.generation !== ticket.generation ||
+      receiptId !== lock.receiptId ||
+      (receiptId && !this.liveReceipt(receiptId, "apply")) ||
+      (recovery && (!recovery.stopped || recovery.receiptId !== ticket.adoptReceiptId)) ||
+      this.blocked
+    )
+      failure = "Write fence is no longer valid";
+    else failure = rejection(ticket, evidence, current);
     const sequence = failure
       ? (this.kv.get<number>(refused) ?? 0) + 1
       : (current?.sequence ?? 0) + 1;
@@ -367,7 +374,7 @@ export class WorkspaceDO extends Admission {
     const head = this.tx(() => {
       const ticket = this.ticket(stateId);
       if (!ticket?.writing || ticket.writing.sha256 !== sha256) return null;
-      return this.finalize(ticket, authorized);
+      return this.finalize(ticket, authorized ? "authorized" : "revoked");
     });
     if (head) await this.publish(head);
     return head;
@@ -466,57 +473,75 @@ export class WorkspaceDO extends Admission {
   auxFailurePending(key: string) {
     return !!this.kv.get("aux-failure:" + key);
   }
+  private async expire(ticket: Ticket) {
+    if (ticket.expires > Date.now()) return;
+    // Keep a grace period for authenticated uploads still receiving bytes.
+    // An alarm can only stage evidence or record an abort, never promote it.
+    if (!ticket.writing) {
+      if (ticket.expires + TTL <= Date.now()) this.kv.delete(pending(ticket.id));
+      return;
+    }
+    const object = await openStreamedObject(
+      this.env,
+      this.env.STATE_BUCKET,
+      rawKey(ticket.workspaceId, ticket.id),
+    );
+    if (object) {
+      await object.body.cancel();
+      if (object.size !== ticket.writing.size || object.sha256 !== ticket.writing.sha256)
+        throw new Error("State envelope mismatch");
+      this.tx(() => {
+        const latest = this.ticket(ticket.id);
+        if (latest?.writing) this.finalize(latest, "expired");
+      });
+      return;
+    }
+    this.tx(() => {
+      // The lookup yielded. Fence late PUTs and record the abort together,
+      // only if another request has not already finished this upload.
+      const latest = this.ticket(ticket.id);
+      if (!latest?.writing || latest.expires + TTL > Date.now()) return;
+      this.kv.delete(pending(latest.id));
+      this.kv.put("abort:" + latest.id, {
+        workspaceId: latest.workspaceId,
+        id: latest.id,
+        sha256: latest.writing.sha256,
+      } satisfies AbortedUpload);
+    });
+  }
+  // Rotate bounded pages even when the first rows cannot make progress.
+  // Failed work stays durable and the next alarm is armed before any I/O.
+  private async visitPage<T>(prefix: string, work: (key: string, value: T) => Promise<void>) {
+    const cursor = "state:cursor:" + prefix;
+    const startAfter = this.kv.get<string>(cursor);
+    const limit = 8;
+    const keys = Array.from(this.kv.list({ prefix, startAfter, limit: limit + 1 }), ([key]) => key);
+    if (keys.length > limit) {
+      keys.pop();
+      this.kv.put(cursor, keys[limit - 1]);
+    } else if (startAfter) this.kv.delete(cursor);
+    for (const key of keys) {
+      // Earlier iterations may have yielded to a writer.
+      const value = this.kv.get<T>(key);
+      if (value !== undefined)
+        await work(key, value).catch(() => console.warn("State maintenance deferred", prefix));
+    }
+  }
   async alarm() {
     await this.ctx.storage.setAlarm(Date.now() + 60_000);
-    for (const [key, expiry] of this.kv.list<number>({ prefix: "scratch:" })) {
-      if (expiry > Date.now()) continue;
-      await discardScratch(this.env, key.slice("scratch:".length));
-      this.kv.delete(key);
+    // The committed head gates all writers. Never queue it behind an older
+    // refusal, an unavailable scratch object, or a failed optional view.
+    const current = this.kv.get<string>(publishing);
+    if (current) {
+      const head = this.kv.get<StateHead>(outbox(current));
+      if (!head) throw new Error("Missing state publication");
+      await this.publish(head).catch(() => console.warn("State publication deferred"));
     }
-    for (const [key] of this.kv.list({ prefix: "pending:" })) {
-      // A previous iteration may have yielded to a writer.
-      const ticket = this.kv.get<Ticket>(key);
-      if (!ticket || ticket.expires > Date.now()) continue;
-      // Keep the reservation briefly for an already authenticated upload
-      // that is still receiving bytes. Expiry fences promotion in finalize.
-      if (!ticket.writing && ticket.expires + TTL > Date.now()) continue;
-      if (ticket.writing) {
-        const object = await openStreamedObject(
-          this.env,
-          this.env.STATE_BUCKET,
-          rawKey(ticket.workspaceId, ticket.id),
-        );
-        if (object) {
-          await object.body.cancel();
-          if (object.size !== ticket.writing.size || object.sha256 !== ticket.writing.sha256)
-            throw new Error("State envelope mismatch");
-          this.tx(() => {
-            const latest = this.ticket(ticket.id);
-            if (latest?.writing) this.finalize(latest, true);
-          });
-          continue;
-        }
-        // A late R2 PUT may still be in flight after the ticket expires.
-        if (ticket.expires + TTL > Date.now()) continue;
-        this.tx(() => {
-          // The object lookup yielded. A concurrent finalize may have won.
-          // Remove eligibility and record the abort together. Even a late
-          // successful PUT can now never publish this version.
-          const latest = this.ticket(ticket.id);
-          if (!latest?.writing || latest.expires + TTL > Date.now()) return;
-          this.kv.delete(key);
-          this.kv.put("abort:" + latest.id, {
-            workspaceId: latest.workspaceId,
-            id: latest.id,
-            sha256: latest.writing.sha256,
-          });
-        });
-      } else this.kv.delete(key);
-    }
-    for (const [name, { workspaceId, id, sha256 }] of this.kv.list<AbortedUpload>({
-      prefix: "abort:",
-      limit: 8,
-    })) {
+    await this.visitPage<Ticket>("pending:", (_, ticket) => this.expire(ticket));
+    await this.visitPage<StateHead>("outbox:", async (_, item) => {
+      if (item.id !== current) await this.publish(item);
+    });
+    await this.visitPage<AbortedUpload>("abort:", async (name, { workspaceId, id, sha256 }) => {
       await saveJson(this.env, `state/${workspaceId}/${id}/abort.json`, {
         schema: 1,
         workspaceId,
@@ -525,21 +550,20 @@ export class WorkspaceDO extends Admission {
         sha256,
       });
       this.kv.delete(name);
-    }
-    for (const [, item] of this.kv.list<StateHead>({ prefix: "outbox:", limit: 8 }))
-      await this.publish(item);
-    for (const [name] of this.kv.list({ prefix: "aux-failure:", limit: 8 })) {
+    });
+    await this.visitPage("aux-failure:", async (name) => {
       await saveJson(this.env, name.slice("aux-failure:".length), { failed: true });
       this.kv.delete(name);
-    }
+    });
+    await this.visitPage<number>("scratch:", async (key, expiry) => {
+      if (expiry > Date.now()) return;
+      await discardScratch(this.env, key.slice("scratch:".length));
+      this.kv.delete(key);
+    });
     if (
-      ![
-        ...this.kv.list({ prefix: "aux-failure:", limit: 1 }),
-        ...this.kv.list({ prefix: "scratch:", limit: 1 }),
-        ...this.kv.list({ prefix: "abort:", limit: 1 }),
-        ...this.kv.list({ prefix: "outbox:", limit: 1 }),
-        ...this.kv.list({ prefix: "pending:", limit: 1 }),
-      ].length
+      !["aux-failure:", "scratch:", "abort:", "outbox:", "pending:"].some(
+        (prefix) => [...this.kv.list({ prefix, limit: 1 })].length,
+      )
     )
       await this.ctx.storage.deleteAlarm();
   }
