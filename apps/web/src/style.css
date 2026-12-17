@@ -37,10 +37,10 @@
   --fg: #18181b;
   --muted: #575761;
   --sub: #676772;
-  --green: #047653;
+  --green: #036b4d;
   --red: #bf232d;
   --amber: #96520a;
-  --blue: #046da1;
+  --blue: #036393;
 }
 * {
   box-sizing: border-box;
@@ -266,7 +266,7 @@ code.sub {
 main,
 .rail,
 nav,
-aside,
+.sidebar,
 label,
 .empty,
 .commands {
@@ -292,7 +292,7 @@ dialog .columns {
 .layout {
   margin-left: var(--rail);
 }
-aside {
+.sidebar {
   background: var(--side);
   border-right: 1px solid var(--line);
   width: var(--rail);
@@ -375,12 +375,12 @@ nav a:hover,
   background: var(--hover);
   color: var(--fg);
 }
-aside nav a.selected {
+.sidebar nav a.selected {
   background: var(--elev);
   color: var(--fg);
   box-shadow: inset 0 0 0 1px var(--border);
 }
-aside nav a.selected svg {
+.sidebar nav a.selected svg {
   color: var(--green);
 }
 nav a small {
@@ -435,10 +435,10 @@ main {
   padding: 26px var(--pad) 52px;
   gap: 20px;
 }
-header.spread > :first-child {
+main header.spread > :first-child {
   flex: 1 1 min(100%, 290px);
 }
-header.spread > .row:empty {
+main header.spread > .row:empty {
   display: none;
 }
 .tabs {
@@ -760,7 +760,7 @@ dialog::backdrop,
   background: #0009;
   backdrop-filter: blur(2px);
 }
-body:has(dialog[open], aside.open) {
+body:has(dialog[open], .sidebar.open) {
   overflow: hidden;
 }
 dialog .search {
@@ -838,7 +838,10 @@ dialog[open]:has(> .palette) {
   font-style: normal;
 }
 .found {
-  background: #58400c;
+  background: #473406;
+}
+.found i {
+  color: #ffd271;
 }
 .bold {
   font-weight: bold;
@@ -887,7 +890,7 @@ dialog[open]:has(> .palette) {
   .mobile {
     display: inline-flex;
   }
-  aside:not(.open) {
+  .sidebar:not(.open) {
     display: none;
   }
   .layout {

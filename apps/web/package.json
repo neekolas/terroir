@@ -12,6 +12,7 @@
     "@tanstack/react-db": "1.0.0-rc.1.10",
     "@tanstack/react-router": "1.171.0",
     "@tanstack/react-virtual": "3.15.2",
+    "@terroir/oidc": "workspace:*",
     "lucide-react": "1.93.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"

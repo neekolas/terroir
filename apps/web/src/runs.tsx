@@ -564,6 +564,7 @@ function Console({
   const [attempt, retry] = useState(0);
   const [follow, setFollow] = useState(true);
   const [query, change] = useState("");
+  const [match, setMatch] = useState<number | "missing" | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const lastScroll = useRef(0);
   const url = useRef(source.attributes["log-read-url"]);
@@ -580,6 +581,7 @@ function Console({
     fail("");
     reconnect(false);
     finish(false);
+    setMatch(null);
     setLines([]);
 
     function unavailable() {
@@ -587,6 +589,7 @@ function Console({
       clearTimeout(timer);
       socket?.close();
       reconnect(false);
+      setMatch(null);
       setLines([]);
       fail("Log unavailable. Check your access or the retention period.");
     }
@@ -703,21 +706,19 @@ function Console({
   useEffect(() => {
     if (follow && lines.length) viewer.scrollToIndex(lines.length - 1, { align: "end" });
   }, [lines, follow, viewer]);
-  const [index, setIndex] = useState(-1);
-  const [missing, setMissing] = useState(false);
   function find(q: string) {
+    const previous = q === query && typeof match === "number" ? match : -1;
     change(q);
     for (let step = 1; step <= lines.length; step++) {
-      const target = (index + step) % lines.length;
+      const target = (previous + step) % lines.length;
       if (matches(q, lines[target].replace(sgr, ""))) {
-        setMissing(false);
         setFollow(false);
-        setIndex(target);
+        setMatch(target);
         viewer.scrollToIndex(target, { align: "center" });
         return;
       }
     }
-    setMissing(true);
+    setMatch("missing");
   }
   return (
     <>
@@ -725,7 +726,7 @@ function Console({
         className="toolbar row"
         onSubmit={(event) => {
           event.preventDefault();
-          if (query) find(query);
+          if (query.trim()) find(query);
         }}
       >
         <SearchBox
@@ -733,11 +734,10 @@ function Console({
           value={query}
           change={(q) => {
             change(q);
-            setIndex(-1);
-            setMissing(false);
+            setMatch(null);
           }}
         />
-        <button type="submit" disabled={!query}>
+        <button type="submit" disabled={!query.trim()}>
           Next
         </button>
         <button type="button" onClick={() => find("Error:")}>
@@ -750,17 +750,16 @@ function Console({
         <small role="status">
           {reconnecting
             ? "Reconnecting"
-            : missing
-              ? "No matches"
-              : done
-                ? incomplete
-                  ? "Incomplete"
-                  : "Complete"
-                : error
-                  ? "Disconnected"
-                  : lines.length
-                    ? "Streaming"
-                    : "Waiting for output"}
+            : done
+              ? incomplete
+                ? "Incomplete"
+                : "Complete"
+              : error
+                ? "Disconnected"
+                : lines.length
+                  ? "Streaming"
+                  : "Waiting for output"}
+          {match === "missing" ? " · No matches" : match !== null && " · Line " + (match + 1)}
         </small>
       </form>
       {error && (
@@ -773,6 +772,7 @@ function Console({
         className="console"
         ref={scroll}
         tabIndex={0}
+        role="region"
         aria-label="Terraform log"
         onScroll={(e) => {
           const el = e.currentTarget;
@@ -784,7 +784,7 @@ function Console({
           {viewer.getVirtualItems().map((row) => (
             <div
               key={row.key}
-              className={"logLine" + (row.index === index ? " found" : "")}
+              className={"logLine" + (row.index === match ? " found" : "")}
               style={{ transform: "translateY(" + row.start + "px)" }}
             >
               <i>{row.index + 1}</i>

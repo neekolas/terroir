@@ -26,11 +26,11 @@ Add this argument inside `module "api_prod"` in the [organization example](/star
 
 <Code code={rule} lang="hcl" />
 
-A new rule is enabled by default. To stage it without granting access, add `enabled = false` inside `main`. Set `token_ttl_seconds` from 60 to 900 to limit the lifetime of each token. The default is 900 seconds. Terraform rejects unknown fields in a rule. Check inherited project rules before relying on a suspension.
+Terraform enables a new rule by default. To stage it without granting access, add `enabled = false` inside `main`. Set `token_ttl_seconds` from 60 to 900 to limit the lifetime of each token. The default is 900 seconds. Terraform rejects unknown fields in a rule. Check inherited project rules before relying on a suspension.
 
 Run the reviewed platform change and have an owner approve the rule. For a [direct provider workspace](/workspaces/provider/#use-the-provider-directly), pass this inner map as `rules` to `terroir-github-oidc`.
 
-If you manage rules through the UI, open **Settings → GitHub Actions callers → Allow caller** as an organization owner. Set the same conditions. The full workflow reference for this example is `acme/infra/.github/workflows/terraform.yml@refs/heads/main`. Give each rule a single owner so a later Terraform apply preserves your intent.
+If you manage rules through the UI, open **Settings → GitHub Actions callers → Allow caller** as an organization owner. Set the same conditions. The form starts with **Enable this rule** unchecked. Select it when you are ready to grant access. The full workflow reference for this example is `acme/infra/.github/workflows/terraform.yml@refs/heads/main`. Give each rule a single owner so a later Terraform apply preserves your intent.
 
 ## Test a caller
 
@@ -38,7 +38,7 @@ Try a pull request, a different environment or an apply request against the exam
 
 <RuleTester />
 
-For a real workspace, use **Test claims** next to the caller list. Supply decoded [GitHub claims](https://docs.github.com/en/actions/reference/security/oidc) as JSON. Never paste a signed token. Check both the expected request and a request you want denied. Inherited project rules may still grant access. More specific matching rules take precedence. An equal top rank denies the request.
+For a real workspace, use **Test claims** next to the caller list. Supply decoded [GitHub claims](https://docs.github.com/en/actions/reference/security/oidc) as JSON. Never paste a signed token. Choose the requested permission. Check the matched rule and token lifetime. Change one field and test again to confirm that an unexpected request is denied. Inherited project rules may still grant access. More specific matching rules take precedence. An equal top rank denies the request.
 
 The actual exchange also verifies the signature, issuer, expiry, proof ID and audience. Use the HTTPS origin without a trailing slash for the audience, such as `https://tf.example.org`. Token lifetime is 60 to 900 seconds. The action can request a fresh token within the same job and scope.
 
