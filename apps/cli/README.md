@@ -15,7 +15,19 @@ node apps/cli/src/recovery.ts pull-state \
   --out "$PRIVATE_DIR/terraform.tfstate" --writers-fenced
 ```
 
-The command requires a continuous authenticated commit chain ending at the specified version. It checks checkpoint receipts, key envelopes, state bytes, digest, lineage and serial before creating the destination. A failed or interrupted recovery may leave a private temporary file. Inspect the private directory and retain or securely dispose of files according to your recovery procedure.
+The default state size limit is 95 MiB (99,614,720 bytes). For a larger verified installation, pass `--max-body-bytes` with the trusted `max_body_bytes` value used when the state was written. For example, `--max-body-bytes 134217728` sets 128 MiB. Both paths allow 16 extra bytes for serial growth on rollback. Reserve enough private disk space for the entire state.
+
+## How recovery decides to publish
+
+| Step                     | Evidence required to proceed                                                                                                                                                                   |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Prove the head           | The complete commit chain ends at the independent version and SHA-256. All checkpoint receipts agree with their markers. Every other upload has an authenticated outcome.                      |
+| Open the state           | The key envelope identifies that exact bucket and object. Its digest matches the head and its size fits the limit.                                                                             |
+| Stage the bytes          | Stream the original bytes into a new private file alongside the destination. Validate UTF-8 and JSON incrementally. Preserve large provider values without parsing them as JavaScript numbers. |
+| Verify the complete file | The exact byte count, SHA-256, MD5, state format version, lineage and serial must agree. Truncation and duplicate identity fields fail verification.                                           |
+| Publish                  | Sync the file, then create the destination using a hard link. An existing destination stops publication and remains unchanged.                                                                 |
+
+The command removes its temporary file on normal completion or error. A crash can leave an incomplete private file. Inspect the private directory and retain or securely dispose of files according to your recovery procedure. Never promote a leftover temporary file.
 
 A crash can leave a reserved key without a state body. The CLI requires authenticated refusal metadata or an authenticated `abort.json` from the workspace for an uncommitted upload. An abort must match the exact object and the reserved digest if a key envelope exists. A late upload cannot become the head. Missing or conflicting evidence stops recovery. Reconcile the pending ticket and publication records under the fence. Never delete an orphan or manufacture a marker to make recovery pass.
 
@@ -30,5 +42,3 @@ The orchestrator runs this check under the [sandbox lease](../../docs/sprint/san
 3. Using those credentials, confirm a GET of `state/<WORKSPACE_ID>/<VERSION_ID>/terraform.tfstate.pqkey.json` succeeds. Request one byte of the corresponding `terraform.tfstate` without customer key headers. Expect a key-related rejection. A network error, missing object or general access denial is inconclusive. Discard both responses without logging them.
 4. Run the command above with the older version and its digest. Require failure and no output file. Repeat with the proven latest pair and require success. Run `cmp -s "$ORIGINAL_SNAPSHOT" "$PRIVATE_DIR/terraform.tfstate"` and require exit 0. Confirm mode 0600. A rerun to that path must fail and leave the bytes unchanged.
 5. In a separate private directory, copy only the matching fixture configuration and recovered state. Use a local backend. Run `terraform init` then `terraform plan -refresh=false -detailed-exitcode`. Require exit 0. Keep output private. Record the candidate SHA, versions, byte counts, checks, durations and cleanup result. Revoke the temporary R2 credentials and clean up the exact leased resources and local copies.
-
-The CLI buffers one state object for JSON validation. The limit is 95 MiB plus 16 bytes for serial growth during rollback. A streamed upload stored as one R2 object uses the same format. Before raising the limit, stream the response into a private temporary file while counting bytes and computing both digests. Validate the top-level fields with a bounded JSON parser and publish the file only after all checks pass. Include truncation and interrupted-write cases in that rehearsal.

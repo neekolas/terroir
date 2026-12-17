@@ -3,16 +3,21 @@ import { openObjectKey, publicKeyForSeed, sha256Hex } from "@terroir/crypto";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { link, open, unlink } from "node:fs/promises";
+import { Readable } from "node:stream";
+import { buffer } from "node:stream/consumers";
 import { parseArgs } from "node:util";
+import { getManyValues, none } from "stream-chain/core";
+import { jsonParser, type TokenSource } from "stream-json/core/parser.js";
 
 const usage =
-  "pull-state --account-id ID --bucket NAME --workspace-id ID --version-id ID --sha256 HEX --pq-seed-file FILE --out FILE --writers-fenced";
+  "pull-state --account-id ID --bucket NAME --workspace-id ID --version-id ID --sha256 HEX --pq-seed-file FILE --out FILE --writers-fenced [--max-body-bytes BYTES]";
 const version = /^sv-[a-zA-Z0-9_-]+$/;
 const digest = /^[0-9a-f]{64}$/;
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const maxMetadata = 8192;
+const defaultMaxBody = 95 * 1024 * 1024;
 // A rollback can replace a one-digit serial with a safe integer of up to 16 digits.
-const maxState = 95 * 1024 * 1024 + 16;
+const serialGrowth = 16;
 
 class RecoveryError extends Error {}
 
@@ -51,9 +56,77 @@ async function readSeed(path: string) {
   }
 }
 
-// Publish only complete, verified bytes. link() fails if any file (including a
-// symlink) already occupies the destination, even if created during recovery.
-async function save(path: string, bytes: Uint8Array) {
+// Parse every token, retaining only the top-level identity. A single provider
+// string can be larger than the local heap. Match the writer's grammar limits.
+async function* verifiedState(body: AsyncIterable<Uint8Array>, head: Marker) {
+  const sha = createHash("sha256");
+  const md5 = createHash("md5");
+  const utf8 = new TextDecoder("utf-8", { fatal: true });
+  // The parser accepts the end sentinel even though TokenSource only names strings.
+  const parse = jsonParser({
+    streamKeys: false,
+    packStrings: false,
+    streamNumbers: false,
+    maxDepth: 128,
+    maxPackedLength: 8192,
+  }) as (text: string | typeof none) => ReturnType<TokenSource>;
+  const seen = new Set<string>();
+  let field = "";
+  let depth = 0;
+  let matched = 0;
+  function mismatch(): never {
+    throw new RecoveryError("Recovered state does not match its receipt.");
+  }
+  function feed(text: string | typeof none) {
+    const tokens = parse(text);
+    if (tokens === none) return;
+    for (const t of getManyValues(tokens)) {
+      const level = depth;
+      if (t.name === "startObject" || t.name === "startArray") depth++;
+      if (t.name === "endObject" || t.name === "endArray") depth--;
+      if (level === 0 && t.name !== "startObject") mismatch();
+      if (level !== 1 || t.name === "endObject") continue;
+      if (t.name === "keyValue") {
+        field = t.value;
+        if (seen.has(field)) mismatch();
+        continue;
+      }
+      if (field === "lineage") {
+        if (t.name === "startString") continue;
+        if (t.name === "stringChunk") {
+          if (!head.lineage.startsWith(t.value, matched)) mismatch();
+          matched += t.value.length;
+          continue;
+        }
+        if (t.name !== "endString" || matched !== head.lineage.length) mismatch();
+      } else if (field === "version" || field === "serial") {
+        if (t.name !== "numberValue" || t.value !== String(field === "version" ? 4 : head.serial))
+          mismatch();
+      } else continue;
+      seen.add(field);
+    }
+  }
+  for await (const bytes of body) {
+    sha.update(bytes);
+    md5.update(bytes);
+    for (let i = 0; i < bytes.length; i += 16384)
+      feed(utf8.decode(bytes.subarray(i, i + 16384), { stream: true }));
+    yield bytes;
+  }
+  feed(utf8.decode());
+  feed(none);
+  if (
+    depth !== 0 ||
+    seen.size !== 3 ||
+    sha.digest("hex") !== head.sha256 ||
+    md5.digest("hex") !== head.md5
+  )
+    mismatch();
+}
+
+// The iterator must reach verified EOF before publishing. link() fails if any
+// file (including a symlink) already occupies the destination.
+async function save(path: string, bytes: AsyncIterable<Uint8Array>) {
   const temp = path + "." + randomUUID() + ".tmp";
   const file = await open(temp, "wx", 0o600);
   try {
@@ -150,9 +223,16 @@ export async function recover(
   proof: Proof,
   seedPath: string,
   out: string,
+  maxBodyBytes = defaultMaxBody,
 ) {
+  if (
+    !Number.isSafeInteger(maxBodyBytes) ||
+    maxBodyBytes < 1 ||
+    maxBodyBytes > Number.MAX_SAFE_INTEGER - serialGrowth
+  )
+    throw new RecoveryError("Supply a positive integer for --max-body-bytes.");
   const seed = await readSeed(seedPath);
-  async function get(key: string, max: number, ssecKey?: Uint8Array) {
+  async function* get(key: string, max: number, ssecKey?: Uint8Array) {
     const response = await client.send(
       new GetObjectCommand({
         Bucket: bucket,
@@ -165,14 +245,34 @@ export async function recover(
           : {}),
       }),
     );
-    if (!response.Body || response.ContentLength === undefined || response.ContentLength > max) {
-      throw new RecoveryError("Invalid object length.");
+    const { Body: body, ContentLength: length } = response;
+    if (!(body instanceof Readable)) throw new RecoveryError("Missing object body.");
+    try {
+      // A wrapped key authenticates an exact byte count. Sidecars have only
+      // a fixed ceiling. Enforce both on the wire as well as in the headers.
+      if (
+        length === undefined ||
+        !Number.isSafeInteger(length) ||
+        length < 0 ||
+        length > max ||
+        (ssecKey && length !== max)
+      )
+        throw new RecoveryError("Invalid object length.");
+      let count = 0;
+      for await (const chunk of body) {
+        if (!(chunk instanceof Uint8Array) || chunk.length > length - count)
+          throw new RecoveryError("Invalid object body.");
+        count += chunk.length;
+        yield chunk;
+      }
+      if (count !== length) throw new RecoveryError("Incomplete object.");
+    } finally {
+      body.destroy();
     }
-    return response.Body.transformToByteArray();
   }
 
   async function unwrap(key: string) {
-    const sidecar = decoder.decode(await get(key + ".pqkey.json", maxMetadata));
+    const sidecar = decoder.decode(await buffer(get(key + ".pqkey.json", maxMetadata)));
     return openObjectKey(seed, { bucket, key, mode: "sse-c" }, sidecar);
   }
 
@@ -180,7 +280,7 @@ export async function recover(
     const { ssecKey, sha256, size } = await unwrap(key);
     try {
       if (size > max) throw new RecoveryError("Object exceeds the recovery limit.");
-      const bytes = await get(key, size, ssecKey);
+      const bytes = await buffer(get(key, size, ssecKey));
       if (bytes.length !== size || sha256Hex(bytes) !== sha256)
         throw new RecoveryError("Object integrity check failed.");
       return bytes;
@@ -244,6 +344,8 @@ export async function recover(
       marker.key !== prefix + "terraform.tfstate" ||
       marker.sequence !== ids.size + 1 ||
       typeof marker.lineage !== "string" ||
+      !marker.lineage ||
+      marker.lineage.length > 256 ||
       !Number.isSafeInteger(marker.serial) ||
       marker.serial < 0 ||
       !digest.test(marker.sha256) ||
@@ -260,8 +362,13 @@ export async function recover(
         receipt.id !== id ||
         receipt.workspaceId !== proof.workspace ||
         receipt.receiptId !== marker.receiptId ||
+        receipt.previousId !== marker.previousId ||
         receipt.sequence !== marker.sequence ||
         receipt.sha256 !== marker.sha256 ||
+        receipt.md5 !== marker.md5 ||
+        receipt.serial !== marker.serial ||
+        receipt.lineage !== marker.lineage ||
+        receipt.key !== marker.key ||
         receipt.failure !== null
       ) {
         throw new RecoveryError("Conflicting checkpoint receipt.");
@@ -272,20 +379,17 @@ export async function recover(
   }
   if (ids.size || receipts.size || !head || head.sha256 !== proof.sha256)
     throw new RecoveryError("The proven head does not match the complete marker history.");
-  const bytes = await read(head.key, maxState);
+  const { ssecKey, sha256, size } = await unwrap(head.key);
   try {
-    const state = JSON.parse(decoder.decode(bytes));
-    if (
-      sha256Hex(bytes) !== head.sha256 ||
-      createHash("md5").update(bytes).digest("hex") !== head.md5 ||
-      state.version !== 4 ||
-      state.lineage !== head.lineage ||
-      state.serial !== head.serial
-    )
-      throw new RecoveryError("Recovered state does not match its receipt.");
-    await save(out, bytes);
+    if (size > maxBodyBytes + serialGrowth)
+      throw new RecoveryError(
+        "State exceeds the recovery limit. Check the original max_body_bytes setting.",
+      );
+    if (sha256 !== head.sha256)
+      throw new RecoveryError("State envelope conflicts with the proven head.");
+    await save(out, verifiedState(get(head.key, size, ssecKey), head));
   } finally {
-    bytes.fill(0);
+    ssecKey.fill(0);
   }
 }
 
@@ -299,6 +403,7 @@ async function main() {
       "version-id": { type: "string" },
       sha256: { type: "string" },
       "pq-seed-file": { type: "string" },
+      "max-body-bytes": { type: "string" },
       out: { type: "string" },
       "writers-fenced": { type: "boolean" },
       help: { type: "boolean" },
@@ -315,6 +420,7 @@ async function main() {
     "version-id": id,
     sha256,
     "pq-seed-file": seedPath,
+    "max-body-bytes": limit,
     out,
   } = values;
   if (
@@ -331,6 +437,7 @@ async function main() {
     !version.test(id) ||
     !sha256 ||
     !digest.test(sha256) ||
+    (limit !== undefined && !/^[1-9]\d*$/.test(limit)) ||
     !out ||
     !seedPath
   )
@@ -350,11 +457,20 @@ async function main() {
     requestHandler: {
       connectionTimeout: 10000,
       requestTimeout: 60000,
+      // The request timer stops on headers. Bound inactivity during the body too.
+      socketTimeout: 60000,
       throwOnRequestTimeout: true,
     },
   });
   try {
-    await recover(client, bucket, { workspace, id, sha256 }, seedPath, out);
+    await recover(
+      client,
+      bucket,
+      { workspace, id, sha256 },
+      seedPath,
+      out,
+      limit ? Number(limit) : defaultMaxBody,
+    );
     console.log("Wrote verified state to a new private file. Keep writers fenced during repair.");
   } finally {
     client.destroy();
