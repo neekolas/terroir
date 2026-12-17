@@ -125,7 +125,11 @@ export async function listing(c: Ctx, table: Table, producer?: string) {
     where("d.name GLOB ?", wildcard);
   }
   const names = csv(params, "filter[names]");
-  if (names.length) where("d.name IN (SELECT value FROM json_each(?))", JSON.stringify(names));
+  if (names.length) {
+    // Project names are unique ignoring case. Workspace names retain exact matching.
+    const field = ws ? "d.name" : "d.name COLLATE NOCASE";
+    where(field + " IN (SELECT value FROM json_each(?))", JSON.stringify(names));
+  }
   const project = params.get("filter[project][id]");
   if (ws && project) where("d.project_id=?", project);
   const filters = tagFilters(params);
