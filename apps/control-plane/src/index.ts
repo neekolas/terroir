@@ -1,3 +1,4 @@
+import { registerInstall } from "./install";
 import { errorResponse } from "@terroir-infra/tfe-protocol";
 import { Hono } from "hono";
 import { routePath } from "hono/route";
@@ -180,6 +181,7 @@ app.get("/api/internal/session", async (c) => {
 });
 registerIdentity(app);
 registerDirectory(app);
+registerInstall(app);
 registerState(app);
 registerRuns(app);
 registerLogSockets(app);

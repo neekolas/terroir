@@ -71,8 +71,7 @@ test("two team editors never overwrite the other's permission change or rename",
 const cli = new Hono<AppEnv>();
 registerOAuth(cli);
 const verifier = "v".repeat(43);
-const redirect = "http://localhost:10000/login";
-function login(db: DatabaseSync) {
+function login(db: DatabaseSync, redirect = "http://localhost:10000/login") {
   const session = {
     prepare(sql: string) {
       const stmt = db.prepare(sql);
@@ -173,4 +172,19 @@ test("only a live, unused CLI grant can mint, and a removed user stays revoked a
       examples: [[[]], [["bad-verifier"]], [["expire-code"]], [["redeem", "remove"]]],
     },
   );
+});
+
+test("Terroir login issues an owner session for one hour without token management", async () => {
+  const db = directory();
+  try {
+    db.exec("INSERT INTO users(id,email,subject) VALUES ('u','owner@example.test','owner')");
+    const redeem = login(db, "http://127.0.0.1:10010/install");
+    expect((await redeem(verifier)).status).toBe(200);
+    const token = db.prepare("SELECT expires-created AS ttl,metadata FROM api_tokens").get()!;
+    expect(Number(token.ttl)).toBeGreaterThan(3590);
+    expect(Number(token.ttl)).toBeLessThanOrEqual(3600);
+    expect(JSON.parse(String(token.metadata))).toEqual({ tokens: false });
+  } finally {
+    db.close();
+  }
 });

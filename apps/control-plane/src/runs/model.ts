@@ -66,6 +66,7 @@ export interface RunRecord extends RunState {
   automation?: "drift" | "scheduled" | "trigger";
   triggerRevision?: number;
   bootstrap: boolean;
+  installation?: "run" | "verify";
   // Only set by the authenticated owner route after pinning the archive.
   // A later run using the same applied configuration has no upgrade authority.
   upgradeId?: string;

@@ -12,7 +12,7 @@ import {
 import { phaseResource, runResource } from "../runs";
 import { sameActor, stateVersionResource, workspaceOutputs } from "../state";
 import { workspaceVariableRefs } from "../variables";
-import { defaultProject, legacyTag, tagId, type Settings, type Tag } from "./input";
+import { bootstrapName, defaultProject, legacyTag, tagId, type Settings, type Tag } from "./input";
 import { entry, info, select, type Entry } from "./store";
 
 function ref(type: string, id: string) {
@@ -70,7 +70,8 @@ export function bindings(row: Entry, effective: boolean) {
   }));
 }
 
-function projectResource(row: Entry, org: string, browserPermissions?: Set<Permission>) {
+function projectResource(row: Entry, env: Env, browserPermissions?: Set<Permission>) {
+  const reserved = env.TERROIR_INSTALL_ID && row.name === bootstrapName;
   const s: Settings = JSON.parse(row.settings);
   return {
     ...ref("projects", row.id),
@@ -78,10 +79,11 @@ function projectResource(row: Entry, org: string, browserPermissions?: Set<Permi
       name: row.name,
       revision: browserPermissions ? row.revision : undefined,
       permissions: browserPermissions && {
-        "can-update": browserPermissions.has("settings"),
+        "can-update": browserPermissions.has("settings") && !reserved,
         "can-create-workspace": browserPermissions.has("create-workspaces"),
         "can-move-workspaces": browserPermissions.has("move-workspaces"),
-        "can-destroy": browserPermissions.has("delete-project") && row.id !== defaultProject,
+        "can-destroy":
+          browserPermissions.has("delete-project") && row.id !== defaultProject && !reserved,
       },
       description: s.description,
       "iac-managed": s.managed,
@@ -93,7 +95,7 @@ function projectResource(row: Entry, org: string, browserPermissions?: Set<Permi
         "default-agent-pool": false,
       },
     },
-    relationships: { organization: { data: ref("organizations", org) } } as Row,
+    relationships: { organization: { data: ref("organizations", env.ORG_NAME) } } as Row,
   };
 }
 
@@ -134,6 +136,7 @@ async function workspaceData(
       )
     : null;
   const permissions = workspacePermissions(allowed);
+  if (ws.bootstrap && env.TERROIR_INSTALL_ID) permissions["can-update"] = false;
   if (browser) {
     permissions["can-unlock"] &&= !!(manualLockId && holder && sameActor(holder, browser));
     permissions["can-force-unlock"] &&= !!manualLockId;
@@ -328,7 +331,7 @@ export async function present(
           if (!parents.has(row.project_id))
             parents.set(row.project_id, entry(c, "projects", row.project_id));
           const parent = await parents.get(row.project_id)!;
-          const project = include(projectResource(parent, env.ORG_NAME, projectPermissions));
+          const project = include(projectResource(parent, env, projectPermissions));
           if (wants("project.effective-tag-bindings")) {
             const tags = bindings(parent, true);
             (project.relationships as Row)["effective-tag-bindings"] = { data: refs(tags) };
@@ -337,7 +340,7 @@ export async function present(
         }
         if (wants("tags")) info(row).tags.filter(legacyTag).map(flatTag).forEach(include);
       } else {
-        resource = projectResource(row, env.ORG_NAME, await projectAccess(row.id));
+        resource = projectResource(row, env, await projectAccess(row.id));
       }
       for (const type of ["tag-bindings", "effective-tag-bindings"]) {
         if (!wants(type)) continue;

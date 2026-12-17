@@ -1,3 +1,4 @@
+import { installAllows } from "../state/install";
 import { initialRun } from "@terroir-infra/domain";
 import { claimUpgradeRun, type Upgrade } from "../state/gate";
 import { sweepConfigurations } from "./configuration-store";
@@ -46,6 +47,7 @@ export async function prepareRun(
   runId = id("run"),
   automation?: Automation,
   recoveryReceipt?: string,
+  installation?: RunRecord["installation"],
 ) {
   const info = await remoteWorkspace(env, ws);
   if (!config.digest || config.workspaceId !== ws)
@@ -125,6 +127,7 @@ export async function prepareRun(
     triggerRevision: automation?.triggerRevision,
     config,
     bootstrap: info.bootstrap,
+    installation,
     message,
     ...initialRun({ planOnly, savePlan, autoApply }),
     options,
@@ -146,6 +149,8 @@ export async function prepareRun(
       timeoutMinutes: duration(env.MAX_APPLY_MINUTES, 120, 1440),
     },
   };
+  if (!(await installAllows(env, record, "plan")))
+    fail(409, "Finish installation before queueing new runs.");
   return record;
 }
 
@@ -158,8 +163,19 @@ export async function startRun(
   runId = id("run"),
   automation?: Automation,
   upgrade?: Upgrade,
+  installation?: RunRecord["installation"],
 ) {
-  const record = await prepareRun(env, ws, creator, config, attrs, runId, automation);
+  const record = await prepareRun(
+    env,
+    ws,
+    creator,
+    config,
+    attrs,
+    runId,
+    automation,
+    undefined,
+    installation,
+  );
   if (upgrade) {
     if (
       !record.bootstrap ||

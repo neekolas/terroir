@@ -1,6 +1,6 @@
 import { base64url } from "jose";
 import { beginCredential, finishMutation } from "../events";
-import { fail, type App, type Ctx, type Principal } from "../platform";
+import { linkSigningSecret, fail, type App, type Ctx, type Principal } from "../platform";
 import { body, digest, equal, hash, now, secret } from "./common";
 import { activeUser, authenticate, db, newToken } from "./credentials";
 import { authorizeCode, consumeCode } from "./lifecycle";
@@ -11,6 +11,7 @@ const headers = {
   Pragma: "no-cache",
   "Referrer-Policy": "no-referrer",
 };
+const installer = /^http:\/\/127\.0\.0\.1:100(?:0[0-9]|10)\/install$/;
 const callback = /^http:\/\/localhost:100(?:0[0-9]|10)\/login$/;
 const error = (code: string) => Response.json({ error: code }, { status: 400, headers });
 
@@ -27,7 +28,7 @@ async function nonce(c: Ctx, user: Principal, expires: number) {
   const encoder = new TextEncoder();
   const key = await crypto.subtle.importKey(
     "raw",
-    encoder.encode(c.env.SIGNED_URL_HMAC_SECRET),
+    encoder.encode(await linkSigningSecret(c.env)),
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign"],
@@ -44,9 +45,9 @@ function escapeHtml(value: string) {
 }
 
 // The public PKCE challenge is available both at consent and on the stored grant.
-async function loginLabel(challenge: string) {
+async function loginLabel(challenge: string, label: string) {
   const hex = (await digest("terroir:cli-login-label:v1:" + challenge)).toUpperCase();
-  return `Terraform CLI · ${hex.slice(0, 4)}-${hex.slice(4, 8)}-${hex.slice(8, 12)}`;
+  return `${label} · ${hex.slice(0, 4)}-${hex.slice(4, 8)}-${hex.slice(8, 12)}`;
 }
 
 async function consent(c: Ctx) {
@@ -65,22 +66,25 @@ async function consent(c: Ctx) {
     !challenge ||
     !/^[\w-]{43}$/.test(challenge) ||
     !redirect ||
-    !callback.test(redirect) ||
+    (!callback.test(redirect) && !installer.test(redirect)) ||
     !state ||
     state.length > 512
   )
     return error("invalid_request");
+  const setup = installer.test(redirect);
+  if (setup && !user.owner) fail(403, "Sign in as the organization owner.");
+  const label = setup ? "Terroir CLI" : "Terraform CLI";
   if (!fields) {
     const csrf = await nonce(c, user, now() + 600);
     return new Response(
       `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Connect Terraform CLI</title>
+<title>Connect ${label}</title>
 <style>body{margin:12vh auto;max-width:30rem;padding:2rem;font:1rem/1.6 system-ui;color:#192d27;background:#fafaf6}h1{font-size:1.7rem;line-height:1.25}button{padding:.75rem 1.25rem;margin:.25rem;border:1px solid #376555;border-radius:.4rem;color:#20372e;background:transparent;font:inherit;cursor:pointer}button:last-child{background:#205541;color:white}button:focus-visible{outline:3px solid #228569;outline-offset:3px}</style>
-<main><b>Terroir · ${escapeHtml(c.env.ORG_NAME)}</b><h1>Connect Terraform CLI?</h1>
-<p>Terraform CLI will act as <strong>${escapeHtml(user.name)}</strong> (${user.orgRole}). ${user.owner ? "This includes permission to manage team and organization tokens. " : ""}The token lasts up to 90 days.</p>
-<p>Note the label <strong>${escapeHtml(await loginLabel(challenge))}</strong>. Use it to revoke this login later in <b>API tokens${user.owner ? " → Personal" : ""}</b>.</p>
+<main><b>Terroir · ${escapeHtml(c.env.ORG_NAME)}</b><h1>Connect ${label}?</h1>
+<p>${label} will act as <strong>${escapeHtml(user.name)}</strong> (${user.orgRole}). ${user.owner && !setup ? "This includes permission to manage team and organization tokens. " : ""}The token lasts up to ${setup ? "one hour" : "90 days"}.</p>
+<p>Note the label <strong>${escapeHtml(await loginLabel(challenge, label))}</strong>. Use it to revoke this login later in <b>API tokens${user.owner ? " → Personal" : ""}</b>.</p>
 <p>Permissions from Cloudflare Access groups can expire sooner. Sign in to Terroir again in your browser to refresh them.</p>
-<p>Only continue if you started <code>terraform login</code> on this computer. The browser will return to <code>${redirect}</code>.</p>
+<p>Only continue if you started <code>${setup ? "terroir" : "terraform login"}</code> on this computer. The browser will return to <code>${redirect}</code>.</p>
 <form method="post"><input type="hidden" name="csrf" value="${csrf}">
 <button name="decision" value="deny">Cancel</button><button name="decision" value="allow">Authorize CLI</button></form></main></html>`,
       {
@@ -142,7 +146,7 @@ async function exchange(c: Ctx) {
     !verifier ||
     !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier) ||
     !redirect ||
-    !callback.test(redirect) ||
+    (!callback.test(redirect) && !installer.test(redirect)) ||
     !code
   )
     return error("invalid_request");
@@ -154,9 +158,11 @@ async function exchange(c: Ctx) {
     .bind(codeHash)
     .first<{ user_id: string; challenge: string; redirect_uri: string }>();
   const user = grant && (await activeUser(c.env, grant.user_id));
+  const setup = installer.test(redirect);
   const valid =
     grant &&
     user &&
+    (!setup || user.owner) &&
     grant.redirect_uri === redirect &&
     equal(base64url.encode(await hash(verifier)), grant.challenge);
   const issued = valid
@@ -164,9 +170,9 @@ async function exchange(c: Ctx) {
         session,
         "user",
         user.id,
-        now() + 90 * 86400,
-        await loginLabel(grant.challenge),
-        { tokens: user.owner },
+        now() + (setup ? 3600 : 90 * 86400),
+        await loginLabel(grant.challenge, setup ? "Terroir CLI" : "Terraform CLI"),
+        { tokens: user.owner && !setup },
         codeHash,
       )
     : null;

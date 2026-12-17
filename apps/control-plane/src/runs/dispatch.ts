@@ -1,3 +1,4 @@
+import { installAllows } from "../state/install";
 import { gatewayRevision } from "../gateway";
 import type { Phase } from "@terroir-infra/runner-port";
 import { getWorkspace } from "../directory";
@@ -7,6 +8,7 @@ import { variableRevision } from "../variables";
 import { acceptsCaller, ciAdmissionCurrent, type RunRecord, type Pins } from "./model";
 
 export async function checkPins(env: Env, r: RunRecord, phase: Phase): Promise<Pins | null> {
+  if (r.bootstrap && !(await installAllows(env, r, phase))) return null;
   const ws = await getWorkspace(env, r.workspaceId);
   if (
     !ws ||

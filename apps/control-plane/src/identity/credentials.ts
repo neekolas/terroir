@@ -1,3 +1,4 @@
+import { installAllows, installation } from "../state/install";
 import {
   evaluateGitHubOidcTrust,
   type Claims,
@@ -5,7 +6,7 @@ import {
   type Scope,
   type Target,
 } from "@terroir-infra/oidc";
-import { fail, id, workspace, type Env, type Principal, type Row } from "../platform";
+import { fail, id, run, workspace, type Env, type Principal, type Row } from "../platform";
 import { authorizeExecutor, livePhase, managementActive } from "../runs";
 import { activeUserQuery, issueToken, liveToken, membershipState } from "./lifecycle";
 import { digest, equal, now, secret, verify } from "./common";
@@ -152,7 +153,7 @@ async function access(env: Env, jwt: string) {
   };
 }
 async function bootRevoked(env: Env) {
-  if (!env.BOOTSTRAP_TOKEN_HASH) return true;
+  if (env.TERROIR_INSTALL_ID || !env.BOOTSTRAP_TOKEN_HASH) return true;
   return !!(await db(env)
     .prepare("SELECT 1 FROM bootstrap_revocations WHERE hash=?")
     .bind(env.BOOTSTRAP_TOKEN_HASH)
@@ -162,6 +163,8 @@ async function bootRevoked(env: Env) {
 // Revocation and state migration are separate steps. A lost revoke reply
 // must neither reactivate day-zero credentials nor authorize management.
 export async function bootstrapStatus(env: Env): Promise<"local" | "cutover"> {
+  const current = await installation(env);
+  if (env.TERROIR_INSTALL_ID && !current?.verified) return "local";
   if (!(await bootRevoked(env))) return "local";
   const workspaceId = await db(env)
     .prepare("SELECT id FROM workspaces WHERE bootstrap=1")
@@ -423,9 +426,12 @@ export async function issueManagement(
     .prepare("SELECT 1 FROM workspaces WHERE id=? AND bootstrap=1")
     .bind(workspaceId)
     .first();
+  const record = env.TERROIR_INSTALL_ID ? await run(env, runId).snapshot() : null;
   if (
     !workspace ||
-    (await bootstrapStatus(env)) !== "cutover" ||
+    (record?.installation
+      ? manageTokens || !(await installAllows(env, record, phase))
+      : (await bootstrapStatus(env)) !== "cutover") ||
     !(await livePhase(env, workspaceId, runId, phase, receiptId))
   )
     fail(403, "Bootstrap management unavailable");

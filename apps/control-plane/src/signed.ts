@@ -1,4 +1,4 @@
-import { fail, type Ctx, type Env, type Principal } from "./platform";
+import { linkSigningSecret, fail, type Ctx, type Env, type Principal } from "./platform";
 import { revalidate } from "./identity";
 
 const encoder = new TextEncoder();
@@ -21,11 +21,10 @@ function decode(value: string) {
 // The path, method, origin and absolute deadline are authenticated. go-tfe
 // replaces the query on every log read, so never put authority in that query.
 async function key(env: Env) {
-  if (!env.SIGNED_URL_HMAC_SECRET || env.SIGNED_URL_HMAC_SECRET.length < 32)
-    throw Error("Missing signing key");
+  const secret = await linkSigningSecret(env);
   const bytes = await crypto.subtle.digest(
     "SHA-256",
-    encoder.encode("terroir/transfer/v1\0" + env.SIGNED_URL_HMAC_SECRET),
+    encoder.encode("terroir/transfer/v1\0" + secret),
   );
   return crypto.subtle.importKey("raw", bytes, "AES-GCM", false, ["encrypt", "decrypt"]);
 }

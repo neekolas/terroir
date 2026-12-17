@@ -154,6 +154,8 @@ function registerProjects(app: App) {
     checkOrg(c);
     await requirePermission(c, "admin");
     const { attrs, rels } = await document(c, "projects");
+    if (c.env.TERROIR_INSTALL_ID && name(attrs.name, true).toLowerCase() === bootstrapName)
+      fail(403, "The installer creates the bootstrap project.");
     return present(
       c,
       await save(c, id("prj"), name(attrs.name, true), settings(c, attrs, rels)),
@@ -164,6 +166,8 @@ function registerProjects(app: App) {
   app.patch(projects, async (c) => {
     const row = await entry(c, "projects");
     await requirePermission(c, "settings", undefined, row.id);
+    if (c.env.TERROIR_INSTALL_ID && row.name === bootstrapName)
+      fail(403, "The bootstrap project is reserved.");
     const { attrs, rels } = await document(c, "projects", row.id);
     await reviewed(c, row, attrs);
     const updated = settings(c, attrs, rels, JSON.parse(row.settings));
@@ -224,6 +228,8 @@ async function updateWorkspace(c: Ctx) {
   const next = name(attrs.name === undefined ? row.name : attrs.name);
   const bootstrap = row.name === bootstrapName;
   if (bootstrap && !allowed.has("owner")) fail(403, "Permission denied.");
+  if (bootstrap && c.env.TERROIR_INSTALL_ID)
+    fail(403, "The installer manages bootstrap workspace settings.");
   if ((next === bootstrapName) !== bootstrap || (bootstrap && target !== row.project_id))
     fail(403, "The bootstrap workspace name and project are fixed.");
   if (moving) {
@@ -257,6 +263,8 @@ function registerWorkspaces(app: App) {
     const project = projectId(rels);
     const wsName = name(attrs.name);
     const bootstrap = wsName === bootstrapName;
+    if (bootstrap && c.env.TERROIR_INSTALL_ID)
+      fail(403, "The installer creates the bootstrap workspace.");
     await requirePermission(c, "create-workspaces", undefined, project);
     if (bootstrap) await requirePermission(c, "owner");
     const s = workspaceSettings(c, attrs, rels, bootstrap);
@@ -276,6 +284,8 @@ async function updateTags(c: Ctx, row: Entry, flat: boolean) {
   const ws = row.project_id !== undefined;
   if (ws) await requirePermission(c, "settings", row.id, row.project_id);
   else await requirePermission(c, "settings", undefined, row.id);
+  if (row.name === bootstrapName && c.env.TERROIR_INSTALL_ID)
+    fail(403, "The installer manages bootstrap settings.");
   if (row.name === bootstrapName && ws) await requirePermission(c, "owner");
   const s: Settings = JSON.parse(row.settings);
   const changes = parseTags(await data(c), flat, s.tags);

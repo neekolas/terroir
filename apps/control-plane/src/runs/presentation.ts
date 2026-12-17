@@ -91,8 +91,9 @@ export async function resource(
             ? { ...r.recovery, reconciled: !r.recovery.retryId }
             : null,
       permissions: {
-        "can-apply": canApprove,
-        "can-delegate-token-management": r.bootstrap && canApprove && rights.has("tokens"),
+        "can-apply": canApprove && r.installation !== "verify",
+        "can-delegate-token-management":
+          r.bootstrap && !r.installation && canApprove && rights.has("tokens"),
         "can-recover":
           rights.has(r.bootstrap ? "owner" : "admin") && (!r.bootstrap || p.kind === "user"),
         "can-cancel": canCancel,
@@ -104,7 +105,7 @@ export async function resource(
         "is-cancelable": cancelable,
         "is-force-cancelable": force,
         "is-discardable": pending,
-        "is-confirmable": current,
+        "is-confirmable": current && r.installation !== "verify",
       },
     },
     relationships: {

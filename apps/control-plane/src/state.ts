@@ -1,3 +1,4 @@
+import { installation } from "./state/install";
 import {
   fail,
   json,
@@ -88,6 +89,8 @@ async function reconcile(c: Ctx, ws: string) {
   return json(await workspaceResource(c.env, ws, actor));
 }
 async function create(c: Ctx, ws: string) {
+  if (c.env.TERROIR_INSTALL_ID && !(await installation(c.env))?.verified)
+    fail(409, "Finish installation before importing state.");
   const actor = c.var.principal;
   const store = workspace(c.env, ws);
   const expectedGeneration = await store.lockGeneration();

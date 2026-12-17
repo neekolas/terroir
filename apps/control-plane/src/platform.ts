@@ -22,6 +22,8 @@ export interface Principal {
 export interface Env {
   ASSETS?: Fetcher;
   TERROIR_VERSION: string;
+  TERROIR_INSTALL_ID?: string;
+  TERROIR_KEY_FINGERPRINT?: string;
   DB: D1Database;
   STATE_BUCKET_NAME: string;
   LOCAL_R2_EMULATION?: "1";
@@ -39,7 +41,7 @@ export interface Env {
   ARTIFACTS_BUCKET: R2Bucket;
   AUDIT_BUCKET: R2Bucket;
   PQ_KEK_PRIV_V1: { get(): Promise<string> } | string;
-  SIGNED_URL_HMAC_SECRET: string;
+  SIGNED_URL_HMAC_SECRET: { get(): Promise<string> } | string;
   APP_ORIGIN: string;
   ORG_NAME: string;
   ACCESS_TEAM_DOMAIN: string;
@@ -100,4 +102,11 @@ export function workspace(env: Env, wsId: string) {
 }
 export function run(env: Env, runId: string) {
   return env.RUNS.getByName("run:" + runId);
+}
+
+export async function linkSigningSecret(env: Env) {
+  const secret = env.SIGNED_URL_HMAC_SECRET;
+  const value = typeof secret === "string" ? secret : await secret.get();
+  if (!value || value.length < 32) throw Error("Missing signing key");
+  return value;
 }
