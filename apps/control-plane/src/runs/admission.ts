@@ -33,6 +33,11 @@ function addresses(attrs: Row, key: string) {
   return values as string[];
 }
 
+interface Automation {
+  kind: NonNullable<RunRecord["automation"]>;
+  triggerRevision?: number;
+}
+
 export async function prepareRun(
   env: Env,
   ws: string,
@@ -40,7 +45,7 @@ export async function prepareRun(
   config: Configuration,
   attrs: Row,
   runId = id("run"),
-  automation?: RunRecord["automation"],
+  automation?: Automation,
   recoveryReceipt?: string,
 ) {
   const info = await remoteWorkspace(env, ws);
@@ -117,7 +122,8 @@ export async function prepareRun(
     creator,
     createdAt,
     admissionGeneration,
-    automation,
+    automation: automation?.kind,
+    triggerRevision: automation?.triggerRevision,
     config,
     bootstrap: info.bootstrap,
     message,
@@ -146,7 +152,7 @@ export async function startRun(
   config: Configuration,
   attrs: Row,
   runId = id("run"),
-  automation?: RunRecord["automation"],
+  automation?: Automation,
 ) {
   const record = await prepareRun(env, ws, creator, config, attrs, runId, automation);
   const actor = run(env, runId);
@@ -180,6 +186,7 @@ export async function startSystemRun(
   kind: NonNullable<RunRecord["automation"]>,
   key: string,
   autoApply: boolean,
+  triggerRevision?: number,
 ) {
   const runId = "run-" + (await sha256(JSON.stringify([ws, kind, key])));
   if (await run(env, runId).snapshot()) return runId;
@@ -208,7 +215,7 @@ export async function startSystemRun(
       "auto-apply": !drift && autoApply,
     },
     runId,
-    kind,
+    { kind, triggerRevision },
   );
   return runId;
 }

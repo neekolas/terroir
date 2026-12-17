@@ -18,7 +18,8 @@ export async function checkPins(env: Env, r: RunRecord, phase: Phase): Promise<P
   )
     return null;
   if (r.planOnly && !r.automation && !ws.speculativeEnabled) return null;
-  if (r.automation === "trigger" && r.autoApply && !ws.autoApplyRunTrigger) return null;
+  if (phase === "apply" && r.automation === "trigger" && r.autoApply && !ws.autoApplyRunTrigger)
+    return null;
   if (r.bootstrap && (r.automation || r.autoApply || r.planOnly)) return null;
   if (phase === "apply") {
     if (!r.automation || !r.autoApply) {

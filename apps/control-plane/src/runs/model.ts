@@ -1,5 +1,6 @@
 import { nextRun, terminal, type RunEvent, type RunState } from "@terroir/domain";
 export { waiting, terminal } from "@terroir/domain";
+import { triggerAuthorization } from "../automation/lifecycle";
 import type { Versioned } from "../records";
 import type { Phase, PhaseOptions, PhaseResult } from "@terroir/runner-port";
 import { fail, id, run, workspace, type Env, type Principal, type Row } from "../platform";
@@ -56,6 +57,7 @@ export interface RunRecord extends RunState {
   }[];
   confirmedBy?: Principal;
   automation?: "drift" | "scheduled" | "trigger";
+  triggerRevision?: number;
   bootstrap: boolean;
   message: string;
   options: PhaseOptions;
@@ -110,7 +112,7 @@ export async function authorizeExecutor(env: Env, token: string) {
   const [, workspaceId, runId] = parts;
   const grant = await workspace(env, workspaceId).executor(runId, await sha256(token));
   if (!grant) return null;
-  const pins = await activePins(env, workspaceId, runId, grant.phase, grant.receiptId);
+  const pins = (await activeRun(env, workspaceId, runId, grant.phase, grant.receiptId))?.pins;
   if (!pins) return null;
   return {
     workspaceId,
@@ -121,6 +123,15 @@ export async function authorizeExecutor(env: Env, token: string) {
   };
 }
 
+export async function triggerApprovalCurrent(env: Env, r: RunRecord) {
+  if (r.automation !== "trigger" || !r.autoApply) return true;
+  if (r.triggerRevision === undefined) return false;
+  return !!(await env.DB.withSession("first-primary")
+    .prepare(triggerAuthorization)
+    .bind(r.workspaceId, r.triggerRevision)
+    .first());
+}
+
 export async function livePhase(
   env: Env,
   workspaceId: string,
@@ -128,16 +139,19 @@ export async function livePhase(
   phase: Phase,
   receiptId: string,
 ): Promise<boolean> {
-  return !!(await activePins(env, workspaceId, runId, phase, receiptId));
+  // The runner calls this after cold start and immediately before Terraform.
+  // Never prevent a running apply from reporting its checkpoints on a move.
+  const r = await activeRun(env, workspaceId, runId, phase, receiptId);
+  return !!r && (phase !== "apply" || (await triggerApprovalCurrent(env, r)));
 }
 
-async function activePins(
+async function activeRun(
   env: Env,
   workspaceId: string,
   runId: string,
   phase: Phase,
   receiptId: string,
-): Promise<Pins | null> {
+): Promise<RunRecord | null> {
   const r = await run(env, runId).snapshot();
   return r?.pins &&
     r.workspaceId === workspaceId &&
@@ -148,7 +162,7 @@ async function activePins(
     !!r[phase].dispatched &&
     !r[phase].result &&
     (await workspace(env, workspaceId).livePhase(runId, phase, receiptId))
-    ? r.pins
+    ? r
     : null;
 }
 
