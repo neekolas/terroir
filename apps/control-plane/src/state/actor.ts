@@ -18,20 +18,22 @@ import {
 
 export type Reservation = Pick<
   Ticket,
-  | "workspaceId"
-  | "actor"
-  | "serial"
-  | "lineage"
-  | "md5"
-  | "outputsHash"
-  | "force"
-  | "runId"
-  | "receiptId"
-> & {
-  maintenance?: { expectedHeadId: string | null; adoptReceiptId: string | null };
-  lockId?: string;
-  expectedGeneration?: string;
-};
+  "workspaceId" | "actor" | "serial" | "lineage" | "md5" | "outputsHash" | "force" | "runId"
+> &
+  (
+    | { receiptId: null; expectedGeneration: string; maintenance?: never }
+    | {
+        receiptId: string;
+        expectedGeneration: string;
+        expectedHeadId: string | null;
+        lockId: string;
+        maintenance?: never;
+      }
+    | {
+        receiptId: null;
+        maintenance: { expectedHeadId: string | null; adoptReceiptId: string | null };
+      }
+  );
 type AbortedUpload = Pick<StateHead, "workspaceId" | "id" | "sha256">;
 const TTL = 900_000;
 const pending = (id: string) => "pending:" + id;
@@ -139,11 +141,12 @@ export class WorkspaceDO extends Admission {
       return { denied: false };
     });
   }
-  ownsLock(receiptId: string, lockId: string) {
+  ownsLock(receiptId: string, lockId: string, generation: string | null) {
     const lock = this.holder;
     return (
       !!this.liveReceipt(receiptId, "apply") &&
       lock?.receiptId === receiptId &&
+      lock.generation === generation &&
       lock.info?.ID === lockId
     );
   }
@@ -245,8 +248,10 @@ export class WorkspaceDO extends Admission {
         if (!input.maintenance && (lock.expires || input.expectedGeneration !== lock.generation))
           return null;
         if (
-          input.receiptId &&
-          (!this.liveReceipt(input.receiptId, "apply") || lock.info?.ID !== input.lockId)
+          input.receiptId !== null &&
+          (!this.liveReceipt(input.receiptId, "apply") ||
+            lock.info?.ID !== input.lockId ||
+            input.expectedHeadId !== (this.current?.id ?? null))
         )
           return null;
         const request = declaration(input);
