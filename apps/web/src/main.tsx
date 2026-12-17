@@ -460,10 +460,10 @@ function Shell({ session, sync }: { session: Session; sync: Sync }) {
           aria-label="Dismiss navigation"
         />
       )}
-      <aside
+      <div
         id="navigation"
-        className={menu ? "open" : ""}
-        role={menu ? "dialog" : undefined}
+        className={menu ? "sidebar open" : "sidebar"}
+        role={menu ? "dialog" : "complementary"}
         aria-modal={menu || undefined}
         aria-label="Navigation"
       >
@@ -515,7 +515,7 @@ function Shell({ session, sync }: { session: Session; sync: Sync }) {
           </nav>
         </div>
         <div className="profile row">
-          <b>{principal.name.slice(0, 2).toUpperCase()}</b>
+          <b aria-hidden="true">{principal.name.slice(0, 2).toUpperCase()}</b>
           <div>
             <strong>{principal.name}</strong>
             <p>
@@ -527,9 +527,9 @@ function Shell({ session, sync }: { session: Session; sync: Sync }) {
             </p>
           </div>
         </div>
-      </aside>
+      </div>
       <div className="layout" inert={menu}>
-        <div className="top spread">
+        <header className="top spread">
           <div className="crumbs">
             <button
               ref={menuButton}
@@ -566,7 +566,7 @@ function Shell({ session, sync }: { session: Session; sync: Sync }) {
               {light ? <Moon /> : <Sun />}
             </button>
           </div>
-        </div>
+        </header>
         <main id="main" key={pathname}>
           {denied ? (
             <Empty title="Access required">
