@@ -1,0 +1,168 @@
+name: Publish Terroir
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: terroir-release
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  assemble:
+    if: github.ref == 'refs/heads/main' && github.repository == 'neekolas/terroir'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: release
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      version: ${{ steps.pins.outputs.version }}
+      image: ${{ steps.image.outputs.image }}
+      artifact: ${{ steps.archive.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      - run: npm install --global pnpm@10.33.4 --ignore-scripts
+      - name: Check release pins and main commit
+        id: pins
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          node tools/release/version.ts check
+          version=$(cat VERSION)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if git rev-parse --verify --quiet "refs/tags/v$version"; then
+            echo "::error::Release tag already exists"
+            exit 1
+          fi
+          previous=$(( ${version##*.} - 1 ))
+          if (( previous )); then
+            git merge-base --is-ancestor "v0.0.$previous" HEAD
+          fi
+      - name: Build and check the package and Actions
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm --filter @terroir-infra/actions-shared check
+          pnpm exec tsc --noEmit
+          pnpm exec vitest run tools/bootstrap apps/cli actions/shared
+          pnpm -r --sort --workspace-concurrency=1 --if-present run build:release
+          git diff --exit-code
+      - name: Exercise the previous Action bundles against current API fixtures
+        if: steps.pins.outputs.version != '0.0.1'
+        run: |
+          set -euo pipefail
+          version=$(cat VERSION)
+          previous=$(( ${version##*.} - 1 ))
+          paths=(actions/terroir-{auth,run}/{dist,action.yml})
+          git archive "v0.0.$previous" -- "${paths[@]}" | tar -x
+          pnpm exec vitest run actions/shared/actions.test.ts
+          git restore -- "${paths[@]}"
+      - name: Publish immutable runner and verify public pull by digest
+        id: image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          image=ghcr.io/neekolas/terroir-runner
+          tag="$image:build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          export DOCKER_CONFIG="$RUNNER_TEMP/terroir-build"
+          mkdir -m 700 "$DOCKER_CONFIG"
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker buildx build --platform linux/amd64 --provenance=false --push \
+            --metadata-file "$RUNNER_TEMP/image.json" -f containers/tf-runner/Dockerfile -t "$tag" .
+          digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[a-f0-9]{64}$"))' "$RUNNER_TEMP/image.json")
+          docker logout ghcr.io
+          docker pull "$image@$digest"
+          echo "image=$image@$digest" >> "$GITHUB_OUTPUT"
+      - name: Sign deployment inputs
+        env:
+          TERROIR_SIGNING_KEY: ${{ secrets.TERROIR_SIGNING_KEY }}
+          TERROIR_RELEASE_PUBLIC_KEY: ${{ vars.TERROIR_RELEASE_PUBLIC_KEY }}
+          TERROIR_RUNNER_IMAGE: ${{ steps.image.outputs.image }}
+        run: node tools/release/sign.ts embed
+      - name: Pack and check workspace archives
+        run: |
+          mkdir -m 700 "$RUNNER_TEMP/release"
+          pnpm -r --workspace-concurrency=1 pack --pack-destination "$RUNNER_TEMP/release"
+          node tools/release/artifacts.ts "$RUNNER_TEMP/release"
+      - name: Sign final npm bytes
+        env:
+          TERROIR_SIGNING_KEY: ${{ secrets.TERROIR_SIGNING_KEY }}
+          TERROIR_RELEASE_PUBLIC_KEY: ${{ vars.TERROIR_RELEASE_PUBLIC_KEY }}
+          TERROIR_RUNNER_IMAGE: ${{ steps.image.outputs.image }}
+        run: node tools/release/sign.ts final "$RUNNER_TEMP/release"
+      - name: Validate packed CLI and template upgrades
+        run: |
+          node tools/release/smoke.ts "$RUNNER_TEMP/release"
+          rm "$RUNNER_TEMP/release/packages.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: archive
+        with:
+          name: signed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: assemble
+    runs-on: ubuntu-24.04
+    environment: release
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      VERSION: ${{ needs.assemble.outputs.version }}
+      TERROIR_RELEASE_PUBLIC_KEY: ${{ vars.TERROIR_RELEASE_PUBLIC_KEY }}
+      TERROIR_RUNNER_IMAGE: ${{ needs.assemble.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: tools/release/publish.ts
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      - run: npm install --global pnpm@10.33.4 --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: ${{ runner.temp }}/release
+          artifact-ids: ${{ needs.assemble.outputs.artifact }}
+          merge-multiple: true
+      - name: Verify signatures, bytes and registry before tagging
+        working-directory: ${{ runner.temp }}/release
+        run: node "$GITHUB_WORKSPACE/tools/release/publish.ts" check
+      - name: Tag exactly the validated main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          if ! gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/v$VERSION" -f "sha=$GITHUB_SHA"; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" --jq .object.sha)" = "$GITHUB_SHA"
+          fi
+      - name: Publish via npm trusted publishing
+        working-directory: ${{ runner.temp }}/release
+        run: node "$GITHUB_WORKSPACE/tools/release/publish.ts" publish
+      - name: Publish signed GitHub release last
+        working-directory: ${{ runner.temp }}/release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Terroir $VERSION" --generate-notes \
+            ./*.tgz terroir.pem terroir.json

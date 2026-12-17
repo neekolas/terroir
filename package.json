@@ -3,6 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "release:bump": "node tools/release/version.ts bump",
+    "release:check": "node tools/release/version.ts check",
+    "release:pack": "node tools/release/package.ts",
     "dev": "node tools/lane.ts node tools/local.ts",
     "docs": "pnpm docs:build && pnpm docs:preview",
     "docs:dev": "node tools/lane.ts pnpm --filter @terroir/docs dev",
