@@ -1,6 +1,29 @@
 {
-  "name": "@terroir/rbac",
-  "private": true,
+  "name": "@terroir-infra/rbac",
+  "version": "0.0.1",
+  "description": "Role and permission checks for Terroir",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/neekolas/terroir.git",
+    "directory": "packages/rbac"
+  },
+  "files": [
+    "dist"
+  ],
   "type": "module",
-  "exports": "./src/index.ts"
+  "exports": "./src/index.ts",
+  "publishConfig": {
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      }
+    },
+    "access": "public"
+  },
+  "scripts": {
+    "build:release": "node ../../tools/release/libraries.ts"
+  }
 }

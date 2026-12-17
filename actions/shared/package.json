@@ -1,10 +1,32 @@
 {
-  "name": "@terroir/actions-shared",
-  "private": true,
+  "name": "@terroir-infra/actions-shared",
+  "version": "0.0.1",
+  "description": "Shared GitHub Actions client and configuration archive helpers for Terroir",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/neekolas/terroir.git",
+    "directory": "actions/shared"
+  },
+  "files": [
+    "dist"
+  ],
   "type": "module",
+  "exports": "./src/index.ts",
+  "publishConfig": {
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      }
+    },
+    "access": "public"
+  },
   "scripts": {
     "build": "node build.ts",
-    "check": "tsc -p .. && node build.ts --check"
+    "check": "tsc -p .. && node build.ts --check",
+    "build:release": "node ../../tools/release/libraries.ts"
   },
   "dependencies": {
     "ignore": "7.0.8"

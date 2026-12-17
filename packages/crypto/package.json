@@ -1,8 +1,31 @@
 {
-  "name": "@terroir/crypto",
-  "private": true,
+  "name": "@terroir-infra/crypto",
+  "version": "0.0.1",
+  "description": "Encryption and state envelope helpers for Terroir",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/neekolas/terroir.git",
+    "directory": "packages/crypto"
+  },
+  "files": [
+    "dist"
+  ],
   "type": "module",
   "exports": "./src/index.ts",
+  "publishConfig": {
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      }
+    },
+    "access": "public"
+  },
+  "scripts": {
+    "build:release": "node ../../tools/release/libraries.ts"
+  },
   "dependencies": {
     "@noble/hashes": "2.5.0",
     "@noble/post-quantum": "0.8.0"
