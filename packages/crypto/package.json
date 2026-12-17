@@ -1,0 +1,10 @@
+{
+  "name": "@terroir/crypto",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@noble/hashes": "2.5.0",
+    "@noble/post-quantum": "0.8.0"
+  }
+}

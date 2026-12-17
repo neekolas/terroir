@@ -1,0 +1,83 @@
+import type { Context, Hono } from "hono";
+import type { WorkspaceDO } from "./state";
+import type { ProjectDO } from "./directory";
+import type { RunDO, RunWorkflow } from "./runs";
+import type { VariableSetDO } from "./variables";
+import type { RunnerDO } from "./runner";
+import type { OrgHubDO, AuditSinkDO } from "./events";
+
+export type Permission =
+  | "read"
+  | "plan"
+  | "queue"
+  | "apply"
+  | "admin"
+  | "state:read"
+  | "state:write"
+  | "outputs"
+  | "variables"
+  | "lock"
+  | "tokens"
+  | "owner";
+export interface Principal {
+  id: string;
+  name: string;
+  email?: string;
+  kind: "user" | "team" | "organization" | "ci" | "boot" | "management" | "executor";
+  owner: boolean;
+  tokenId?: string;
+  workspaceId?: string;
+  scope?: string;
+}
+export interface Env {
+  DB: D1Database;
+  STATE_BUCKET: R2Bucket;
+  ARTIFACTS_BUCKET: R2Bucket;
+  AUDIT_BUCKET: R2Bucket;
+  PQ_KEK_PRIV_V1: { get(): Promise<string> } | string;
+  SIGNED_URL_HMAC_SECRET: string;
+  APP_ORIGIN: string;
+  ORG_NAME: string;
+  ACCESS_TEAM_DOMAIN: string;
+  ACCESS_AUD: string;
+  OWNER_EMAIL: string;
+  BOOTSTRAP_TOKEN_HASH?: string;
+  WORKSPACES: DurableObjectNamespace<WorkspaceDO>;
+  PROJECTS: DurableObjectNamespace<ProjectDO>;
+  RUNS: DurableObjectNamespace<RunDO>;
+  VARIABLE_SETS: DurableObjectNamespace<VariableSetDO>;
+  RUNNERS: DurableObjectNamespace<RunnerDO>;
+  ORG_HUB: DurableObjectNamespace<OrgHubDO>;
+  AUDIT: DurableObjectNamespace<AuditSinkDO>;
+  RUN_WORKFLOW: Workflow<Parameters<RunWorkflow["run"]>[0]["payload"]>;
+}
+export type AppEnv = { Bindings: Env; Variables: { principal: Principal; db: D1DatabaseSession } };
+export type App = Hono<AppEnv>;
+export type Ctx = Context<AppEnv>;
+export type Row = Record<string, unknown>;
+export function id(prefix: string) {
+  return prefix + "-" + crypto.randomUUID().replaceAll("-", "");
+}
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+export function fail(status: number, message: string): never {
+  throw new ApiError(status, message);
+}
+export function json(data: unknown, status = 200, extra: Row = {}) {
+  return Response.json(
+    { data, ...extra },
+    { status, headers: { "content-type": "application/vnd.api+json" } },
+  );
+}
+export function workspace(env: Env, wsId: string) {
+  return env.WORKSPACES.getByName("workspace:" + wsId);
+}
+export function run(env: Env, runId: string) {
+  return env.RUNS.getByName("run:" + runId);
+}

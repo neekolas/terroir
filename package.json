@@ -1,0 +1,29 @@
+{
+  "name": "terroir",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node tools/lane.ts sh -ec 'cd apps/control-plane && cf dev -- --host 127.0.0.1 --port \"$TERROIR_API_PORT\" --strictPort'",
+    "build": "pnpm -r --if-present run build",
+    "check": "tsc --noEmit",
+    "lint": "oxlint .",
+    "format": "oxfmt --write .",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "2.1.1",
+    "@cloudflare/workers-types": "5.20261214.1",
+    "@types/node": "^24.19.5",
+    "cf": "1.1.0",
+    "fast-check": "5.0.0",
+    "oxfmt": "0.83.0",
+    "oxlint": "1.98.0",
+    "typescript": "~5.9.3",
+    "vite": "8.4.4",
+    "vitest": "5.1.2"
+  },
+  "engines": {
+    "node": ">=24.22.1"
+  },
+  "packageManager": "pnpm@10.33.4"
+}

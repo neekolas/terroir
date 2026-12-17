@@ -1,0 +1,19 @@
+{
+  "name": "@terroir/control-plane",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "cf build"
+  },
+  "dependencies": {
+    "@cloudflare/containers": "0.3.7",
+    "@terroir/crypto": "workspace:*",
+    "@terroir/domain": "workspace:*",
+    "@terroir/oidc": "workspace:*",
+    "@terroir/rbac": "workspace:*",
+    "@terroir/runner-port": "workspace:*",
+    "@terroir/tfe-protocol": "workspace:*",
+    "hono": "5.0.3",
+    "jose": "6.3.1"
+  }
+}

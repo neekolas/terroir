@@ -1,0 +1,10 @@
+{
+  "ignorePatterns": [
+    "docs/**",
+    "**/.cloudflare/**",
+    "**/dist/**",
+    "pnpm-lock.yaml",
+    "AGENTS.md",
+    ".agents/**"
+  ]
+}

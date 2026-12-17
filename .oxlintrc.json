@@ -1,0 +1,16 @@
+{
+  "categories": { "correctness": "error" },
+  "rules": { "no-explicit-any": "error" },
+  "overrides": [
+    {
+      "files": ["packages/*/src/**/*.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          { "patterns": ["@cloudflare/*", "cloudflare:*", "node:*"] }
+        ]
+      }
+    }
+  ],
+  "ignorePatterns": ["**/dist/**", "docs/**", "**/.cloudflare/**"]
+}

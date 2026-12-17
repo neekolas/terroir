@@ -413,4 +413,3 @@ The preset uses a workflow path and an event label as the ref, folds environment
 Evidence: docs/product/wireframes/02-workspace-overview.html:1006–1059,1546–1558 and 08:390–392,544–560,591–599. Executed both simulator examples.
 
 Test: Compare simulator and matcher outcomes for a real PR ref, a case mismatch and overlapping workspace and project rules.
-
