@@ -56,7 +56,7 @@ jobs:
           pnpm --filter @terroir-infra/actions-shared check
           pnpm exec tsc --noEmit
           pnpm exec vitest run tools/bootstrap apps/cli actions/shared
-          pnpm -r --sort --workspace-concurrency=1 --if-present run build:release
+          pnpm -r --filter '!@terroir-infra/cli' --sort --workspace-concurrency=1 --if-present run build:release
           git diff --exit-code
       - name: Exercise the previous Action bundles against current API fixtures
         if: steps.pins.outputs.version != '0.0.1'
@@ -86,23 +86,19 @@ jobs:
           docker logout ghcr.io
           docker pull "$image@$digest"
           echo "image=$image@$digest" >> "$GITHUB_OUTPUT"
-      - name: Sign deployment inputs
+      - name: Package the CLI with prebuilt bundles and digests
         env:
-          TERROIR_SIGNING_KEY: ${{ secrets.TERROIR_SIGNING_KEY }}
-          TERROIR_RELEASE_PUBLIC_KEY: ${{ vars.TERROIR_RELEASE_PUBLIC_KEY }}
           TERROIR_RUNNER_IMAGE: ${{ steps.image.outputs.image }}
-        run: node tools/release/sign.ts embed
+        run: node tools/release/package.ts --published
       - name: Pack and check workspace archives
         run: |
           mkdir -m 700 "$RUNNER_TEMP/release"
           pnpm -r --workspace-concurrency=1 pack --pack-destination "$RUNNER_TEMP/release"
           node tools/release/artifacts.ts "$RUNNER_TEMP/release"
-      - name: Sign final npm bytes
+      - name: Record SHA-256 digests of all npm packages
         env:
-          TERROIR_SIGNING_KEY: ${{ secrets.TERROIR_SIGNING_KEY }}
-          TERROIR_RELEASE_PUBLIC_KEY: ${{ vars.TERROIR_RELEASE_PUBLIC_KEY }}
           TERROIR_RUNNER_IMAGE: ${{ steps.image.outputs.image }}
-        run: node tools/release/sign.ts final "$RUNNER_TEMP/release"
+        run: node tools/release/manifest.ts "$RUNNER_TEMP/release"
       - name: Validate packed CLI and template upgrades
         run: |
           node tools/release/smoke.ts "$RUNNER_TEMP/release"
@@ -110,7 +106,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         id: archive
         with:
-          name: signed-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release/
           if-no-files-found: error
           retention-days: 7
@@ -125,7 +121,6 @@ jobs:
       id-token: write
     env:
       VERSION: ${{ needs.assemble.outputs.version }}
-      TERROIR_RELEASE_PUBLIC_KEY: ${{ vars.TERROIR_RELEASE_PUBLIC_KEY }}
       TERROIR_RUNNER_IMAGE: ${{ needs.assemble.outputs.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -143,7 +138,7 @@ jobs:
           path: ${{ runner.temp }}/release
           artifact-ids: ${{ needs.assemble.outputs.artifact }}
           merge-multiple: true
-      - name: Verify signatures, bytes and registry before tagging
+      - name: Verify artifact digests and registry before tagging
         working-directory: ${{ runner.temp }}/release
         run: node "$GITHUB_WORKSPACE/tools/release/publish.ts" check
       - name: Tag exactly the validated main commit
@@ -158,11 +153,11 @@ jobs:
       - name: Publish via npm trusted publishing
         working-directory: ${{ runner.temp }}/release
         run: node "$GITHUB_WORKSPACE/tools/release/publish.ts" publish
-      - name: Publish signed GitHub release last
+      - name: Publish GitHub release last
         working-directory: ${{ runner.temp }}/release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Terroir $VERSION" --generate-notes \
-            ./*.tgz terroir.pem terroir.json
+            ./*.tgz terroir.json

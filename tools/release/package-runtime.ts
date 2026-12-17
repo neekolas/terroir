@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
+import { moduleDigest } from "./inputs.ts";
 import { Halt } from "../bootstrap/probes.ts";
 import { extractConfiguration } from "../../packages/runner-port/src/archive.ts";
 
@@ -17,17 +18,26 @@ export function runtimeArchive(): string | undefined {
 
 let runtime: string | undefined;
 let installed = false;
+let modulesSha256: string | undefined;
 
 // Never build or install into the npm cache. The CLI may be running from
 // a read-only package shared by several installations at once.
-export function runtimeRoot(): string {
+export function runtimeRoot(expectedModules?: string): string {
   const archive = runtimeArchive();
   if (!archive) return resolve(import.meta.dirname, "../..");
-  if (runtime) return runtime;
+  if (runtime) {
+    if (expectedModules && expectedModules !== modulesSha256)
+      throw new Error("Module digest differs");
+    return runtime;
+  }
   const dir = mkdtempSync(join(tmpdir(), "terroir-release-"));
   process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
   const tar = gunzipSync(readFileSync(archive), { maxOutputLength: 48 * 1024 * 1024 });
-  for (const { name, content, executable } of extractConfiguration(tar)) {
+  const files = [...extractConfiguration(tar)];
+  modulesSha256 = moduleDigest(files.map(({ name, content }) => [name, content]));
+  if (expectedModules && expectedModules !== modulesSha256)
+    throw new Error("Module digest differs");
+  for (const { name, content, executable } of files) {
     const destination = join(dir, name);
     mkdirSync(dirname(destination), { recursive: true, mode: 0o700 });
     writeFileSync(destination, content, { flag: "wx", mode: executable ? 0o700 : 0o600 });
