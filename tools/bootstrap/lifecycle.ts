@@ -28,6 +28,7 @@ const transitions = {
   applied: ["cutover", "probe", "revoke"],
   verifying: ["verify"],
   managed: ["release", "gateway", "verify", "probe"],
+  "managed without backup": ["release", "gateway", "probe"],
   "inspect seed upload": [],
   "inspect initial deployment": [],
   "inspect migration": [],
@@ -38,8 +39,9 @@ export function lifecycle(e: Evidence) {
   const migration =
     e.archived || e.backup || e.migrated || e.config === "cloud" || e.backend === "cloud";
   if (migration) {
-    if (e.config !== "cloud" || e.backend !== "cloud" || !e.backup || !e.archived || !e.seeded)
+    if (e.config !== "cloud" || e.backend !== "cloud" || !e.archived || !e.seeded)
       return "inspect migration";
+    if (!e.backup) return e.migrated && e.applied ? "managed without backup" : "inspect migration";
     return e.migrated ? "managed" : "verifying";
   }
   if (e.config !== "local" || e.backend === "unknown") return "inspect installation";
