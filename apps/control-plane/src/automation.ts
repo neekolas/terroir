@@ -6,6 +6,7 @@ import {
   claimSlot,
   manualCheck,
   editSchedule,
+  scheduleConflict,
   scheduleOutcome,
   completeSlot,
   claimDelivery,
@@ -111,13 +112,7 @@ async function save(c: Ctx) {
       )
       .bind(JSON.stringify(v.enabled), s.id),
   ]);
-  if (!updated.meta.changes)
-    fail(
-      409,
-      s.pending_policy === "auto-apply"
-        ? "Wait for the automatic run to finish before editing this schedule."
-        : "The schedule changed or a run is starting. Refresh and try again.",
-    );
+  if (!updated.meta.changes) fail(409, scheduleConflict);
   if (reset) return c.body(null, 204);
   const saved = await get(c);
   return c.json({ ...present(saved), ...(browser && { revision: saved.revision }) });
