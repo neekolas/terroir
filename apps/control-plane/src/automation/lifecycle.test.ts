@@ -75,7 +75,7 @@ test("overlapping clocks claim every due UTC minute once, including ties and rep
   );
 });
 
-test("only scheduled failures count toward auto-pause, preserving drift evidence", () => {
+test("only automatic failures under the current schedule count toward pause, preserving drift evidence", () => {
   const db = setup();
   try {
     const claim = db.prepare(claimSlot);
@@ -86,6 +86,12 @@ test("only scheduled failures count toward auto-pause, preserving drift evidence
     expect(manual.run("manual-first", "ws").changes).toBe(1);
     attach.run("evidence");
     finish.run("drifted", "first", "evidence", "ws", "manual-first");
+    // A new cron gets five attempts even when the old one was about to pause.
+    db.function("unixepoch", () => 0);
+    db.exec("UPDATE schedules SET failures=4,scheduled_cron='0 7 * * *'");
+    const save = db.prepare(editSchedule);
+    const edit = (revision: number) => save.run("0 6 * * *", "0 7 * * *", 0, 0, "ws", revision);
+    expect(edit(1).changes).toBe(1);
     const stops = ["canceled", "force_canceled", "discarded", "discarded", "canceled"] as const;
     for (const [prev, stop] of stops.entries()) {
       const i = prev + 1;
@@ -94,12 +100,14 @@ test("only scheduled failures count toward auto-pause, preserving drift evidence
       finish.run("errored", "now", null, "ws", "manual-" + i);
       const prior = read.get()!;
       const slot = "scheduled:" + i;
-      expect(claim.run(prev, i, slot, "scheduled", "ws", 1, prev, prev).changes).toBe(1);
+      expect(claim.run(prev, i, slot, "scheduled", "ws", 2, prev, prev).changes).toBe(1);
       attach.run("stopped");
       finish.run(scheduleOutcome(stop, true), "now", "stopped", "ws", slot);
       expect(read.get()).toMatchObject({ ...prior, run_checked: i });
-      expect(claim.run(i, i, "drift:" + i, "drift", "ws", 1, prev, i).changes).toBe(1);
+      expect(claim.run(i, i, "drift:" + i, "drift", "ws", 2, prev, i).changes).toBe(1);
       attach.run("run" + i);
+      // Reasserting the same settings cannot erase failures or supersede a live check.
+      if (i === 5) expect(edit(2).changes).toBe(1);
       finish.run(scheduleOutcome("errored", false), "now", "run" + i, "ws", "drift:" + i);
       expect(read.get()).toMatchObject({
         status: "drifted",
@@ -107,7 +115,7 @@ test("only scheduled failures count toward auto-pause, preserving drift evidence
         run_id: "evidence",
         last_attempt_run_id: "run" + i,
         paused: Number(i === 5),
-        revision: i === 5 ? 2 : 1,
+        revision: i === 5 ? 3 : 2,
         failures: i,
       });
     }
@@ -132,7 +140,7 @@ test("a schedule edit leaves a parked run alone and excludes its stale result", 
   try {
     const save = db.prepare(editSchedule);
     const pause = (revision: number) =>
-      save.run("0 3 * * *", "0 6 * * *", 1, 1, 1, 1, 1, "ws", revision).changes;
+      save.run("0 3 * * *", "0 6 * * *", 1, 1, "ws", revision).changes;
     const grant = db.prepare(scheduleAuthorization);
     const read = db.prepare("SELECT 1 enabled,* FROM schedules");
     db.exec("UPDATE schedules SET status='drifted',run_id='evidence',failures=2");
@@ -165,7 +173,8 @@ test("a schedule edit leaves a parked run alone and excludes its stale result", 
     expect(pause(2)).toBe(0);
     expect(grant.get("ws", "automatic")).toMatchObject({ pending_slot: "scheduled:120" });
     expect(grant.get("ws", "wrong")).toBeUndefined();
-    db.exec("UPDATE schedules SET revision=revision+1");
+    db.exec("UPDATE workspaces SET settings=json_set(settings,'$.assessmentsEnabled',0)");
+    expect(read.get()).toMatchObject({ failures: 0 });
     expect(grant.get("ws", "automatic")).toBeUndefined();
   } finally {
     db.close();

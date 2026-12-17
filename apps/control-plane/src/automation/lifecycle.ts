@@ -38,7 +38,7 @@ export function scheduleStep(s: ScheduleClock, now: number) {
     if (!s.pending_kind) fail(503, "Schedule claim is incomplete");
     return {
       kind: "dispatch",
-      operation: s.pending_kind,
+      operation: s.pending_policy === "manual-check" ? "manual-check" : s.pending_kind,
       slot: s.pending_slot,
       autoApply: s.pending_policy === "auto-apply" && s.pending_revision === s.revision,
     } as const;
@@ -76,13 +76,19 @@ export const manualCheck = `UPDATE schedules SET pending_slot=?,pending_kind='dr
   WHERE workspace_id=? AND pending_slot IS NULL AND EXISTS(
     SELECT 1 FROM workspaces WHERE id=schedules.workspace_id AND NOT bootstrap AND delete_token IS NULL)`;
 
-// A parked plan still owns its workspace lease. Edit the next schedule without
-// freeing that lease or trying to revoke a job already granted automatic apply.
-export const editSchedule = `UPDATE schedules SET cron=?,scheduled_cron=?,auto_apply=?,paused=?,
-  failures=CASE WHEN paused AND NOT ? THEN 0 ELSE failures END, revision=revision+1,
-  checked=CASE WHEN ? THEN unixepoch() ELSE checked END,
-  run_checked=CASE WHEN ? THEN unixepoch() ELSE coalesce(run_checked,checked) END
-  WHERE workspace_id=? AND revision=? AND (pending_slot IS NULL OR pending_policy='manual-check'
+// Only reset the clock that changed. Both share one failure streak.
+const driftChanged = "(cron<>?1 OR paused<>?4)";
+const runChanged = "(scheduled_cron IS NOT ?2 OR auto_apply<>?3 OR paused<>?4)";
+const policyChanged = `(${driftChanged} OR ${runChanged})`;
+
+// A parked plan keeps its lease. A pause keeps the failure evidence until
+// resume. Saving an unchanged policy cannot discard an in-flight outcome.
+export const editSchedule = `UPDATE schedules SET cron=?1,scheduled_cron=?2,auto_apply=?3,paused=?4,
+  failures=CASE WHEN NOT ?4 AND ${policyChanged} THEN 0 ELSE failures END,
+  revision=revision+${policyChanged},
+  checked=CASE WHEN ${driftChanged} THEN unixepoch() ELSE checked END,
+  run_checked=CASE WHEN ${runChanged} THEN unixepoch() ELSE coalesce(run_checked,checked) END
+  WHERE workspace_id=?5 AND revision=?6 AND (pending_slot IS NULL OR pending_policy='manual-check'
     OR (pending_run IS NOT NULL AND (pending_policy='scheduled' OR pending_revision<>revision)))`;
 
 // A run may start before the worker attaches pending_run. The caller must

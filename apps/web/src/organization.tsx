@@ -226,6 +226,36 @@ export function driftAction(
   };
 }
 
+function ScheduledRunFields({ row }: { row: Drift }) {
+  const [approval, setApproval] = useState<"disabled" | "manual" | "automatic">(
+    !row.scheduledCron ? "disabled" : row.autoApply ? "automatic" : "manual",
+  );
+  return (
+    <>
+      <Field
+        name="scheduledCron"
+        label="Scheduled run (UTC cron, blank to disable)"
+        optional
+        defaultValue={row.scheduledCron ?? ""}
+        onChange={(e) => {
+          if (!e.currentTarget.value.trim()) setApproval("disabled");
+          else if (approval === "disabled") setApproval("manual");
+        }}
+      />
+      <label className="check">
+        <input
+          type="checkbox"
+          name="autoApply"
+          disabled={approval === "disabled"}
+          checked={approval === "automatic"}
+          onChange={(e) => setApproval(e.currentTarget.checked ? "automatic" : "manual")}
+        />
+        Apply scheduled changes automatically
+      </label>
+    </>
+  );
+}
+
 export function DriftPage() {
   const { workspaces } = useOrg();
   const result = useRead<{ workspaces: Drift[] }>("/drift");
@@ -315,16 +345,17 @@ export function DriftPage() {
                             <Action
                               label="Schedule"
                               title={"Drift schedule · " + row.name}
-                              submit={(f) =>
-                                api(path, "PATCH", {
+                              submit={(f) => {
+                                const scheduledCron = text(f, "scheduledCron") || null;
+                                return api(path, "PATCH", {
                                   revision: row.revision,
                                   enabled: f.has("enabled"),
                                   paused: f.has("paused"),
                                   cron: text(f, "cron"),
-                                  scheduledCron: text(f, "scheduledCron") || null,
-                                  autoApply: f.has("autoApply"),
-                                })
-                              }
+                                  scheduledCron,
+                                  autoApply: !!scheduledCron && f.has("autoApply"),
+                                });
+                              }}
                             >
                               <Field
                                 name="cron"
@@ -336,17 +367,7 @@ export function DriftPage() {
                                 label="Enable scheduled checks"
                                 checked={row.enabled}
                               />
-                              <Field
-                                name="scheduledCron"
-                                label="Scheduled run (UTC cron, blank to disable)"
-                                optional
-                                defaultValue={row.scheduledCron ?? ""}
-                              />
-                              <CheckBox
-                                name="autoApply"
-                                label="Apply scheduled changes automatically"
-                                checked={row.autoApply}
-                              />
+                              <ScheduledRunFields row={row} />
                               <CheckBox
                                 name="paused"
                                 label="Pause schedules"

@@ -174,40 +174,54 @@ export async function startRun(
   return record;
 }
 
+async function findConfiguration(env: Env, ws: string, committedOnly: boolean) {
+  const store = workspace(env, ws);
+  const committed = (await read<string>(store, "committed-configuration")).value;
+  const selected = committedOnly
+    ? committed
+    : ((await read<string>(store, "latest-configuration")).value ?? committed);
+  return selected === null ? null : configuration(env, selected);
+}
+
 export async function defaultConfiguration(
   env: Env,
   ws: string,
   committedOnly: boolean,
   destroyRequester?: Principal,
 ) {
-  const store = workspace(env, ws);
-  const committed = (await read<string>(store, "committed-configuration")).value;
-  const selected = committedOnly
-    ? committed
-    : ((await read<string>(store, "latest-configuration")).value ?? committed);
-  if (!selected) {
-    if (!committedOnly && destroyRequester && destroyRequester.kind !== "ci") {
-      await authorize(env, destroyRequester, "queue", ws);
-      const info = await remoteWorkspace(env, ws);
-      if (!info.bootstrap && info.allowDestroyPlan && (await store.canSkipEmptyDestroy(ws)))
-        fail(422, "Configuration version is missing");
-    }
-    fail(422, "No configuration is available for this workspace");
+  const config = await findConfiguration(env, ws, committedOnly);
+  if (config) return config;
+  if (!committedOnly && destroyRequester && destroyRequester.kind !== "ci") {
+    await authorize(env, destroyRequester, "queue", ws);
+    const info = await remoteWorkspace(env, ws);
+    if (
+      !info.bootstrap &&
+      info.allowDestroyPlan &&
+      (await workspace(env, ws).canSkipEmptyDestroy(ws))
+    )
+      fail(422, "Configuration version is missing");
   }
-  return configuration(env, selected);
+  fail(422, "No configuration is available for this workspace");
 }
 
 export async function startSystemRun(
   env: Env,
   ws: string,
-  kind: NonNullable<RunRecord["automation"]>,
+  source: NonNullable<RunRecord["automation"]> | "manual-check",
   key: string,
   autoApply: boolean,
   triggerRevision?: number,
 ) {
+  const kind = source === "manual-check" ? "drift" : source;
   const runId = await systemRunId(ws, kind, key);
   if (await run(env, runId).snapshot()) return runId;
-  const config = await defaultConfiguration(env, ws, true);
+  // Automatic slots can precede the first apply. Manual checks and trigger
+  // deliveries still need an error, as does any unreadable committed version.
+  const config =
+    source === "drift" || source === "scheduled"
+      ? await findConfiguration(env, ws, true)
+      : await defaultConfiguration(env, ws, true);
+  if (!config) return null;
   const actor: Principal = {
     kind: "organization",
     id: "system-" + kind,

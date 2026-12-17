@@ -5,7 +5,7 @@ description: Check production for drift, schedule a regular plan and run a downs
 
 Use a **drift check** to detect changes outside Terraform, a **scheduled run** to plan on a clock or a **run trigger** to react to another workspace. All three use the destination's last committed configuration. They never fetch a new Git revision.
 
-Start with a remote workspace that has an applied configuration. An uploaded speculative plan is insufficient. The reserved `platform-bootstrap` workspace cannot receive scheduled or triggered runs.
+You can set schedules before a remote workspace's first successful apply. Until then, Terroir skips both schedules without counting a failure. **Check now** and run triggers require an applied configuration. The reserved `platform-bootstrap` workspace cannot receive scheduled or triggered runs.
 
 ## Investigate drift
 
@@ -22,8 +22,9 @@ With settings access, choose **Schedule** on the workspace row. Use five numeric
 | Goal | Settings |
 | --- | --- |
 | Check for drift every morning | Enter `0 6 * * *` under **Cron expression (UTC)** and select **Enable scheduled checks** |
-| Plan every Monday at 08:30 UTC | Enter `30 8 * * 1` under **Scheduled run**. Leave this field blank to disable regular runs |
+| Plan every Monday at 08:30 UTC | Enter `30 8 * * 1` under **Scheduled run** |
 | Automatically apply scheduled changes | Set a regular run schedule and enable **Apply scheduled changes automatically**. This requires apply access |
+| Stop regular runs | Clear **Scheduled run** and save. This also clears **Apply scheduled changes automatically** |
 
 Both clocks can run on the same workspace. If they coincide, the regular run goes first and the check remains due. A busy workspace can delay either. If another editor changed the schedule, reopen it and review the saved settings. Wait for a pending automatic apply to finish before editing.
 
@@ -31,7 +32,7 @@ Both clocks can run on the same workspace. If they coincide, the regular run goe
 **Pause schedules** stops future work on both clocks. To release a workspace held by a plan awaiting approval, review or discard that plan separately.
 :::
 
-Five consecutive automatic errors pause both schedules. A failed check preserves unresolved drift, so **Last check** may point to a newer attempt than **Inspect drift plan**. Canceled, discarded and expired plans give no health verdict.
+Five consecutive automatic errors pause both schedules. Changing either active schedule or its automatic approval setting starts a new count. Late results from the previous settings do not count. A failed check preserves unresolved drift, so **Last check** may point to a newer attempt than **Inspect drift plan**. Canceled, discarded and expired plans give no health verdict.
 
 Fix the failure and use **Check now** to verify. Manual checks can update the drift result without changing the failure count. Clear **Pause schedules** in **Schedule** and save to resume and reset the count.
 
