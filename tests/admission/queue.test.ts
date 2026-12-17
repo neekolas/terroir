@@ -289,6 +289,7 @@ async function runHost(db: DatabaseSync, bindings: Record<string, unknown> = {})
   } as unknown as Env;
   const config = {
     id: "cv-test",
+    ordinal: q.reserveConfiguration(),
     workspaceId: "ws-test",
     createdAt: new Date().toISOString(),
     creator: creator.id,
@@ -366,10 +367,58 @@ test("a lost append reply cannot duplicate a run across history pages", async ()
   await assert.rejects(new RunDO(ctx, env).start(run), /Index reply lost/);
   await append("run-later");
   await new RunDO(ctx, env).alarm();
+  assert.deepEqual(q.overview(true).activity, {
+    runCount: 201,
+    runId: "run-later",
+    configurationId: null,
+  });
+  assert.equal(q.overview(false).activity, null);
   assert.deepEqual(await references(env, run.workspaceId, "runs", 0, 201), {
     total: 201,
     ids: ["run-later", run.id, ...earlier.reverse()],
   });
+});
+
+// Owner: execution. Upload and apply replies can arrive in a different order
+// from version creation. Only the writer chooses the drift baseline.
+test("configuration selection survives reordered uploads and older saved plans", async () => {
+  await fc.assert(
+    fc.asyncProperty(
+      fc.array(
+        fc.tuple(fc.constantFrom("created", "uploaded", "applied"), fc.integer({ min: 1, max: 5 })),
+        { minLength: 1, maxLength: 15 },
+      ),
+      async (events) => {
+        using db = new DatabaseSync(":memory:");
+        const { open } = workspaceHost(db);
+        for (let n = 1; n <= 5; n++) assert.equal(open().reserveConfiguration(), n);
+        let available = 0,
+          current = 0,
+          applied = 0;
+        for (const [type, ordinal] of events) {
+          const q = open();
+          const ref = { id: "cv-" + ordinal, ordinal };
+          if (type === "applied") {
+            const { run, apply } = job();
+            const commit = () =>
+              q.recordConfiguration({ type, ...ref, runId: run, receiptId: apply });
+            await q.admit(run, "apply", apply);
+            await q.dispatch(run, "apply", apply, null, "token", 0);
+            commit();
+            q.release(run, "apply", apply, false);
+            assert.throws(commit, /active apply/);
+            applied = ordinal;
+          } else q.recordConfiguration({ type, ...ref });
+          current = Math.max(current, ordinal);
+          if (type !== "created") available = Math.max(available, ordinal);
+          const heads = open().configurationHeads();
+          assert.equal(open().overview(true).activity?.configurationId, "cv-" + current);
+          assert.equal(heads.available?.ordinal ?? 0, available);
+          assert.equal(heads.applied?.ordinal ?? 0, applied);
+        }
+      },
+    ),
+  );
 });
 
 async function loseTransfer(db: DatabaseSync, scheduled = false) {
@@ -378,7 +427,17 @@ async function loseTransfer(db: DatabaseSync, scheduled = false) {
   });
   if (scheduled) {
     const slot = "scheduled:60";
-    assert(q.compareAndSet("committed-configuration", 0, run.config.id));
+    const previous = job();
+    await q.admit(previous.run, "apply", previous.apply);
+    await q.dispatch(previous.run, "apply", previous.apply, null, "previous", 0);
+    q.recordConfiguration({
+      type: "applied",
+      id: run.config.id,
+      ordinal: run.config.ordinal,
+      runId: previous.run,
+      receiptId: previous.apply,
+    });
+    q.release(previous.run, "apply", previous.apply, false);
     run.id = await systemRunId(run.workspaceId, "scheduled", slot);
     run.creator = { id: "system-scheduled", name: "Terroir", kind: "organization", owner: false };
     run.automation = "scheduled";

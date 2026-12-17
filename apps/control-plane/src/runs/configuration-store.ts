@@ -20,11 +20,6 @@ export function deadline(cv: Configuration) {
 }
 
 export async function writeConfiguration(env: Env, cv: Configuration) {
-  if (!cv.digest) {
-    // Before the first R2 write, mark this workspace as used without exposing
-    // an unreadable version in the list. An existing index already proves it.
-    await workspace(env, cv.workspaceId).compareAndSet("index:configurations", 0, null);
-  }
   const key = cv.configKey + (cv.digest ? ".uploaded.json" : ".pending.json");
   await putObject(env, env.ARTIFACTS_BUCKET, key, new TextEncoder().encode(JSON.stringify(cv)));
 }
@@ -53,25 +48,6 @@ export async function configuration(env: Env, id: string): Promise<Configuration
   return pending.value?.[id]?.cv ?? stored(env, parts[1], id);
 }
 
-async function updateLatest(env: Env, cv: Configuration) {
-  if (cv.speculative || cv.provisional) return;
-  const store = workspace(env, cv.workspaceId);
-  for (let i = 0; i < 12; i++) {
-    const prior = await read<string>(store, "latest-configuration");
-    if (prior.value) {
-      if (prior.value === cv.id) return;
-      const latest = await configuration(env, prior.value);
-      if (
-        latest.createdAt > cv.createdAt ||
-        (latest.createdAt === cv.createdAt && latest.id > cv.id)
-      )
-        return;
-    }
-    if (await store.compareAndSet("latest-configuration", prior.version, cv.id)) return;
-  }
-  fail(503, "Concurrent configuration uploads. Retry the request.");
-}
-
 async function acknowledge(env: Env, cv: Configuration) {
   const store = workspace(env, cv.workspaceId);
   for (let i = 0; i < 12; i++) {
@@ -85,7 +61,12 @@ async function acknowledge(env: Env, cv: Configuration) {
 
 async function publish(env: Env, { cv, requester }: Publication) {
   await writeConfiguration(env, cv);
-  await updateLatest(env, cv);
+  if (!cv.speculative && !cv.provisional)
+    await workspace(env, cv.workspaceId).recordConfiguration({
+      type: "uploaded",
+      id: cv.id,
+      ordinal: cv.ordinal,
+    });
   if (requester) {
     try {
       // A long-lived personal token must not revive a stale automatic run.

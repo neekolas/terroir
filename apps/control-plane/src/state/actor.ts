@@ -2,6 +2,7 @@ import { openStreamedObject } from "../artifacts";
 import { discardScratch } from "./stream";
 import { audit } from "../events";
 import { id, type Principal, type Row, type Env } from "../platform";
+import type { Page } from "../runs/references";
 import { Admission, sameActor } from "./admission";
 import {
   fetchMetadata,
@@ -37,6 +38,15 @@ export type Reservation = Pick<
       }
   );
 type AbortedUpload = Pick<StateHead, "workspaceId" | "id" | "sha256">;
+type VersionRef = { id: string; ordinal: number };
+type ConfigurationHeads = {
+  reserved: number;
+  current?: VersionRef;
+  available?: VersionRef;
+  applied?: VersionRef;
+};
+type ConfigurationChange = VersionRef &
+  ({ type: "created" | "uploaded" } | { type: "applied"; runId: string; receiptId: string });
 const TTL = 900_000;
 const pending = (id: string) => "pending:" + id;
 const displaced = (id: string) => "displaced:" + id;
@@ -67,6 +77,52 @@ export class WorkspaceDO extends Admission {
     this.sql.exec(
       "CREATE TABLE IF NOT EXISTS state_requests(declaration TEXT PRIMARY KEY,id TEXT NOT NULL)",
     );
+  }
+  configurationHeads(): ConfigurationHeads {
+    return this.kv.get<ConfigurationHeads>("configurations") ?? { reserved: 0 };
+  }
+  reserveConfiguration() {
+    // Establish creation order before the first object write, even for two
+    // uploads in the same millisecond. A failed reservation burns its slot.
+    const heads = this.configurationHeads();
+    heads.reserved++;
+    this.kv.put("configurations", heads);
+    return heads.reserved;
+  }
+  recordConfiguration(change: ConfigurationChange) {
+    const heads = this.configurationHeads();
+    const { id, ordinal } = change;
+    if (!(ordinal > 0 && ordinal <= heads.reserved)) throw new Error("Invalid configuration slot");
+    if (change.type === "applied") {
+      const writer = this.slot(change.receiptId);
+      if (
+        writer?.state !== "dispatched" ||
+        writer.phase !== "apply" ||
+        writer.runId !== change.runId
+      )
+        throw new Error("Configuration commit requires the active apply");
+      // Applying an older plan can change the drift baseline, but may not
+      // roll back the public workspace relationship or implicit run input.
+      heads.applied = { id, ordinal };
+    }
+    if (ordinal > (heads.current?.ordinal ?? 0)) heads.current = { id, ordinal };
+    if (change.type !== "created" && ordinal > (heads.available?.ordinal ?? 0))
+      heads.available = { id, ordinal };
+    this.kv.put("configurations", heads);
+  }
+  // Project state, lock and run activity from one actor turn.
+  overview(includeRuns: boolean) {
+    const runs = includeRuns ? this.readRecord<Page>("index:runs").value : null;
+    return {
+      ...this.stateInfo(),
+      activity: includeRuns
+        ? {
+            runId: runs?.ids[0] ?? null,
+            runCount: runs?.total ?? 0,
+            configurationId: this.configurationHeads().current?.id ?? null,
+          }
+        : null,
+    };
   }
   deploymentBlocker(): { reason: string; runId?: string } | null {
     const runner = this.sql
@@ -118,8 +174,7 @@ export class WorkspaceDO extends Admission {
         !this.hasRecord("index:configurations") &&
         !this.hasRecord("index:runs") &&
         !this.hasRecord("configuration-publications") &&
-        !this.hasRecord("latest-configuration") &&
-        !this.hasRecord("committed-configuration"),
+        !this.kv.get("configurations"),
     );
   }
   unlock(actor: Principal, force: boolean, expectedGeneration: string | null) {

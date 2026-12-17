@@ -21,7 +21,6 @@ import {
   acceptsCaller,
   automationApprovalCurrent,
   indexReference,
-  read,
   sha256,
   terminal,
   transition,
@@ -636,12 +635,13 @@ export class RunDO extends DurableObject<Env> {
         const head = await store.head();
         // Commit configuration before releasing the writer. A later speculative
         // upload or saved plan cannot silently change the drift baseline.
-        const prior = await read<string>(store, "committed-configuration");
-        if (
-          prior.value !== r.config.id &&
-          !(await store.compareAndSet("committed-configuration", prior.version, r.config.id))
-        )
-          throw new Error("Configuration commit conflict");
+        await store.recordConfiguration({
+          type: "applied",
+          id: r.config.id,
+          ordinal: r.config.ordinal,
+          runId: r.id,
+          receiptId: receipt.id,
+        });
         // Persist this checkpoint before release. Completion replay must never
         // replace the configuration of a newer writer.
         const saved = this.current();

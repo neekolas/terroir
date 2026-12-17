@@ -4,7 +4,7 @@ import { getWorkspace } from "../directory";
 import { canContinue } from "../identity";
 import { workspace, type Env } from "../platform";
 import { variableRevision } from "../variables";
-import { acceptsCaller, ciAdmissionCurrent, read, type RunRecord, type Pins } from "./model";
+import { acceptsCaller, ciAdmissionCurrent, type RunRecord, type Pins } from "./model";
 
 export async function checkPins(env: Env, r: RunRecord, phase: Phase): Promise<Pins | null> {
   const ws = await getWorkspace(env, r.workspaceId);
@@ -39,8 +39,7 @@ export async function checkPins(env: Env, r: RunRecord, phase: Phase): Promise<P
   )
     return null;
   const store = workspace(env, ws.id);
-  if (r.automation && (await read<string>(store, "committed-configuration")).value !== r.config.id)
-    return null;
+  if (r.automation && (await store.configurationHeads()).applied?.id !== r.config.id) return null;
   const generation = await store.generation();
   // A failed writer may have made real changes without a single checkpoint.
   // Approval cannot survive that incident even if serial and lineage match.

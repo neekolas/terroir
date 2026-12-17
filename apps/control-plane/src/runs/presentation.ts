@@ -223,7 +223,7 @@ export async function present(
       if (wants("workspace") && !included.has(r.workspaceId))
         included.set(r.workspaceId, await workspaceResource(c.env, r.workspaceId, p));
       if (wants("configuration-version"))
-        included.set(r.config.id, await configurationResource(c.env, r.config, p));
+        included.set(r.config.id, configurationResource(r.config));
       for (const phase of ["plan", "apply"] as const)
         if (include.has(phase) && (phase === "plan" || !r.planOnly))
           included.set(phaseId(r, phase), await phaseData(c.env, r, p, phase));
