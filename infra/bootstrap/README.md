@@ -146,7 +146,7 @@ Commit the reviewed generated root. Before the first automated run, configure pr
 
 ### Deploy a release or gateway change
 
-**Drain before updating either Worker or the runner image.** Follow [the maintenance procedure](../../apps/control-plane/MAINTENANCE.md). Enable maintenance as a human owner, poll until all workspaces are clear and keep admission closed throughout rollout. Deferred Durable Object updates and gradual container rollout still require a drain.
+**Drain before updating either Worker or the runner image.** Follow [the maintenance procedure](../../apps/control-plane/MAINTENANCE.md). Enable maintenance as a human owner, poll until all workspaces are clear and keep admission closed throughout rollout. The runner can keep its original image while the API it depends on changes.
 
 Use the verified operator root and its private receipts. Refresh the [isolated owner login](#identify-the-owner-login) with `HOME="$platform.private" terraform login tf.example.org` for the installation hostname. Supply the separate release token as `CLOUDFLARE_API_TOKEN`. Both commands check the original migration version, current lineage, recovery marker and drained maintenance revision.
 
