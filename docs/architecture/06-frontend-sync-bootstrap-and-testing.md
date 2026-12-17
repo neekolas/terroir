@@ -103,11 +103,11 @@ Open the command palette with **⌘K**, **Ctrl+K** or the search button. Arrow k
 
 ## 3. Self-hosting boundaries
 
-[Chapter 07](07-bootstrap-and-terraform-module.md) covers deployment responsibilities. Use the [installation guide](../../infra/bootstrap/README.md) for provisioning, cutover, verification and releases. The General page reports status. Verify the migration receipt and state head before resuming writes. An organization owner approves bootstrap applies.
+[Chapter 07](07-bootstrap-and-terraform-module.md) covers deployment responsibilities. Use the [installation guide](../../apps/docs/src/content/docs/start/install.md) for provisioning and the first remote run. The General page reports status. Verify the state head and publication marker before resuming writes. An organization owner approves bootstrap applies.
 
-### 3.4 Phase 3 — Break-Glass R2 SSE-C State Recovery & Local Repair Playbook (Operator CLI / Runbook Only)
+### Offline recovery
 
-For complete lockout, follow [the operator procedure](../../infra/bootstrap/README.md#lockout) and [offline recovery guide](../../apps/cli/README.md). Keep writers fenced and recover into a protected local copy. The browser has no offline key or lockout recovery screen.
+For complete lockout, follow [the operator procedure](../../apps/docs/src/content/docs/operations/backup.md) and [offline recovery guide](../../apps/cli/README.md). Keep writers fenced and recover into a protected destination. The browser has no offline key or lockout recovery screen.
 
 ## 4. Integration and release validation
 

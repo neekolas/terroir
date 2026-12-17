@@ -17,7 +17,7 @@ This chapter maps the implementation. [Chapter 09](09-implementation-contracts.m
 | Issue cloud credentials | Private gateway plus control-plane authorization | Live receipt, pinned activation epoch, deployed manifest and recorded expiry |
 | Recover state outside the service | Operator under an external write fence | Escrowed seed, bucket access, authenticated chain and independently known head |
 
-**Restrict who can change running code.** Terraform providers and configurations can read the inputs available during planning. Merged bootstrap code can read a Cloudflare write credential from state before anyone approves apply. Protect the merge branch, release credentials and key escrow separately. A person who can deploy the control plane also controls the code that reads state and authorizes the gateway.
+**Restrict who can change running code.** Terraform providers and configurations can read the inputs available during planning. Merged bootstrap code can read provider credentials in state before anyone approves apply. Legacy installations include a Cloudflare write token there. Protect the merge branch, release credentials and key escrow separately. A person who can deploy the control plane also controls the code that reads state and authorizes the gateway.
 
 <a name="2-identity--org-config-storage-d1-global-read-replication--sessions-vs-orgdo"></a>
 
@@ -47,7 +47,7 @@ The [control plane](../../apps/control-plane/src/artifacts.ts) uses the Secrets 
 
 ### 3.1 Path-scoped Cloudflare Access topology
 
-The [Access module](../../infra/bootstrap/modules/terroir-cloudflare/access.tf) protects the hostname with a self-hosted application. Its allow policy includes the configured owner and optionally an entire email domain. It selects one IdP, supports an MFA requirement and sets an eight-hour application session. Add a domain only if every eligible address may join.
+The [installer](../../apps/docs/src/content/docs/start/install.md) protects the hostname with a self-hosted Access application. Its initial allow policy selects the configured owner, a single IdP and MFA. Add a domain only if every eligible address may join.
 
 Use these exact machine exceptions. A Bypass policy skips the interactive login step. The Worker still applies the check in the last column.
 
@@ -87,19 +87,19 @@ The [team directory](../../apps/control-plane/src/identity/teams.ts) distinguish
 
 ### 4.1 Remote service discovery (`GET /.well-known/terraform.json`)
 
-[Discovery](../../apps/control-plane/src/index.ts) advertises `login.v1` with client `terraform-cli`, grant `authz_code`, ports 10000–10010, `/oauth/authorize` and `/oauth/token`. The [consent handler](../../apps/control-plane/src/identity/oauth.ts) accepts exactly `http://localhost:<port>/login` within that range. Terraform may listen on IPv4 loopback while sending this literal hostname.
+[Discovery](../../apps/control-plane/src/index.ts) advertises `login.v1` with client `terraform-cli`, grant `authz_code`, ports 10000–10010, `/oauth/authorize` and `/oauth/token`. The [consent handler](../../apps/control-plane/src/identity/oauth.ts) accepts the Terraform callback `http://localhost:<port>/login` within that range. The installer uses a distinct `http://127.0.0.1:<port>/install` callback in the same range. Terraform may listen on IPv4 loopback while sending this literal hostname.
 
 ### 4.2 Authorization & consent (`GET /oauth/authorize` & `POST /oauth/authorize`)
 
 1. The CLI generates a verifier and opaque state. Require `response_type=code`, `S256`, a 43-character challenge, nonempty state up to 512 characters, unique parameters and the exact callback.
-2. The browser signs in through Access. The consent form names the account and discloses that an owner login can administer team and organization tokens. A ten-minute HMAC binds the user, deadline and original query.
+2. The browser signs in through Access. Consent names the account and distinguishes the Terraform and Terroir CLIs. Only the Terraform owner login can administer team and organization tokens. A ten-minute HMAC binds the user, deadline and original query.
 3. Recheck the assertion, origin and form proof on submission. Return the original state to the callback. Cancellation returns `access_denied`. Approval writes a 60-second code hash conditional on an active user.
 
 ### 4.3 Token exchange (`POST /oauth/token`)
 
 The CLI submits a form with `grant_type=authorization_code`, the same redirect, code and verifier. Accept the public client via Basic with an empty secret or the form’s `client_id`. Reject conflicting identities, nonempty secrets, repeated fields and Access assertions.
 
-`issued → consumed` is a single-use transition. The successful batch checks the live code and member, inserts one user token and deletes the code. A well-formed but wrong verifier or redirect consumes the code. A concurrent redemption cannot mint a second token. Expiry, failed redemption or a lost success response requires a fresh login. The CLI receives a bearer for 90 days and no refresh token. Group access may end sooner. Sign in through Access again to supply fresh groups.
+`issued → consumed` is a single-use transition. The successful batch checks the live code and member, inserts one user token and deletes the code. A well-formed but wrong verifier or redirect consumes the code. A concurrent redemption cannot mint a second token. Expiry, failed redemption or a lost success response requires a fresh login. Terraform receives a 90-day bearer. The Terroir installer checks for a verified owner and keeps its one-hour bearer in process memory. Neither receives a refresh token. Group access may end sooner. Sign in through Access again to supply fresh groups.
 
 <a name="5-6-tier-api-token-partitioning--lifecycle"></a>
 
@@ -111,21 +111,21 @@ The [credential adapter](../../apps/control-plane/src/identity/credentials.ts) r
 
 | Prefix | Principal and allowed use | Expiry and invalidation |
 | --- | --- | --- |
-| `tfc_u_` | User. Inherits active role, direct teams and valid group grants. | Personal tokens default to the 90-day maximum. CLI login issues a 90-day token. Deletion or member removal revokes access. |
+| `tfc_u_` | User. Inherits active role, direct teams and valid group grants. | Personal tokens default to the 90-day maximum. Terraform login lasts 90 days. Installer login lasts up to one hour. Deletion or member removal revokes access. |
 | `tfc_t_` | One team. Uses that team’s flags and grants independently of the person who created it. | Defaults to two calendar years. Named tokens coexist. Replacing the unnamed singleton, deleting a token or deleting the team revokes the corresponding bearer. |
 | `tfc_o_` | Organization automation. Administrative access to ordinary resources and team management. Excludes owner, audit and token administration privileges. | Defaults to two calendar years. One singleton. Replacement or deletion revokes the previous token. |
 | `tfc_ci_` | Verified workflow job. Restricted to allowed v2 operations in one workspace. | 60–900 seconds. New proof required for a new bearer. A disabled, superseded or deleted trust rule invalidates the grant. |
-| `tfc_boot_` | Local installation. Initial provisioning with the `owner` capability but no `plan`, `queue`, `apply` or `tokens` capability. | Two hours maximum. A recorded revocation permanently blocks that hash. Expiration alone does not establish cutover. |
-| `tfc_mgmt_` | One post-cutover bootstrap phase. Provider reads for plan and allowlisted administration for apply. | Phase timeout plus five minutes at most. Requires a live receipt and is deleted at phase end. |
+| `tfc_boot_` | Legacy installation. Initial provisioning with the `owner` capability but no `plan`, `queue`, `apply` or `tokens` capability. | Two hours maximum. A recorded revocation permanently blocks that hash. Expiration alone does not establish cutover. |
+| `tfc_mgmt_` | One admitted bootstrap phase. Provider reads for plan and allowlisted administration for apply. | Phase timeout plus five minutes at most. Requires a live receipt and is deleted at phase end. |
 | `tfc_exec_` | One workspace, run, phase and receipt. Backend, approved output reads, runner relay and cloud refresh each have separate checks. | Dispatch timeout plus five minutes at most. Closing admission ends ordinary access earlier. The next phase requires a new credential. |
 
-For database tokens, the wire value is `<prefix><id suffix>.<secret>`. The server generates a 16-character ID suffix and a 32-byte random secret encoded as 43 base64url characters. Look up `api_tokens.id` with the `at-` prefix, check kind and expiry and compare `SHA-256(full bearer)` with `hash` using the timing-safe comparison. The installer supplies the day-zero hash and deadline as Worker secrets. Executor hashes live in workspace admission, outside the token table.
+For database tokens, the wire value is `<prefix><id suffix>.<secret>`. The server generates a 16-character ID suffix and a 32-byte random secret encoded as 43 base64url characters. Look up `api_tokens.id` with the `at-` prefix, check kind and expiry and compare `SHA-256(full bearer)` with `hash` using the timing-safe comparison. Only the legacy installer supplies the day-zero hash and deadline as Worker secrets. Executor hashes live in workspace admission, outside the token table.
 
 ### 5.2 Authentication middleware & anti-amplification rules
 
 - [Token endpoints](../../apps/control-plane/src/identity/tokens.ts) return plaintext once on creation. Later reads return metadata. `last_used` writes are throttled to about once per five minutes. An inventory timestamp cannot establish whether a token is still usable.
 - Only a browser session can create a personal token through the user endpoint, for its own user. CLI authorization is a separate consent flow. A user can list and revoke their own tokens. An owner can also delete another user’s token by ID.
-- Creating or revoking team and organization credentials requires `tokens`. An owner’s browser has it. A personal owner token needs `manage-tokens=true` at creation. Owner CLI login includes it after consent. For a bootstrap apply the owner must also delegate the permission at [approval](../../infra/bootstrap/README.md#day-two). The server rechecks both grants at dispatch. A retry needs a fresh approval. The provider can persist generated secrets in Terraform state.
+- Creating or revoking team and organization credentials requires `tokens`. An owner’s browser has it. A personal owner token needs `manage-tokens=true` at creation. Owner Terraform login includes it after consent. The Terroir installer login omits it. For a bootstrap apply the owner must also delegate the permission at [approval](../../apps/docs/src/content/docs/runs/approvals.md). The server rechecks both grants at dispatch. A retry needs a fresh approval. The provider can persist generated secrets in Terraform state.
 - A singleton replacement deletes the old row and inserts the new one in one batch. On a lost response, inspect the inventory and rotate deliberately. Repeating a creation can invalidate a working credential.
 
 For new [team](https://developer.hashicorp.com/terraform/cloud-docs/api-docs/team-tokens) and [organization](https://developer.hashicorp.com/terraform/cloud-docs/api-docs/organization-tokens) tokens, omitting `expired-at` or sending `null` selects the two-year default. The [issuance query](../../apps/control-plane/src/identity/lifecycle.ts) uses the UTC creation time. February 29 advances to March 1 in a non-leap year. Explicit timestamps must be future RFC 3339 instants. Terroir stores whole seconds. An expired token stays visible for cleanup and fails authentication. Rotate older credentials with no expiry to adopt the default.
@@ -146,9 +146,9 @@ A [signed path](../../apps/control-plane/src/signed.ts) carries an encrypted pri
 
 ### 5.4 Bootstrap and executor phases
 
-The [installer](../../infra/bootstrap/README.md#installer-transitions) revokes day-zero access after organization setup. The [cutover check](../../apps/control-plane/src/identity/credentials.ts) also requires the reserved workspace, a state head and no pending publication marker. The operator separately verifies the migration receipt and recovery chain. Do not issue another day-zero bearer to recover a lost response.
+The verified owner starts the [initial remote run](10-state-machines.md#installation-and-upgrade) against the empty reserved workspace. Bind management credentials to the authorized configuration, live run and receipt. Exclude token creation during setup. Require committed state and a published recovery marker before normal operations. Only legacy deployments need day-zero revocation and migration. Never infer a new setup grant from an absent or interrupted state upload.
 
-The [bootstrap defaults](../../infra/bootstrap/org.tf) disable speculative plans, auto-apply and unattended automation for `platform-bootstrap`. A trusted merge can [queue a normal plan](../../infra/bootstrap/modules/terroir-github-oidc/main.tf). The GitHub job posts the outcome and run link, then exits. Only an owner acting as a user may approve the exact bootstrap plan, discard it or authorize its recovery retry. Authorized self-approval is allowed. A pending decision expires after seven days by default, configurable from one to 30 days.
+The [bootstrap defaults](../../apps/control-plane/src/directory/input.ts) disable speculative plans, auto-apply and unattended automation for `platform-bootstrap`. A trusted merge can [queue a normal plan](../../infra/bootstrap/modules/terroir-github-oidc/main.tf). The GitHub job posts the outcome and run link, then exits. Only an owner acting as a user may approve the exact bootstrap plan, discard it or authorize its recovery retry. Authorized self-approval is allowed. A pending decision expires after seven days by default, configurable from one to 30 days.
 
 [Dispatch](../../apps/control-plane/src/runs/dispatch.ts) rechecks workspace policy, authorization and saved pins. [RunDO](../../apps/control-plane/src/runs/actor.ts) generates a fresh executor token, binds its hash to a [workspace receipt](../../apps/control-plane/src/state/admission.ts), then issues separate bootstrap management credentials if eligible. Plan lasts up to 60 minutes. Apply defaults to 120 minutes and is configurable from one to 1,440. The five-minute credential margin permits shutdown work. It does not extend the execution deadline.
 
@@ -158,7 +158,7 @@ The [bootstrap defaults](../../infra/bootstrap/org.tf) disable speculative plans
 | [Runner relay](../../apps/control-plane/src/runner.ts) | The daemon supplies an additional secret for preflight, configuration, logs and plan artifacts. | Fetch the pinned plan and provider lock. During shutdown the original proof can stage recovery bytes under a bounded permit. Staging cannot publish a new state head. |
 | [Bootstrap management](../../apps/control-plane/src/identity/credentials.ts) | GET or HEAD on the provider allowlist, including metadata needed for refresh. | Owner-approved changes to allowed projects, workspaces, teams, memberships, access, variables, triggers, schedules and trust. Team and organization token changes require separate consent. No user-token minting, gateway activation or run approval. |
 
-The [runner](../../containers/tf-runner/src/phase.ts) writes host-specific credentials under its disposable home. It supplies `TF_VAR_management_token` to an ephemeral, sensitive Terraform input only for bootstrap. The HTTP backend keeps its own executor credential. The Cloudflare infrastructure token in bootstrap state is a third, longer-lived credential. Keep the separate Worker deployment token outside the runner. See [credential lifetimes](07-bootstrap-and-terraform-module.md#23-credential-lifetimes).
+The [runner](../../containers/tf-runner/src/phase.ts) writes host-specific credentials under its disposable home. It supplies `TF_VAR_management_token` to an ephemeral, sensitive Terraform input only for bootstrap. The HTTP backend keeps its own executor credential. Legacy bootstrap state also holds a longer-lived Cloudflare infrastructure token. Keep the separate Worker deployment token outside the runner. See [credential lifetimes](07-bootstrap-and-terraform-module.md#23-credential-lifetimes).
 
 ## 6. Centralized 3-tier granular RBAC (`packages/rbac`)
 
@@ -233,7 +233,7 @@ The [gateway configuration](../../apps/oidc-gateway/cloudflare.config.ts) create
 
 The [generated manifest](../../infra/bootstrap/modules/terroir-workspace/gateway.tf) binds one tenant workspace ID, project ID and phase to fixed destinations. For example, `terroir:acme:Network.Core:prod:plan` represents project `Network Core`. The [AWS](../../infra/bootstrap/modules/terroir-oidc-aws/main.tf) and [GCP](../../infra/bootstrap/modules/terroir-oidc-gcp/main.tf) examples constrain issuer `https://oidc.cloudflare.com/accounts/<account-id>`, deployed gateway subject `worker:<worker-id>` and phase audience. Configure trust and least-privilege permissions in a separate IAM root. The template does not automatically combine audiences when a provider reaches a limit.
 
-[Deployment](../../infra/bootstrap/README.md#deploy-a-release-or-gateway-change) and [activation](../../apps/control-plane/src/gateway/grants.ts) are separate. A Terraform apply produces a manifest. A release operator drains, revokes existing grants, deploys the gateway and verifies the [manifest digest](../../apps/oidc-gateway/build.ts). A human owner then activates a workspace and phase.
+[Deployment](../../apps/docs/src/content/docs/operations/upgrade.md) and [activation](../../apps/control-plane/src/gateway/grants.ts) are separate. A Terraform apply produces a manifest. A release operator drains, revokes existing grants, deploys the gateway and verifies the [manifest digest](../../apps/oidc-gateway/build.ts). A human owner then activates a workspace and phase.
 
 | State | Transition and guard |
 | --- | --- |
@@ -292,6 +292,6 @@ Browser users need `audit:read`, granted to the owner and organization admins. R
 | Work is queued when permissions change | Recheck the granted identity, receipt and plan pins. Deny stale decisions. A running apply must still be able to report checkpoints under its valid receipt. To stop work, cancel the run and verify termination. |
 | An interrupted apply may have changed infrastructure | Fence writes, retain staged evidence and account for residual credentials. After verified stop, an ordinary workspace admin or owner may reconcile or explicitly authorize a warned retry. Bootstrap requires the owner. See [recovery transitions](10-state-machines.md#admission-and-recovery). |
 | Configuration or a provider discloses secrets | Limit code authors and reviewers, protect state readers, use synthetic inputs for untrusted tests and separate plan and apply cloud permissions. Masking logs cannot constrain arbitrary code. |
-| Access or control-plane lockout | Follow the [operator procedure](../../infra/bootstrap/README.md#lockout) and [offline reader](../../apps/cli/README.md). Verify the authenticated chain under an external fence. Never infer the committed head from the newest object or expose escrow through the UI. |
+| Access or control-plane lockout | Follow the [operator procedure](../../apps/docs/src/content/docs/operations/backup.md) and [offline reader](../../apps/cli/README.md). Verify the authenticated chain under an external fence. Never infer the committed head from the newest object or expose escrow through the UI. |
 
 For changes, start with [identity histories](../../apps/control-plane/src/identity/lifecycle.test.ts), [trust properties](../../packages/oidc/src/index.test.ts) and [gateway exchange checks](../../apps/oidc-gateway/src/exchange.test.ts). Use the [testing plan](../sprint/testing.md) for browser, CLI, revocation and hosted milestones.

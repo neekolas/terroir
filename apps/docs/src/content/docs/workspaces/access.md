@@ -17,7 +17,7 @@ The `read` preset includes raw state, which can contain credentials. For a revie
 
 ## Add a teammate
 
-1. Check the [organization setup](/start/organization/). By default, Cloudflare Access admits only the owner's email and requires MFA. Configure the allowed domain or Access policy before onboarding others.
+1. Check the [organization setup](/start/organization/). By default, Cloudflare Access admits only the owner's email and requires MFA. Add approved email addresses or email domains to the members policy in Access. Keep the owner and MFA requirement in place. A whole domain allows everyone who authenticates with that domain to join.
 2. As the owner, open **Permissions → Members → Add member** and enter the email. An invitation alone cannot pass Access. Someone admitted by Access can also join on first sign-in.
 3. Open **Permissions → Teams** and select **Members** beside `developers`. Choose **Add member** for a direct assignment.
 4. For group membership, the owner can instead choose **Edit groups** in that panel. Enter one exact group name per line from the signed `custom.groups` or `groups` claim. Have the member sign in again and check the membership label.

@@ -19,7 +19,7 @@ Supply separate explicit conditions for each workspace. A setup without matching
 
 The base repository claim alone cannot distinguish a fork. The bundled actions require matching head and base repository names and IDs for PRs. A workflow author with an eligible identity can call the exchange directly. Enforce protections in GitHub and constrain the rule itself. Review the [branch and environment examples](../../actions/examples/protections.tf) and [CODEOWNERS](../../actions/examples/CODEOWNERS). Use separate synthetic infrastructure for untrusted code.
 
-The generated bootstrap workspace disables speculative runs, automatic apply and destroy. An approved merge can expose the Cloudflare infrastructure token in bootstrap state to planning code. Owner approval gates Terroir's apply. Protect the earlier merge accordingly. The [management credential](07-bootstrap-and-terraform-module.md#23-credential-lifetimes) belongs to a run phase and never goes to the Actions job.
+The generated bootstrap workspace disables speculative runs, automatic apply and destroy. An approved merge can expose credentials in bootstrap state to planning code. Legacy installations include a Cloudflare infrastructure token. Owner approval gates Terroir's apply. Protect the earlier merge accordingly. The [management credential](07-bootstrap-and-terraform-module.md#23-credential-lifetimes) belongs to a run phase and never goes to the Actions job.
 
 ## 2. Exchange a GitHub proof
 

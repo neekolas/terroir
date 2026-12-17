@@ -1,0 +1,85 @@
+---
+title: Legacy installations
+description: Identify existing installations with a local backend or private operator directory and resume their original procedure.
+---
+
+Use this page **only** if your installer created a Terraform root and a sibling ending in `.private`. For a project with `terroir.json`, use [Install on Cloudflare](/start/install/).
+
+Use the original CLI and signed release. Set `legacy_cli` to its absolute path and `platform` to the original root. Keep the private directory, release key pin, encrypted backups and independent recovery seed intact. Do not rerun `init` or use a new release to convert these files. The legacy infrastructure token remains in state. Treat contributors who can run merged bootstrap plans as infrastructure administrators.
+
+- **Managed** — [Verify existing state](/operations/legacy-owner/) or follow the [legacy upgrade procedure](/operations/legacy-upgrade/) with a compatible signed target.
+- **Applied** — [Finish migrating](/start/migrate/) before any other write.
+- **Prepared or interrupted** — Follow the [original prerequisites](https://github.com/neekolas/terroir/blob/main/infra/bootstrap/README.md) and check where setup stopped.
+
+```sh
+"$legacy_cli" status "$platform"
+```
+
+## Pin the installation identity
+
+Confirm the original seed has been escrowed and the fingerprint verified before resuming provisioning.
+
+Edit `$platform/installation.auto.tfvars`. Use only nonsecret values. Review the account and zone IDs, prefix, hostname, organization, owner email, Access team domain, identity provider ID and optional `existing_store_id`.
+
+The first apply pins these values in `terraform_data.installation_identity`. A later replacement fails with **Instance cannot be destroyed**. Restore the original inputs and keep the guard. There is no in-place owner rotation. Changing the owner's identity provider subject can also block sign-in. See [ownership transfer](https://github.com/neekolas/terroir/blob/main/infra/bootstrap/README.md#hand-over-ownership).
+
+Supply a temporary operator `CLOUDFLARE_API_TOKEN` through the environment. It needs account token management, Access applications and policies, D1, R2, Secrets Store, Workers scripts, Containers and custom domain access in the chosen zone. Review each interactive plan before approving.
+
+```sh
+"$legacy_cli" infra "$platform"
+```
+
+Expect `provisioned`. Storage, Access policies and the infrastructure token exist before the public route opens.
+
+:::caution[Bootstrap plans can write to Cloudflare]
+The generated Cloudflare account token lives in Terraform state. Even a plan can read and use it before approval. Restrict code, provider, archive and state access to infrastructure administrators. Keep account token administration and release credentials outside the runner.
+:::
+
+## Seed, deploy and test Access
+
+Keep Worker settings unchanged from seed through migration. The upload limit defaults to 95 MiB per request. Verify the zone limit and all proxies before raising it. Substitute the saved public fingerprint for `PUBLIC_SHA256`. Run one step at a time.
+
+```sh
+"$legacy_cli" seed "$platform" PUBLIC_SHA256
+"$legacy_cli" deploy "$platform"
+"$legacy_cli" domain "$platform"
+```
+
+`seed` requires a clean infrastructure plan and unused Worker names. It creates the secret once. `deploy` builds the UI, migrates D1 and deploys the private gateway, control plane and runner. The Terroir setup credential lasts two hours. `domain` attaches the hostname, creates DNS through Cloudflare and runs the public checks.
+
+From outside the zone, repeat the checks after DNS propagates.
+
+```sh
+"$legacy_cli" probe "$platform"
+```
+
+Confirm discovery and ping succeed, an invalid bearer gets HTTP 401 and anonymous browser, OAuth consent, browser API and WebSocket requests redirect to Access. Sign in as the owner. In the browser network panel, verify `/ws/org` upgrades with HTTP 101. Check that fallback hosts and previews are disabled. Preserve the [specific machine routes](https://github.com/neekolas/terroir/blob/main/infra/bootstrap/modules/terroir-cloudflare/access.tf). Never bypass Access for all of `/api/*`.
+
+## Configure the organization and revoke setup access
+
+Review `$platform.private/org.tf`. Leave it in place for the installer. To include the [small organization example](/start/organization/), replace the default `$platform/workspaces.tf` with the example now. Leave automated trust off through the initial state transfer.
+
+```sh
+"$legacy_cli" org "$platform"
+```
+
+Check the plan before approving. Expect one import for the installed organization and four creates, or 19 creates with the example. Stop on unexpected changes or deletions.
+
+Expect `applied`. The installer creates the `platform-bootstrap` project and workspace, sets the sensitive `CLOUDFLARE_API_TOKEN` variable, records the local state digest and revokes the Terroir setup credential. Revoke the **temporary operator token** at Cloudflare, then unset it.
+
+```sh
+unset CLOUDFLARE_API_TOKEN
+```
+
+Keep all other writers stopped. Continue to [migrate bootstrap state](/start/migrate/).
+
+## If setup stops
+
+Run `"$legacy_cli" status "$platform"`. During initial setup it reports local evidence.
+
+If Terraform asks for an owner login during setup recovery, note the **Terraform CLI** label on the consent page. Keep it through cutover so you can [revoke that login](/operations/legacy-owner/#revoke-the-isolated-login) when finished.
+
+- If the infrastructure token is inactive or missing its one-time value, follow the [replacement procedure for your phase](https://github.com/neekolas/terroir/blob/main/infra/bootstrap/README.md#replace-an-infrastructure-token). Importing token metadata cannot recover the value. At `applied`, keep the original state unchanged, [migrate and verify it](/start/migrate/#3-verify-before-any-other-write), then repair the managed installation before a remote run.
+- For `seed.pending` or `worker.pending.json`, keep the route closed. [Reconcile the original operation](https://github.com/neekolas/terroir/blob/main/infra/bootstrap/README.md#recover-an-interrupted-setup) before retrying. Never replace the seed or issue another setup credential to clear an error.
+- To end setup access after attaching the domain, run `"$legacy_cli" revoke "$platform"` as the owner.
+- If the setup credential has less than five minutes left or an organization apply stopped midway, reconcile live resources with local state. Before migration, use `"$legacy_cli" org-owner "$platform"` with the operator token and owner login. If `applied` is recorded and only the revocation reply was lost, cutover confirms revocation again.

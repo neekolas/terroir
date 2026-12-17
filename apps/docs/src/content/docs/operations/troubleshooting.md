@@ -7,6 +7,17 @@ description: Diagnose Terraform login, workspace access, upload failures, stalle
 Check **State versions** and any associated run before retrying. A timeout or HTTP 503 can follow a successful write. If you see **Uncertain apply**, stop other writers and [recover the attempt](/operations/recovery/). If Terroir is unreachable, follow [offline recovery](/operations/backup/).
 :::
 
+## Installation stopped
+
+| Symptom | Next step |
+| --- | --- |
+| Several identity providers match | Select a provider that reports MFA and repeat `install` with `--idp ID`. |
+| The deployment preview changed | Recheck the target, files and cloud resources. A new digest needs separate review. |
+| Status reports `deployed` | Keep the updated project. Run `install` interactively as owner. This continues setup without repeating a recorded deployment. |
+| The owner login cannot return | Use the same computer for browser and CLI, with an available local port from 10000 through 10010. For remote agents, use [owner handoff](/start/agents/). |
+| A first run failed | Inspect that run and reconcile any incomplete write. Only when the service allows a retry, the owner can specify `install ./platform --retry RUN_ID --reason "why"`. Review the new plan. |
+| The verification plan shows changes | Discard it, inspect the cause and compare the committed configuration with the deployment. Never approve changes as a verification shortcut. |
+
 ## Terraform cannot discover the service
 
 Use the same hostname in `cloud {}`, `terraform login` and the `tfe` provider. Omit `https://` and any path. For a [local demo](/start/local/), use the current terminal’s port. Each restart creates an empty service.
@@ -21,7 +32,7 @@ curl -q -sS --max-time 15 -o /dev/null \
   -w 'ping %{http_code}\n' "$origin/api/v2/ping"
 ```
 
-Expect `discovery 200 application/json` and `ping 204`. A redirect or HTML response on either route points to a routing issue. Ask the operator to repeat the [installer probe](/start/install/) to verify the discovery document and Access policies. Keep the browser, `/oauth/authorize` and `/ws/*` behind Access.
+Expect `discovery 200 application/json` and `ping 204`. A redirect or HTML response on either route points to a routing issue. Check the Access policies on the [installation hostname](/reference/setup/). Keep the browser, `/oauth/authorize` and `/ws/*` behind Access.
 
 ## The browser works but the CLI fails
 

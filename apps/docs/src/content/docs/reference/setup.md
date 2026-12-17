@@ -1,0 +1,64 @@
+---
+title: Installation access and recovery keys
+description: Prepare a Cloudflare account, choose a vault and understand which credentials the installer uses.
+---
+
+## Prepare the account
+
+Choose a Cloudflare account with Workers, Workflows, Containers, D1, R2, Secrets Store and Zero Trust enabled. You need a free hostname in a zone you administer. Avoid overlapping DNS entries, Worker routes and Access applications. Configure an Access identity provider that reports MFA. Confirm the first owner controls the email address and keep independent administrator access to the account.
+
+## Authorize deployment
+
+[Create a temporary API token](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/) with a short expiry and restrict it to the installation account and zone. Use the following permissions as a starting point for the release candidate. The exact minimum still needs [hosted validation](/reference/compatibility/).
+
+| Scope | Read | Edit |
+| --- | --- | --- |
+| Zone | Zone, DNS, Workers Routes | — |
+| Account | Access organizations, identity providers and groups | Access apps and policies, D1, Workers R2 Storage, Workers Scripts, Containers, Secrets Store |
+
+[Binding a secret to a Worker requires Secrets Store Edit](https://developers.cloudflare.com/secrets-store/access-control/). The CLI [attaches the hostname to the Worker](https://developers.cloudflare.com/api/workers/domains/methods/update/). It never needs to administer your account tokens.
+
+Use the hidden prompt or inject `CLOUDFLARE_API_TOKEN` through a trusted environment. Check the selected account and identity provider before confirming. If several match, repeat the command with `--account` and `--idp` set to the intended IDs. Revoke the temporary token at Cloudflare after deployment, including after an interrupted deployment. Closing the shell only ends your local session.
+
+## Choose a recovery vault
+
+The installer creates a random recovery key once. Terroir uses it to unlock the keys for your encrypted state. An independent copy lets you [recover](/operations/backup/) if the service is unavailable. Restrict that copy to recovery administrators and store the credentials for reading your state bucket separately.
+
+Cloudflare Secrets Store holds the key used by the running service in every mode. The installer [reuses the account's store](https://developers.cloudflare.com/secrets-store/manage-secrets/) and gives the installation its own secret names. A separate secret signs temporary download links. Replacing that secret invalidates links. It cannot recover state.
+
+### Infisical
+
+Choose `infisical`. Supply a project ID, environment slug (default `prod`) and an existing folder (default `/`). Use a scoped `INFISICAL_TOKEN` or the hidden prompt. For EU or self-hosted installations, set `INFISICAL_API_URL` to the trusted HTTPS origin.
+
+The CLI [creates](https://infisical.com/docs/api-reference/endpoints/secrets/create) and [reads back](https://infisical.com/docs/api-reference/endpoints/secrets/read) a shared secret named `TERROIR_<ID>_SEED_V1`. The ID comes from your installation and uses uppercase letters. Preserve version 1. The service runs without Infisical credentials.
+
+### Existing vault
+
+Choose `external`. Set `TERROIR_VAULT_HELPER` to an absolute path to a trusted executable outside the project. Select it independently of any code in the repository. Provision its access through the host. The CLI calls it directly with two arguments. The helper receives `PATH`, `HOME` and `TERROIR_VAULT_*` variables. It has 30 seconds per request.
+
+| Arguments | Behavior |
+| --- | --- |
+| `create TERROIR_<ID>_SEED_V1` | Read a single Base64 seed line from standard input. Create once. Fail if it already exists. |
+| `read TERROIR_<ID>_SEED_V1` | Return the original Base64 seed on standard output. Only the CLI should read this stream. |
+
+On read, return exit code 3 only for an absent key. Other nonzero results stop setup. Exit zero only on success. Keep secrets out of logs, files, arguments and diagnostics. Never test the read command in an interactive terminal.
+
+### Cloudflare only
+
+Choose `cloudflare-only` for a disposable trial. The [management interface hides the saved value](https://developers.cloudflare.com/secrets-store/integrations/workers/). This choice leaves you without an independent backup. Losing the only key makes existing state unrecoverable.
+
+## What stays on the machine
+
+The generated root contains Terraform configuration, provider and release locks, nonsecret deployment identifiers and vault references. Review it before committing. Keep tokens, secrets, state, backups and plan files out. The CLI uses credentials in memory during setup. Your browser, credential manager and shell have separate session lifetimes. Ordinary `terraform login` in application repositories may still save a local credential.
+
+To inspect the published bytes, see [release checks](/reference/cli/#check-a-download). For access after installation, see [trust boundaries](/reference/trust/).
+
+## Retire an installation
+
+Use the matching release from the parent of the reviewed project. Supply a temporary Cloudflare token to inspect the inventory.
+
+```sh
+npx @terroir-infra/cli@0.0.1 teardown-plan ./platform
+```
+
+This produces a manual removal plan. Pause other writers, verify the resource IDs and confirm that state, audit history, receipts and keys are safely retained before removing anything. Keep Access in place until the public hostname is detached. Never delete an account's shared store. Revoke temporary credentials after inspection.

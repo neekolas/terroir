@@ -1,9 +1,10 @@
 ---
-title: Migrate bootstrap state
+title: Legacy bootstrap migration
+pagefind: false
 description: Move the first local state into platform-bootstrap, prove the copy and verify a zero-change remote run before enabling GitHub.
 ---
 
-Use this once, after [installing on Cloudflare](/start/install/). The destination is the original, empty `platform-bootstrap` workspace. If you already migrated, [verify the existing workspace](/operations/recovery/#verify-an-existing-bootstrap-workspace) after [recovery](/operations/recovery/) or an [upgrade](/operations/upgrade/).
+Only a [legacy installation](/operations/legacy/) needs a one-time migration. Set `legacy_cli` to the absolute path of its original CLI. The destination is the original, empty `platform-bootstrap` workspace. If you already migrated, [verify the existing workspace](/operations/legacy-owner/) after [recovery](/operations/recovery/) or an [upgrade](/operations/legacy-upgrade/).
 
 ## 1. Stop other writers
 
@@ -13,7 +14,7 @@ Keep jobs, schedules and other operators out of the workspace through verificati
 umask 077
 platform="$HOME/platform-infra"
 unset CLOUDFLARE_API_TOKEN TF_CLI_CONFIG_FILE TF_WORKSPACE TF_DATA_DIR
-npx @terroir-infra/cli@0.0.1 status "$platform"
+"$legacy_cli" status "$platform"
 ```
 
 Expect `applied`. Confirm you revoked the temporary Cloudflare operator token at its issuer. Keep the original state and all private receipts intact.
@@ -23,7 +24,7 @@ Expect `applied`. Confirm you revoked the temporary Cloudflare operator token at
 If Terraform prompts for a new login, sign in through Access as the organization owner. On **Connect Terraform CLI?**, note the public label, such as `Terraform CLI · 12AB-34CD-56EF`, before choosing **Authorize CLI**. You will use it to revoke this login later.
 
 ```sh
-npx @terroir-infra/cli@0.0.1 cutover "$platform"
+"$legacy_cli" cutover "$platform"
 ```
 
 The installer keeps this login under `$platform.private`. That directory and its `.terraform.d` directory must have mode `0700`. The credentials file must have mode `0600`.
@@ -37,8 +38,8 @@ Review Terraform's migration prompt. Accept only the expected local copy into th
 Cutover runs verification automatically. Repeat it immediately while the initial copy is still the only version.
 
 ```sh
-npx @terroir-infra/cli@0.0.1 verify "$platform"
-npx @terroir-infra/cli@0.0.1 status "$platform"
+"$legacy_cli" verify "$platform"
+"$legacy_cli" status "$platform"
 ```
 
 Expect a managed installation and an online service. Terraform 1.17.3 gives the empty destination a new lineage at serial 1. The installer requires one finalized version with its recovery marker published. It compares state contents, allowing the new identity and unordered check maps. The private `migration.json` records both lineages, serials and SHA-256 digests plus the cloud version ID.
@@ -54,7 +55,7 @@ Keep writers stopped. Compare the local backup, backend configuration and remote
 
 ```sh
 HOME="$platform.private" terraform -chdir="$platform" init -lockfile=readonly
-npx @terroir-infra/cli@0.0.1 verify "$platform"
+"$legacy_cli" verify "$platform"
 ```
 :::
 
@@ -78,10 +79,10 @@ Preserve the initialized `$platform/.terraform` locally. Keep independent seed e
 1. Commit only the reviewed generated root to a dedicated repository. Protect `main`, workflow changes and the deployment environment. Keep the push job disabled.
 2. Uncomment the `main` rule inside `local.bootstrap_github` in `workspaces.tf` and fill it in with the repository, numeric repository and owner IDs, workflow filename and environment. Follow the [GitHub OIDC guide](/runs/github/). Review and merge this change.
 3. From the reviewed revision in the operator root, repeat the remote `apply` above. Expect only the `platform-bootstrap/main` queue grant. Review the linked plan and approve that exact change as the organization owner in Terroir.
-4. Repeat `apply` once more. Require zero changes before enabling the protected push job. Verify its first plan also shows zero changes. [Revoke the isolated owner login](/operations/recovery/#revoke-the-isolated-login) when done.
+4. Repeat `apply` once more. Require zero changes before enabling the protected push job. Verify its first plan also shows zero changes. [Revoke the isolated owner login](/operations/legacy-owner/#revoke-the-isolated-login) when done.
 
 The job publishes a plan and run link, then exits. An owner approves changes in Terroir. Keep PR trust, speculative runs, unattended triggers and auto-apply disabled for this workspace.
 
 For later changes to team or organization tokens, the owner must select **Allow this apply to manage team and organization tokens** on that run. Leave it clear for other changes. Treat state as a secret because the provider stores issued tokens there.
 
-Follow the [upgrade procedure](/operations/upgrade/) to deploy new code or activate Worker settings.
+Follow the [upgrade procedure](/operations/legacy-upgrade/) to deploy new code or activate Worker settings.

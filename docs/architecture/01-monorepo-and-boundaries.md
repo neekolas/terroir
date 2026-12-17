@@ -25,7 +25,7 @@ Keep all six core packages portable. [Oxlint](../../.oxlintrc.json) rejects `@cl
 
 Use Node 24.22.1, pnpm 10.33.4 and `pnpm install --frozen-lockfile`. The [root scripts](../../package.json) and [lockfile](../../pnpm-lock.yaml) select TypeScript 5.9.3, `cf` 1.1.0, Vite 8.4.4, `@cloudflare/vite-plugin` 2.1.1 and local `workerd` 1.20261210.1. Both Worker configs set compatibility date `2026-12-16`.
 
-The [bootstrap root](../../infra/bootstrap/main.tf) pins Terraform 1.17.3, TFE 0.84.0, Cloudflare 5.30.0 and REST API 2.0.1. The [container installer](../../containers/tf-runner/install.sh) accepts only Terraform 1.17.3 on Linux amd64 and verifies the signed checksums and archive. Qualify each new release, update admission and runner checks together, and rebuild the image when its installer changes.
+The [bootstrap root](../../tools/bootstrap/scaffold-template.ts) pins Terraform 1.17.3, TFE 0.84.0 and REST API 2.0.1. The [container installer](../../containers/tf-runner/install.sh) accepts only Terraform 1.17.3 on Linux amd64 and verifies the signed checksums and archive. Qualify each new release, update admission and runner checks together, and rebuild the image when its installer changes.
 
 | Command from the repository root | What it exercises |
 | --- | --- |
@@ -41,7 +41,7 @@ The launcher filters common environment credentials. Local providers still run d
 
 ## Worker configuration and generated output
 
-Edit the [control-plane config](../../apps/control-plane/cloudflare.config.ts) or [gateway config](../../apps/oidc-gateway/cloudflare.config.ts). Both use `cf/config`. The [control-plane Vite config](../../apps/control-plane/vite.config.ts) takes the [web build](../../apps/web/vite.config.ts) from `apps/web/dist/client`. API, discovery, OAuth, signed, internal and WebSocket paths run the Worker before the SPA fallback. Check a new path against the [Access application rules](../../infra/bootstrap/modules/terroir-cloudflare/access.tf) as well as the Worker route list.
+Edit the [control-plane config](../../apps/control-plane/cloudflare.config.ts) or [gateway config](../../apps/oidc-gateway/cloudflare.config.ts). Both use `cf/config`. The [control-plane Vite config](../../apps/control-plane/vite.config.ts) takes the [web build](../../apps/web/vite.config.ts) from `apps/web/dist/client`. API, discovery, OAuth, signed, internal and WebSocket paths run the Worker before the SPA fallback. Check a new path against the [Access application rules](09-implementation-contracts.md#access-streams-and-protocol-r13r15-r30r39) as well as the Worker route list.
 
 The plugin generates per-app `.cloudflare/types/index.d.ts` and build output under `.cloudflare/output/v1/`. Inspect `config.json` for build mode and the generated `worker.config.json` for bindings. Production container output also has `container.config.json`. Keep these generated files out of Git. The control plane declares its own [Env](../../apps/control-plane/src/platform.ts) and the gateway declares its own [Env](../../apps/oidc-gateway/src/index.ts). The root TypeScript check does not compare them against the generated files. Update the config, runtime type, entrypoint exports and consumers as one change.
 
@@ -53,7 +53,7 @@ The plugin generates per-app `.cloudflare/types/index.d.ts` and build output und
 | `RUN_WORKFLOW` | One RunWorkflow dispatches a phase by run ID, phase and receipt ID. RunDO persists approval and reconciles results by alarm. A separate [minute trigger](../../apps/control-plane/src/automation.ts) checks due schedules. |
 | `DB` | D1 directory, identity and configuration. Bind the database name and UUID. Use the [schema migrations](../../apps/control-plane/migrations/). Authorization reads start at the primary even with read replication enabled. |
 | `STATE_BUCKET`, `ARTIFACTS_BUCKET`, `AUDIT_BUCKET` | Separate R2 stores for state and recovery evidence, run artifacts, and audit history. `STATE_BUCKET_NAME` participates in authenticated object identity. |
-| `PQ_KEK_PRIV_V1`, `SIGNED_URL_HMAC_SECRET`, `BOOTSTRAP_TOKEN_HASH`, `BOOTSTRAP_TOKEN_EXPIRES_AT` | Production binds the escrowed seed through Secrets Store. The installer supplies the signing secret and temporary bootstrap credential metadata as Worker secrets on initial deployment. |
+| `PQ_KEK_PRIV_V1`, `SIGNED_URL_HMAC_SECRET` | Secrets Store binds the recovery seed and a distinct link signing key. Only legacy setup uses `BOOTSTRAP_TOKEN_HASH` and `BOOTSTRAP_TOKEN_EXPIRES_AT`. |
 | `OIDC_GATEWAY` | Private RPC to the gateway Worker. The control plane exports `GatewayAuthority` for the return authorization check. |
 
 Production attaches the `runner` image to RunnerDO using `schedulingPolicy: "durable-object"`. RunnerDO uses a separate address for each run and phase. The [attempt reducer](../../packages/runner-port/src/attempt.ts) records dispatch before sending the command. On a lost response, inspect that receipt. A second apply could repeat a real infrastructure change.
@@ -66,6 +66,6 @@ Development and test mode use a loopback HTTPS origin, local key material, a loc
 
 ## Deployment ownership
 
-Terraform provisions resources, Access and the custom domain. Its [binding output](../../infra/bootstrap/modules/terroir-cloudflare/main.tf) feeds the [installer](../../tools/bootstrap/index.ts), which checks the installation identity, applies D1 migrations and deploys code with `cf` in production mode using `--no-provision`. Both Workers disable workers.dev and preview URLs. A change to the Terraform manifest requires a separate gateway deployment.
+The [installer](../../apps/docs/src/content/docs/start/install.md) provisions storage, Access and the custom domain. It checks the installation identity, applies D1 migrations and deploys Worker code. Both Workers disable workers.dev and preview URLs. A change to the Terraform manifest requires a separate gateway deployment.
 
-[Drain writers](../../apps/control-plane/MAINTENANCE.md) before changing either Worker or the image. Keep the same maintenance revision through verification. A running container can [keep its original image](https://developers.cloudflare.com/containers/configuration/scheduling-policy/) while a Worker update changes the API it needs to finish. Use the [release procedure](../../infra/bootstrap/README.md#deploy-a-release-or-gateway-change) with a separate deployment credential. Bootstrap plan code can read the infrastructure token in state. Keep the deployment token out of that workspace.
+[Drain writers](../../apps/control-plane/MAINTENANCE.md) before changing either Worker or the image. Keep the same maintenance revision through verification. A running container can [keep its original image](https://developers.cloudflare.com/containers/configuration/scheduling-policy/) while a Worker update changes the API it needs to finish. Use the [release procedure](../../apps/docs/src/content/docs/operations/upgrade.md) with a separate deployment credential. Legacy bootstrap plan code can read the infrastructure token in state. Keep the deployment token out of that workspace.

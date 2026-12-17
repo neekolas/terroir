@@ -110,8 +110,8 @@ A base repository ID alone cannot prove the source branch belongs to a trusted c
 
 ### Platform bootstrap
 
-Use only the protected push job in the **platform repository**. After [verifying the first remote run](/start/migrate/), uncomment the `main` entry in `local.bootstrap_github` in `workspaces.tf`. Use the platform repository’s IDs and workflow filename. Keep the workflow disabled until an owner approves this configuration and verifies a clean run.
+Use only the protected push job in the **platform repository**. After [the first remote run](/start/install/), replace the empty `bootstrap_github` map in `workspaces.tf` with the example below and uncomment the `main` entry. Use the platform repository’s IDs and workflow filename. Keep the workflow disabled until an owner approves this configuration and verifies a clean run.
 
 <Code code={bootstrapRule} lang="hcl" title="workspaces.tf · inside locals" />
 
-Bootstrap permits only the queue rule. Speculative PR plans and automatic apply are disabled. Merged plan code can read Cloudflare write credentials from state before the owner approves the apply. See [trust boundaries](/reference/trust/).
+Bootstrap permits only the queue rule. Speculative PR plans and automatic apply are disabled. Merged plan code can read any secrets in state before the owner approves the apply. Legacy state also includes a Cloudflare write token. See [trust boundaries](/reference/trust/).

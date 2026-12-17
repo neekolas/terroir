@@ -1,35 +1,31 @@
 # 07 — Self-hosting and Terraform provider coverage
 
-Use the [installation guide](../../infra/bootstrap/README.md) for commands and recovery. This chapter explains what the generated root manages and which parts of `hashicorp/tfe` belong in the v1 acceptance suite. The [implementation contracts](09-implementation-contracts.md) and [stock client behavior](../research/terraform-client-contract.md) govern v1.
+Use the [installation guide](../../apps/docs/src/content/docs/start/install.md) for commands. The [implementation contracts](09-implementation-contracts.md) and [stock client behavior](../research/terraform-client-contract.md) govern v1.
 
 ## 1. Deployment responsibilities
 
 | Owner | Resources and operations |
 | --- | --- |
-| [Infrastructure root](../../infra/bootstrap/main.tf) | A single organization, its hostname and owner, Access policy, storage and an infrastructure token. The root pins Terraform 1.17.3, Cloudflare 5.30.0, TFE 0.84.0 and REST API 2.0.1. |
-| [Cloudflare module](../../infra/bootstrap/modules/terroir-cloudflare/main.tf) | D1 directory, R2 buckets for state, artifacts and audit, Secrets Store and [Access applications](../../infra/bootstrap/modules/terroir-cloudflare/access.tf). The [custom domain](../../infra/bootstrap/domain.tf) attaches after the Worker is ready. |
-| [Installer](../../tools/bootstrap/index.ts) | Generate the root and private receipts. Seed the encryption key, run schema migrations, deploy Workers and the runner, check the public routes, revoke temporary access and verify migration. |
-| [Organization and bootstrap resources](../../infra/bootstrap/org.tf) | Import the installed organization. Keep the reserved project, workspace settings and write-only variable separate. Publish the bootstrap workspace ID and gateway manifest. |
-| [Tenant resources](../../infra/examples/small-org.tf.example) | Declare projects and teams with the TFE provider. Attach grants, variables and triggers by ID. Each workspace can define its own trust and drift checks. |
-| [Release root](../../infra/bootstrap/release/) | Optional separate Worker deploy token. Keep this state and credential outside the bootstrap workspace. Drain before changing Workers or the runner. |
+| [Installer](../../apps/cli/src/cli.ts) | Account discovery, storage, Access policy, hostname, migrations, secrets bindings, Workers, runner and gateway. Use temporary deployment credentials and keep them outside Terraform. |
+| Terroir | Initial organization, owner and reserved project and workspace. Restrict initial execution to the owner and the admitted bootstrap run. Publish encrypted state and recovery evidence before releasing the next writer. |
+| [Generated root](../../tools/bootstrap/scaffold-template.ts) | Import the organization. Read the reserved workspace as a data source. Publish its ID and the gateway manifest. Pin Terraform 1.17.3, TFE 0.84.0 and REST API 2.0.1. |
+| [Organization configuration](../../infra/examples/small-org.tf.example) | Declare projects, workspaces, teams, grants, variables, schedules and triggers. Add repository rules after the initial verification. |
 
-The installer sends the escrowed 32-byte X-Wing seed directly to Secrets Store. Keep it out of Git and Terraform state. The Cloudflare **infrastructure token is in bootstrap state**. Anyone who controls merged bootstrap plan code can read it before an owner approves the apply. Restrict merges, providers, workflows and state readers accordingly.
+The installer stores the 32-byte X-Wing seed and a distinct download link signing secret in Cloudflare Secrets Store. Permanent installs verify an independent seed copy through a [recovery vault](../../apps/docs/src/content/docs/reference/setup.md). A Cloudflare-only trial cannot satisfy this recovery requirement.
 
-State and audit history remain indefinitely. Closed-run logs and plans expire after 30 days by default. Preserve active and recovery references even after that deadline. The request limit defaults to 95 MiB including encoding overhead. Raise it only after verifying every hop.
+State and audit history remain indefinitely. Closed-run logs and plans expire after 30 days by default. Preserve active and recovery references. The default request limit is 95 MiB including encoding overhead.
 
 ## 2. Generated Terraform root
 
-Run `npx @terroir-infra/cli@0.0.1 init <directory>` with a verified release. The generated root contains the [installation inputs](../../infra/bootstrap/installation.auto.tfvars.example) and local modules. Keep the private sibling directory separate. The installer adds the domain and organization configuration in stages, then switches to the cloud backend during cutover.
+`init` generates the complete project offline. Keep `terroir.json`, `terroir.lock.json`, `AGENTS.md`, the provider lock, generated root and bundled modules in the protected repository. Only Terraform inputs go into the uploaded configuration. Keep operator resources in `workspaces.tf` or separate files.
 
-The first infrastructure apply pins the [installation identity](../../infra/bootstrap/README.md#choose-the-installation-identity) in Terraform's built-in `terraform_data` resource. Its replacement triggers feed the Cloudflare module, so an owner change would require destroying a protected resource before Access can change. The guard migrates with the state. The installer also checks the five Worker settings against the seed during the domain and organization plans. After cutover, an approved apply may update these settings and a release activates them.
-
-These checks guard against operator error. A privileged author can remove the guard or use the infrastructure token directly. Keep configuration and state changes under review. The Worker recognizes one owner email. [Ownership handoff](../../infra/bootstrap/README.md#hand-over-ownership) requires proving the destination before retiring the source.
+`install` uses the selected account and hostname. After deployment, the verified owner admits the first remote plan. The resulting state is already in the target workspace. Use `apply` for later changes. Reconcile interruptions against the [installation state machine](10-state-machines.md#installation-and-upgrade). Never infer resource ownership from a name.
 
 ### 2.1 Compose resources by reference
 
 The running service already has an organization. An [import block](https://developer.hashicorp.com/terraform/language/block/import) binds it to `tfe_organization.this` by name at the first organization apply. Its name and owner match the pinned installation inputs. The provider's defaults for password authentication, force deletion and speculative plan management do not represent controls on this service. The resource ignores those three fields and prevents destruction.
 
-Add resources in individual `.tf` files alongside `org.tf` at the [organization step](../../infra/bootstrap/README.md#provision-the-service). Give each workspace its own `tfe_workspace` and `tfe_workspace_settings` resources as in the [complete example](../../infra/examples/small-org.tf.example).
+Add resources in individual `.tf` files alongside `org.tf` during [initialization](../../apps/docs/src/content/docs/start/organization.mdx). Give each workspace its own `tfe_workspace` and `tfe_workspace_settings` resources as in the [complete example](../../infra/examples/small-org.tf.example).
 
 ```hcl
 resource "tfe_project" "network" {
@@ -77,9 +73,9 @@ The administrator decides who can run code with state and secrets. Follow the [A
 
 ### 2.3 Credential lifetimes
 
-The day-zero bearer expires after two hours and is revoked after initial setup. After cutover, the runner injects a new management token into the ephemeral `management_token` provider input for each approved bootstrap phase. The plan can read. An owner-approved apply can make allowlisted changes. Token administration needs explicit authority. Ordinary run credentials never acquire this scope.
+From the first remote run, the runner injects a new management token into the ephemeral `management_token` provider input for each approved bootstrap phase. The plan can read. An owner-approved apply can make allowlisted changes. Token administration needs explicit authority. Ordinary run credentials never acquire this scope.
 
-The long-lived Cloudflare infrastructure token is a separate credential. The template passes it to the bootstrap workspace using `tfe_variable.value_wo`. That write-only argument does not remove the original token resource from bootstrap state. Use the [operator procedure](../../infra/bootstrap/README.md#replace-an-infrastructure-token) to replace it.
+Only legacy roots retain a long-lived Cloudflare infrastructure token. The legacy template passes it to the bootstrap workspace using `tfe_variable.value_wo`. That write-only argument does not remove the original token resource from bootstrap state. Use the [operator procedure](../../infra/bootstrap/README.md#replace-an-infrastructure-token) to replace it.
 
 ## 3. Official `hashicorp/tfe` provider inventory
 
@@ -133,7 +129,7 @@ Create trust in a **separate, trusted IAM root** using the [AWS](../../infra/boo
 
 1. Copy the approved phases from each `grants` output into a [workspace grant module](../../infra/examples/cloud-grant.tf.example). Combine AWS and GCP under each phase when needed. Omit a phase to deny access. Set `local.gateway_grants` in `workspaces.tf` from the [workspace outputs](../../infra/examples/README.md#grant-access-to-a-cloud-provider).
 2. Inspect `gateway_manifest`. Audiences bind the organization, project, workspace and phase. Spaces in project names become dots in the audience only. Workspace environment variables such as `TFC_AWS_PLAN_ROLE_ARN` cannot select a gateway destination.
-3. Drain, revoke existing grants and [deploy the gateway](../../infra/bootstrap/README.md#deploy-a-release-or-gateway-change) separately. Verify the digest and complete a live exchange for each grant before enabling it. Repeat after a move or rename that changes identity. A Terraform apply alone cannot update the deployed bindings.
+3. Drain, revoke existing grants and [deploy the gateway](../../apps/docs/src/content/docs/operations/upgrade.md) separately. Verify the digest and complete a live exchange for each grant before enabling it. Repeat after a move or rename that changes identity. A Terraform apply alone cannot update the deployed bindings.
 
 The gateway exchanges Cloudflare's managed token. The runner receives short-lived provider credentials and a local refresh endpoint. Verify refresh with the stock providers before claiming live compatibility.
 
@@ -157,6 +153,6 @@ The reserved `platform-bootstrap` workspace cannot be a sharing producer. Pass n
 
 ## 5. Installation, upgrade and recovery
 
-Follow the [installer transitions](../../infra/bootstrap/README.md#installer-transitions). Start with local state, escrow the seed, deploy and probe, then configure the organization. Cut over once to an empty destination. Keep the protected backup until the remote head, authenticated recovery marker, offline recovery and a zero-change normal plan are verified.
+Follow the [installer transitions](10-state-machines.md#installation-and-upgrade). Check the published head, recovery marker and zero-change second run. Only [legacy installations](../../infra/bootstrap/README.md#installer-transitions) migrate local state. Preserve their private receipts, signing pins, escrow and original upgrade procedure.
 
-Before an upgrade, [drain active writers](../../apps/control-plane/MAINTENANCE.md). For lockout, follow the [offline recovery runbook](../../infra/bootstrap/README.md#lockout). Preserve the immutable source and reconcile the destination under a lock. If an interrupted apply might have changed infrastructure, preserve the evidence and require the [warned retry decision](09-implementation-contracts.md#state-and-runner-safety-r01r12-r25r26-r29).
+Before an upgrade, [drain active writers](../../apps/control-plane/MAINTENANCE.md). For lockout, follow the [offline recovery runbook](../../apps/docs/src/content/docs/operations/backup.md). Preserve the immutable source and reconcile the destination under a lock. If an interrupted apply might have changed infrastructure, preserve the evidence and require the [warned retry decision](09-implementation-contracts.md#state-and-runner-safety-r01r12-r25r26-r29).

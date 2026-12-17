@@ -17,7 +17,7 @@ The [runs API](../../apps/control-plane/src/runs.ts) accepts an explicit configu
 | Speculative or `plan-only` | `plan` and workspace policy for client requests | Reads a pinned snapshot outside the writer queue. Success ends in `planned_and_finished`. |
 | Ordinary run | `queue`, plus `apply` for automatic approval | Joins FIFO. If apply is needed, transfer the plan's position to the apply receipt and close the old receipt. The workspace reserves the writer through review and returns the same decision deadline on replay. |
 | `save-plan` | `queue`, then `apply` to confirm | Plans outside FIFO, releases its slot and parks as `planned_and_saved`. Confirmation joins FIFO and must pass the checks again. |
-| Bootstrap after cutover | `queue` on merge, then an organization owner acting as a user | No speculative runs, automation or auto-apply. Publish the run link and end the GitHub job. The owner decides in Terroir. |
+| Bootstrap after installation | `queue` on merge, then an organization owner acting as a user | No speculative runs, automation or auto-apply. Publish the run link and end the GitHub job. The owner decides in Terroir. |
 
 [WorkspaceDO admission](../../apps/control-plane/src/state/admission.ts) grants the first eligible writer only when locks, publication, recovery and the maintenance gate permit it. Dispatch checks the live grant, generation and head again inside the actor. Waiting and granted rows can expire. A dispatched writer requires explicit settlement. The first delivery must be less than 65 days old. Closed receipts stay as tombstones for at least 66 days.
 
@@ -89,7 +89,7 @@ The runner writes `zzzz_terroir_override.tf.json` to clear the cloud block and s
 * The phase token is scoped to the run, workspace, receipt and expiry. The [executor relay](../../containers/tf-runner/src/relay.ts) additionally presents a daemon secret for artifacts, logs and preflight. The relay supplies no R2 credentials or encryption keys.
 * The runner writes host-specific provider credentials to `~/.terraform.d/credentials.tfrc.json` in a disposable home for approved output reads. Bootstrap receives a separate [management credential](../../apps/control-plane/src/identity/credentials.ts) through that file and the sensitive, ephemeral `management_token` input. Plan has read access. Owner-approved apply has allowlisted writes. RunDO revokes this credential at phase end.
 * Enabled [cloud credentials](../../containers/tf-runner/src/credentials.ts) use a loopback AWS container credential endpoint or GCP metadata endpoint. The gateway keeps the managed OIDC assertion out of the container. The runner receives exchanged credentials. Already issued credentials may remain valid until expiry.
-* Terraform code and providers can read their inputs and reach the network. **Trusted merged bootstrap code can read account write tokens from state during planning.** Approval controls when Terroir starts apply. Protect the code allowed to plan.
+* Terraform code and providers can read their inputs and reach the network. **Trusted merged bootstrap code can read secrets from state during planning.** Approval controls when Terroir starts apply. Protect the code allowed to plan.
 
 ### Commands and artifacts
 

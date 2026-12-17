@@ -14,7 +14,18 @@ This is the implementation map. [Chapter 09](09-implementation-contracts.md) def
 
 ## Installation and upgrade
 
-The [installer](../../tools/bootstrap/lifecycle.ts) derives the phase from the backend, configuration, local state and private receipts. Conflicting evidence requires inspection. The [service](../../apps/control-plane/src/upgrade.ts) owns the live maintenance revision and upgrade. The [CLI journal](../../tools/bootstrap/upgrade.ts) records external deployment progress and the reviewed plan.
+[New installations](../../apps/docs/src/content/docs/start/install.md) have a cloud backend from initialization. On every resume compare the target, release and configuration with durable evidence. A local file alone cannot prove a remote write.
+
+| Installation transition | Required evidence |
+| --- | --- |
+| New → prepared | Nonsecret target and release lock, generated Terraform project |
+| Prepared → provisioning | Account, zone and owner reviewed, temporary deployment grant, confirmed preview |
+| Provisioning → deployed | Identified resources and vault bindings, key fingerprint, protected hostname and working machine paths |
+| Deployed → first run | Verified owner, reserved workspace, empty initial head, pinned configuration and admission record |
+| First run → verifying | Owner-approved apply, committed state, published marker, unlocked workspace |
+| Verifying → managed | Clean normal remote run for the approved configuration |
+
+A lost response resumes the original operation. Preserve uncertain receipts and partial checkpoints for explicit recovery. [Legacy installations](../../apps/docs/src/content/docs/operations/legacy.md) retain their local backend and private receipts until their original cutover. The [service](../../apps/control-plane/src/upgrade.ts) owns the live maintenance revision and upgrade.
 
 | Transition | Required evidence |
 | --- | --- |
@@ -213,7 +224,7 @@ The provider treats one missing-configuration error as a successful destroy. A [
 * [CI](../../apps/control-plane/src/identity/trust.ts) verifies the GitHub proof and [matches policy](../../packages/oidc/src/index.ts) before issuing a credential. The same transaction consumes the JTI and writes the token hash. A lost batch acknowledgement leaves the audit intent open and returns 503. Only an acknowledged duplicate returns a replay denial. A new exchange requires fresh proof. A parked run can outlive a job. Authorization still depends on the live subject, rule revision and workspace. Job completion never approves a run.
 * [Bootstrap apply](../../apps/control-plane/src/runs/actor.ts) goes from owner-approved to dispatched with management disabled. After initialization the authenticated runner rechecks the source rule, grant and pins, then activates management for that exact receipt. Until closure the provider rechecks the owner and scope. This allows the approved apply to update its own queue rule. A new job or plan still needs a live match. See [continuation checks](05-auth-rbac-and-oidc.md#65-revocation-and-live-views).
 * [Gateway](../../apps/control-plane/src/gateway/grants.ts) goes from disabled to a reserved epoch with null digest, then enabled only after a successful exchange against the deployed manifest. A changed digest is stale. Revocation or a workspace move deletes the epoch. A stale probe cannot reactivate it. Check the pinned epoch and live receipt at issue and refresh. Revocation cannot recall an already exchanged cloud credential.
-* [Installation](../../infra/bootstrap/README.md) moves from local provisioning and escrow to deployment, domain attachment, organization setup, day-zero revocation and verified migration. The state backup and server receipts govern recovery. Never recreate bootstrap authority to retry a failed acknowledgement. Post-cutover management credentials exist only for the authorized bootstrap phase.
+* [Installation](../../apps/docs/src/content/docs/start/install.md) starts with remote state. Never recreate an initial run to retry a failed acknowledgement. Management credentials exist only for the authorized bootstrap phase.
 * [Audit](../../apps/control-plane/src/events.ts) stores mutation intent before calling the handler. Completion moves the intent to pending in one transaction. After five minutes a stranded intent records an unknown outcome. Run decisions use a durable run outbox. Seal a fixed batch before archiving it and its stable-ID receipts. Delete pending rows only once the archive exists. Replays check pending rows and archived receipts.
 
 ## Live views

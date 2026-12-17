@@ -12,7 +12,7 @@ description: Check the qualified CLI and provider versions, supported operations
 | Terraform 1.17.3 | Stock CLI with `cloud {}`, login, initialization, local and remote execution, state operations, output, saved plans, apply and destroy. |
 | `hashicorp/tfe` 0.84.0 | [Organization import and Terraform resources](/workspaces/provider/), teams, team grants, variables, output consumers and triggers. |
 | `go-tfe` 1.112.0 | Selected API scenarios including directories, runs, state, locks and output access. |
-| `cloudflare/cloudflare` 5.30.0 and `Mastercard/restapi` 2.0.1 | Pinned by the installer for Cloudflare infrastructure and Terroir administration. |
+| `Mastercard/restapi` 2.0.1 | Terroir administration. Only the legacy infrastructure root pins `cloudflare/cloudflare` 5.30.0. |
 
 Use the pinned versions first. The current workspace template and installer select Terraform 1.17.3. Qualify other stable releases with the same workflows before switching. OpenTofu, private registries, VCS webhooks, external agent pools, policy checks and run tasks are outside this release.
 
@@ -32,7 +32,7 @@ Terroir serves **one organization per installation**. The organization exists at
 | State and audit history | Retained indefinitely |
 | Closed-run logs and plan artifacts | 30 days, configurable. Active and recovery references remain protected. |
 
-See the [installation inputs](https://github.com/neekolas/terroir/blob/main/infra/bootstrap/installation.auto.tfvars.example) and [credential lifetimes](/reference/trust/).
+See the [installer reference](/reference/cli/) and [credential lifetimes](/reference/trust/).
 
 ## Upstream results
 
@@ -58,8 +58,8 @@ The deployment used the Cloudflare CLI to provision infrastructure. The bootstra
 
 ## What still needs a live check
 
-- **Release and upgrade.** Verify a signed npm installation, the maintenance window, owner approval and resumption after an interruption against a real deployment. The earlier Cloudflare checks predate the versioned CLI.
-- **Owner sign-in and self-management.** Complete the managed installation on a dedicated deployment. Sign in through Access, transfer the initial local state and approve the first platform change. The local rehearsal used stock providers and a simulated Cloudflare API. It also replaced a disabled infrastructure token and verified clean plans before and after retiring the old binding.
+- **Release and upgrade.** Verify a published npm installation, image transfer into the customer registry without Docker, the maintenance window, owner approval and resumption after an interruption against a real deployment. The earlier Cloudflare checks predate the versioned CLI.
+- **Owner sign-in and self-management.** Complete the managed installation on a dedicated deployment. Verify vault recovery, Access sign-in, first remote approval and a clean second run. Resume from a fresh clone with a new credential. Earlier tests of a local backend and token replacement covered the legacy installer.
 - **Cloud identities.** Verify exchange, scope, refresh and revocation on dedicated AWS and Google Cloud targets. A Cloudflare-managed proof and provider refresh with simulated responses have separate evidence.
 
 See the [validation record](https://github.com/neekolas/terroir/blob/main/docs/sprint/validation.md) for revisions, exclusions and the [provider inventory](https://github.com/neekolas/terroir/blob/main/docs/architecture/07-bootstrap-and-terraform-module.md#3-official-hashicorptfe-provider-inventory) for individual resources.

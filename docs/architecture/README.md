@@ -55,13 +55,14 @@ flowchart TB
 | ADR-7 · Identity | [Access, OAuth, RBAC and cloud credentials](05-auth-rbac-and-oidc.md) distinguish browser assertions, human and service bearers, GitHub proofs, run authority and provider sessions. Only the private gateway mints managed identity tokens. |
 | ADR-8 · Browser | [The React application](06-frontend-sync-bootstrap-and-testing.md) reads authorized HTTP snapshots. The organization socket invalidates them. Each log stream has a separate byte cursor and permission check. |
 | ADR-9 · Boundaries | [Workspace layout](01-monorepo-and-boundaries.md) separates six portable TypeScript packages from Cloudflare and Node adapters. Use the frozen lock and isolated local lanes. |
-| ADR-10 · Repository automation | [GitHub Actions](08-github-actions-and-inbound-oidc.md) exchange a signed proof for scoped authority. Repository administrators decide which authors and code can run. Protect merged bootstrap code as a reader of account credentials. |
+| ADR-10 · Repository automation | [GitHub Actions](08-github-actions-and-inbound-oidc.md) exchange a signed proof for scoped authority. Repository administrators decide which authors and code can run. Protect merged bootstrap code as a reader of its state. |
+| ADR-11 · Installation | [The CLI](07-bootstrap-and-terraform-module.md) owns the hosting stack. Terraform manages the organization from its first remote run. Deployment credentials stay outside Terraform. |
 
 ## 3. Operator and engineering guides
 
 - [Versioned releases](11-versioned-releases.md) describes one version for the CLI, modules and service, with independent Action upgrades.
 - [Try the local setup](../../README.md#try-it-locally). Use only synthetic inputs on a trusted workstation.
-- [Install and migrate](07-bootstrap-and-terraform-module.md). Check [the operator procedure](../../infra/bootstrap/README.md) before issuing credentials, moving state or changing gateway configuration.
+- [Install and configure](07-bootstrap-and-terraform-module.md). Use the [quickstart](../../apps/docs/src/content/docs/start/install.md) and [operator manual](../../apps/docs/README.md).
 - [Verify a client change](../research/terraform-client-contract.md) against a pinned client. Record the selector and preserve upstream assertions.
 - [Drain an installation](../../apps/control-plane/MAINTENANCE.md) or [recover offline](../../apps/cli/README.md). Never infer the current writer or committed head from a filename.
 - [Work in parallel](../sprint/ways-of-working.md) and choose [tests](../sprint/testing.md) for the failure being prevented. The [original design review](../sprint/review.md) and [reference designs](../other-implementations/README.md) explain earlier alternatives.

@@ -26,7 +26,8 @@ Cloudflare Access protects the browser and the consent page for `terraform login
 | Credential | Lifetime and scope |
 | --- | --- |
 | Browser session | The generated Access application sets an eight-hour session. Group grants expire with the signed assertion. |
-| CLI or personal token | Up to 90 days. The CLI stores the token on the caller’s machine. Sign in again in the browser to refresh group grants. |
+| Terroir installer | Browser sign-in grants the Terroir CLI owner access for up to one hour, without team or organization token management. The CLI keeps this login in memory. |
+| Terraform CLI or personal token | Up to 90 days. `terraform login` stores the token on the caller’s machine. Sign in again in the browser to refresh group grants. |
 | Team or organization token | Two years by default. Set an explicit expiry. Team tokens inherit team grants. Organization tokens administer ordinary workspaces. |
 | [GitHub OIDC exchange](/runs/github/) | A Terroir token lasts 60 to 900 seconds. The run action can request a fresh token. A queued run can outlive the job. |
 
@@ -42,16 +43,16 @@ The gateway requests 15 minutes from AWS and one hour from Google. Revocation st
 
 ## Why bootstrap needs stricter controls
 
-The [installer](/start/install/) revokes its two-hour Terroir credential after organization setup. After cutover, each phase of a `platform-bootstrap` run receives a separate management token. It works only during that phase. The plan has read-only access to Terroir configuration. An [owner-approved apply](/runs/approvals/) can write to approved management endpoints. Managing team and organization tokens requires explicit permission on that approval.
+During [installation](/start/install/) the owner submits one initial configuration for the reserved `platform-bootstrap` workspace. Each phase of a bootstrap run receives a separate management token. It works only during that phase. The plan has read-only access to Terroir configuration. An [owner-approved apply](/runs/approvals/) can write to approved management endpoints. Managing team and organization tokens requires explicit permission on that approval.
 
 :::caution[Protect the merge itself]
-A separate, long-lived Cloudflare infrastructure token can change Access policies, D1 databases and R2 storage across the account. The bootstrap workspace receives it as a sensitive environment variable. The account token resource also stores it in bootstrap state. Merged plan code can use it before approval. Protect the branch, workflow and dependencies. Limit GitHub to queuing a plan on a protected push to `main`. The workspace rejects speculative plans and automatic applies.
+Bootstrap code can read any credentials in its own state. New installations keep Cloudflare deployment credentials out of Terraform. [Legacy installations](/operations/legacy/) still have a Cloudflare write credential in bootstrap state. Protect the branch, workflow and dependencies. Limit GitHub to queuing a plan on a protected push to `main`. The workspace rejects speculative plans and automatic applies.
 :::
 
 ## Who can upgrade the installation
 
-The owner starts [maintenance](/operations/upgrade/) with an isolated Terroir login. A separate Cloudflare deployment token stays on the operator machine. Only the admitted bootstrap run can plan and apply during the upgrade. Its Terraform configuration selects cloud destinations through the generated gateway manifest. The operator CLI deploys the private Worker from that manifest. Verify each new destination before enabling access.
+The owner starts [maintenance](/operations/upgrade/) with a Terroir login. The CLI uses separate temporary Cloudflare authority to deploy. Only the admitted bootstrap run can plan and apply during the upgrade. Its Terraform configuration selects cloud destinations through the generated gateway manifest. The operator CLI deploys the private Worker from that manifest. Verify each new destination before enabling access.
 
 ## Protect the recovery key
 
-Terroir encrypts hosted state in R2 with a separate key per object. Bucket access alone cannot decrypt it. The control plane uses the installation seed in Secrets Store to unwrap keys. Keep an independent offline copy of the seed separate from bucket credentials. [Rehearse recovery](/operations/backup/) with synthetic state before relying on it.
+Terroir encrypts hosted state in R2 with a separate key per object. Bucket access alone cannot decrypt it. The control plane uses the installation seed in Secrets Store to unwrap keys. Choose an [independent vault](/reference/setup/#choose-a-recovery-vault) and keep recovery access separate from bucket credentials. [Rehearse recovery](/operations/backup/) with synthetic state before relying on it.

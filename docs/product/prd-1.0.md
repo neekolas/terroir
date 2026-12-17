@@ -24,11 +24,13 @@ The [implementation contracts](../architecture/09-implementation-contracts.md) d
 
 ## 3. A usable installation
 
-Start on a trusted operator machine. The [installer](../../infra/bootstrap/README.md) must distinguish uninitialized, locally provisioned, deployed, domain-attached, configured, revoked and migrated installations. Resume from observed state and receipts after a lost response. Preserve the only good copy of the state until a migrated pull and a no-change plan verify the cutover.
+Use a pinned published CLI or a reviewed checkout. [Initialize](../../apps/docs/src/content/docs/start/install.md) a commit-ready Terraform project, edit the organization's resources and install. The CLI owns Cloudflare. Terroir owns the reserved workspace. Terraform manages the organization remotely from the first state write.
 
+- Support human and [agent operation](../../apps/docs/src/content/docs/start/agents.md). A preview identifies the target, release, uploaded files and changes. Deployment authorization and owner approval of a specific Terraform plan are distinct decisions. Resume from observed state and receipts. Never automatically retry an uncertain mutation.
+- Keep global secret values, owner sessions, deployment credentials, plans and Terraform state out of installer files and logs. Bind runtime keys through Cloudflare Secrets Store. Verify independent seed escrow before relying on the installation. Offer Cloudflare-only trials with an explicit warning about unrecoverable key loss.
 - Protect browser and OAuth consent paths with Cloudflare Access. Keep discovery and the exact machine routes in [chapter 09](../architecture/09-implementation-contracts.md#access-streams-and-protocol-r13r15-r30r39) reachable without an interactive login. Verify credentials at the service on every protected path.
-- Retire the day-zero credential. Use separate run and phase authority for management after cutover. Only an approved bootstrap apply with token-management scope or the authorized owner may mint team and organization tokens. Keep releases and infrastructure credentials separate.
-- **Merged bootstrap code can read Cloudflare write tokens in state during planning.** Keep the token resources in Terraform. Protect the merge, workflow and provider inputs accordingly. The owner approval gates the apply and cannot prevent code execution during planning.
+- Bind management authority to each live bootstrap phase, including the first run. Permit team and organization token changes only for authorized owners and explicitly delegated later applies. A deployment token must never enter bootstrap Terraform or its state.
+- Keep releases pinned by version and SHA-256. Preserve legacy installations' original backend, release identity and recovery procedure. Never implicitly convert a legacy installation or switch release source.
 - Support maintenance drain, interruption, lockout, authenticated offline export, repair, verification and teardown. Keep the root seed separate from storage access. Preserve independent evidence of the committed head. Never infer success from an upload or an object listing.
 
 ## 4. Product behavior
@@ -109,4 +111,4 @@ Make `⌘K` or `Ctrl+K` useful for navigation, workspaces, projects, run lookup,
 
 ## 6. Release requirements
 
-Use [milestone checks](../sprint/testing.md). Preserve upstream assertions and report original and adapted fixtures separately. Require the supported CLI and provider workflows, AWS and GCP live refresh, a clean isolated installation, migration, interruption, offline repair, a verified no-change plan and teardown. The approved isolated Cloudflare installation is sufficient. Measure a baseline with 100 workspaces, ten viewers, five concurrent plans and 50,000 lines. Wrong results and hangs block release. Timing alone sets no pass threshold.
+Use [milestone checks](../sprint/testing.md). Preserve upstream assertions and report original and adapted fixtures separately. Require the supported CLI and provider workflows, AWS and GCP live refresh, a clean isolated installation, first remote approval, fresh-clone resumption, interruption, offline repair, a verified no-change plan and teardown. The approved isolated Cloudflare installation is sufficient. Measure a baseline with 100 workspaces, ten viewers, five concurrent plans and 50,000 lines. Wrong results and hangs block release. Timing alone sets no pass threshold.

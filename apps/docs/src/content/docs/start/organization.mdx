@@ -23,13 +23,13 @@ The [installer](/start/install/) creates one organization when it starts the ser
 
 <Code code={installedOrg} lang="hcl" title="org.tf · excerpt" />
 
-The name and email come from `installation.auto.tfvars`. They must match the installation. The three ignored provider defaults concern authentication, forced deletion and speculative plan management. Terroir controls these through Access, permissions and run policy.
+The installer writes the organization name and owner email from `terroir.json` into `org.tf`. They must match the installation. The three ignored provider defaults concern authentication, forced deletion and speculative plan management. Terroir controls these through Access, permissions and run policy.
 
-The same root owns a separate `platform-bootstrap` project and workspace. Keep the account token, platform code and approval rights there. An organization owner approves platform changes.
+Terroir manages the reserved `platform-bootstrap` project and workspace. The generated root looks up that workspace by name. It receives temporary management access for each run phase. Only the owner can approve changes.
 
 ## The rest of the resources
 
-When [the domain is ready](/start/install/#5-configure-the-organization-and-revoke-setup-access), replace the default `workspaces.tf` with this example before running `org`. If you already have workspaces, copy only the new resource blocks. Keep your existing settings in `locals`.
+Choose `small-org` during [initialization](/start/install/) to generate this `workspaces.tf`. If you already have workspaces, copy only the new resource blocks. Keep your existing settings in `locals`.
 
 <Code code={sample} lang="hcl" title="workspaces.tf" />
 
@@ -43,6 +43,14 @@ The developers team starts empty. The production `read` preset includes state, w
 
 ## Check the result
 
-At the organization step, expect one import and 19 creates with this file. The default platform alone needs one import and four creates. Verify the organization name, projects and team grants before approving. After [moving the state](/start/migrate/), the first normal remote run should report zero changes.
+For a fresh install, check the organization import, projects, workspaces and team grants on the first plan. Terraform should never propose creating Cloudflare account tokens. Review the run as the owner. After apply, the installer checks for a clean second run.
+
+For later changes, edit the same root and submit it from the parent directory.
+
+```sh
+npx @terroir-infra/cli@0.0.1 apply ./platform
+```
+
+Check the linked run in Terroir and approve only the changes you intended. If interrupted, reopen that run. Running `apply` again can create a new run.
 
 For a single workspace with a protected GitHub workflow, see [Terraform resources](/workspaces/provider/).

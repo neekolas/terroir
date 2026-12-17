@@ -21,13 +21,12 @@ Open the command palette with `⌘K` or `Ctrl+K`. Use a run link or exact ID to 
 
 ## 2. From installation to recovery
 
-### Flow 1 · Install and transfer ownership
+### Flow 1 · Install and approve the first plan
 
-1. Start with a private working directory, a dedicated account or isolated namespace and a controlled hostname. Follow [the installer](../../infra/bootstrap/README.md). Generate a root, escrow the seed separately and record its fingerprint. Never commit local state, tokens, receipts or the seed.
-2. Provision infrastructure, load the seed, deploy the services and attach the domain. Run the external probe before sending credentials. Expect browser redirects, public discovery and a machine-readable denial for an invalid bearer. A redirect on a machine path is a configuration error.
-3. Configure the organization while the temporary credential is live. Verify that `platform-bootstrap` is remote, fixed in its project, and has no speculative plan or automatic apply. Revoke the initial platform and operator credentials. Reconcile any uncertain step from its receipt before resuming.
-4. Sign in as owner and migrate under a writer fence. Verify the migrated bytes and destination using the [cutover checks](../../infra/bootstrap/README.md#migrate-once). Request a normal remote run and expect zero changes. A plain speculative `terraform plan` is intentionally disabled here. Stop if the plan changes anything.
-5. Protect the repository before enabling a merge rule. Anyone able to change the merged configuration can run code with credentials held in bootstrap state. Only the organization owner can approve the resulting apply.
+1. Start with an unused hostname in a prepared account. Follow [the installer](../../apps/docs/src/content/docs/start/install.md). Choose the organization, owner, starter and recovery vault. Edit the resulting Terraform project or accept the starter.
+2. Review the deployment preview and approve Cloudflare changes. Temporary deployment access and vault access are separate from organization permissions. The installer creates runtime secrets, deploys the service, attaches the domain and checks Access. Revoke deployment authority at the issuer.
+3. The owner signs in and reviews the exact first plan. A [cloud agent](../../apps/docs/src/content/docs/start/agents.md) can hand off the updated nonsecret project. State goes directly into `platform-bootstrap`. Keep other automation off through publication and a clean second run.
+4. Preserve the project in a private, protected repository. For interruption, inspect `status` and return to the original install. For new configuration, run `apply` and approve the resulting run. Only an owner may approve bootstrap changes. Protect the merge because planning code can read state.
 
 **After a lockout**, fence writers independently. Identify the exact version and digest from external receipts and audit. Follow [offline recovery](../../apps/cli/README.md) with scoped read access and the escrowed seed. Stop on a missing marker, contradictory history or uncertain head. Work from a protected copy, repair under a lock and check a no-change plan before restoring access to writers.
 

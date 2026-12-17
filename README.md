@@ -57,17 +57,17 @@ Review the single addition and approve it. The output should read `Hello from Te
 
 ## Operate an installation
 
-Use the same release for the [Terroir CLI](apps/cli/README.md), Terraform modules and service. After the [manual release](docs/release.md) is published, start in a private directory on the operator machine. Pick an unused path outside any Git checkout. To pin a trusted release signing key independently, set `TERROIR_RELEASE_KEY_FILE` to its absolute public PEM path before initialization.
+Use an exact [published CLI release](docs/release.md) or [install from source](apps/docs/src/content/docs/start/source.md). Choose your hostname, owner, recovery vault and starter, then edit `platform/workspaces.tf` before deployment.
 
 ```sh
-npx @terroir-infra/cli@0.0.1 --help
-npx @terroir-infra/cli@0.0.1 init "$HOME/platform-infra"
-npx @terroir-infra/cli@0.0.1 status "$HOME/platform-infra" --json
+npx @terroir-infra/cli@0.0.1 init ./platform
+npx @terroir-infra/cli@0.0.1 install ./platform
 ```
 
-The installer creates the Terraform root and a private sibling for the recovery seed, login and receipts. Escrow the seed before provisioning.
+The installer manages the Cloudflare deployment. The first Terraform run happens remotely in `platform-bootstrap`. Approve the plan as the owner and keep the generated directory in a protected repository.
 
-- [Install, escrow keys and migrate bootstrap state](infra/bootstrap/README.md). Bootstrap plans run after merge. An organization owner approves applies. Treat merged code as trusted with every credential stored in bootstrap state.
+- [Install on Cloudflare](apps/docs/src/content/docs/start/install.md) or [give the task to an agent](apps/docs/src/content/docs/start/agents.md). See [account access and vault options](apps/docs/src/content/docs/reference/setup.md) for credentials and recovery.
+- [Continue a legacy installation](apps/docs/src/content/docs/operations/legacy.md) if the original CLI created a private sibling directory.
 - [Model an organization in Terraform](infra/examples/README.md). Link projects, teams and workspaces by reference. Put GitHub trust on the workspace it governs.
 - [Configure GitHub Actions](actions/README.md). Set separate rules for plan and apply per workspace. A plan can read state and execute provider code. Restrict the workflow and source code that may request a proof.
 - [Upgrade the service](apps/docs/src/content/docs/operations/upgrade.md). Plan for downtime while the CLI drains work, deploys the core and runs one owner-approved bootstrap change.

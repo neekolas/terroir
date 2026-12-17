@@ -1,19 +1,16 @@
-# Install Terroir
+# Bootstrap modules and legacy infrastructure
 
-Use Terraform 1.17.3, Node 24.22.1, pnpm 10.33.4 and a working Linux amd64 container build. Run the pinned npm CLI. Confirm the exact release is published and signed before starting. Choose a dedicated Cloudflare account with Workers, D1, R2, Workflows, Containers, Secrets Store, Zero Trust, and a zone you administer. Use an unused hostname, a unique resource prefix and a configured Access IdP. Check for conflicting Access applications, Workers, routes, DNS records, database and bucket names before starting. The owner email must be under the control of the intended administrator. The default policy requires the IdP to send an MFA method.
+For new installations, follow [Install on Cloudflare](../../apps/docs/src/content/docs/start/install.md). The CLI generates the [organization root](../../tools/bootstrap/scaffold-template.ts) and bundles the [workspace](modules/terroir-workspace/main.tf), access and gateway modules from this directory. The first run writes encrypted remote state. Manage [organization resources](../examples/README.md) in your project. The installer owns the Cloudflare deployment.
 
-**Treat anyone who can supply code to the bootstrap plan as an infrastructure administrator.** The Cloudflare infrastructure token is in Terraform state. Providers and arbitrary configuration can use it during planning, even before someone approves an apply. Keep Cloudflare account token administration out of this workspace. Restrict repository writes, branch protection, reviewers, third-party actions, provider locks and access to archives accordingly. Never run an untrusted PR with real credentials or bootstrap state. Use synthetic inputs for PR tests.
+## Legacy infrastructure
+
+The remainder of this document applies only to existing installations with a `.private` directory. Use the original signed CLI. Set `legacy_cli` to its executable path and `platform` to the existing root. Keep the signing pin, migration receipts, escrow and state intact. Never start a replacement installation to recover missing files.
+
+Use Terraform 1.17.3, Node 24.22.1, pnpm 10.33.4 and Linux amd64 container support. Treat anyone who can change merged bootstrap code as an infrastructure administrator. A legacy plan can read the Cloudflare infrastructure token from state. Protect the repository, workflows, provider lock and state accordingly.
 
 ## Day zero
 
-Work on encrypted storage. The Terraform root and its private sibling must be outside any existing Git repository or synced directory. Use a new destination. Run the commands from a trusted directory. Review the [template](main.tf) and run `npx @terroir-infra/cli@0.0.1 init --help` for prerequisites. The generated root contains local copies of the modules.
-
-```sh
-umask 077
-platform="$HOME/platform-infra"
-npx @terroir-infra/cli@0.0.1 init "$platform"
-npx @terroir-infra/cli@0.0.1 status "$platform"
-```
+Start with the original operator machine, encrypted root and private sibling. Confirm the escrowed seed against the public key fingerprint before provisioning. Inspect `"$legacy_cli" status "$platform"` first.
 
 ### Installer transitions
 
@@ -47,25 +44,25 @@ Keep the Worker settings unchanged from `seed` through migration. The installer 
 4. Run these commands in order. Substitute the saved **public** fingerprint. `infra` creates the persistent resources and Access apps before a route exists. `seed` creates the account secret through the HTTPS API. It never updates an existing value. A failed request with unknown outcome requires investigation before retry. `deploy` builds the web assets, applies the D1 migrations, deploys the empty private gateway, then the control plane with an HMAC key and a two-hour bootstrap credential hash. `domain` attaches the Worker after it exists. Cloudflare creates the DNS record.
 
 ```sh
-npx @terroir-infra/cli@0.0.1 infra "$platform"
-npx @terroir-infra/cli@0.0.1 seed "$platform" PUBLIC_SHA256
-npx @terroir-infra/cli@0.0.1 deploy "$platform"
-npx @terroir-infra/cli@0.0.1 domain "$platform"
+"$legacy_cli" infra "$platform"
+"$legacy_cli" seed "$platform" PUBLIC_SHA256
+"$legacy_cli" deploy "$platform"
+"$legacy_cli" domain "$platform"
 ```
 
-5. From outside the zone run `npx @terroir-infra/cli@0.0.1 probe "$platform"`. It checks discovery, ping, invalid bearer rejection and anonymous redirects to the configured Access team for the UI, OAuth authorization, browser API and WebSocket path. Also test a real WebSocket upgrade. Verify owner sign-in. Discovery and ping must work without SSO. Confirm that machine API routes deny invalid credentials in the application. Check alternate public hosts and previews are disabled. Stop on any unexpected response. Follow [Access path precedence](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/app-paths/).
+5. From outside the zone run `"$legacy_cli" probe "$platform"`. It checks discovery, ping, invalid bearer rejection and anonymous redirects to the configured Access team for the UI, OAuth authorization, browser API and WebSocket path. Also test a real WebSocket upgrade. Verify owner sign-in. Discovery and ping must work without SSO. Confirm that machine API routes deny invalid credentials in the application. Check alternate public hosts and previews are disabled. Stop on any unexpected response. Follow [Access path precedence](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/app-paths/).
 6. Review `$platform.private/org.tf`. The service already knows its organization from the installation inputs. Terraform will bind that single organization to `tfe_organization.this` on the first apply. Keep the file in its private staging location until the `org` command. Leave GitHub trust off through cutover.
 7. Optional. Replace the initial [workspaces.tf](workspaces.tf) in the root with the [three-workspace example](../examples/small-org.tf.example). Only do this after the domain is ready and before the first organization apply. Preserve any custom edits. Projects and teams reference the organization by name. Declare each workspace with `tfe_workspace` and `tfe_workspace_settings`. Set `project_id` to the project resource’s ID. The team grants reference the workspace IDs.
 
 8. Activate the organization resources.
 
 ```sh
-npx @terroir-infra/cli@0.0.1 org "$platform"
+"$legacy_cli" org "$platform"
 ```
 
 The installer moves [org.tf](org.tf) into place and initializes the local modules. Expect **one import and four creates** by default, or **one import and 19 creates** with the example. Investigate any update, destroy or unexpected organization before approving. The reserved resources are the bootstrap project, its workspace, settings and sensitive Cloudflare environment variable. The TFE variable is write-only. The original Cloudflare account token resource still contains its value in state.
 
-The helper revokes the temporary bearer after a successful apply. To abandon setup before expiry, use `npx @terroir-infra/cli@0.0.1 revoke "$platform"`.
+The helper revokes the temporary bearer after a successful apply. To abandon setup before expiry, use `"$legacy_cli" revoke "$platform"`.
 
 ### A small organization
 
@@ -92,7 +89,7 @@ When finished, find the exact label under **API tokens → Personal**. If the la
 - A `worker.pending.json` file means the initial upload may have succeeded. Inspect D1 migration history, Worker versions, deployment events, secrets, bindings and fallback host settings. If both deployments are proven complete for this attempt, rename the pending file to `worker.json` and continue with `domain`. If neither upload ran and no credential was installed, archive the pending file and `boot` securely before retrying. For a partial rollout keep the route closed and reconcile the missing deployment with the original secret file. Never enable another bootstrap credential on an existing service.
 - An interrupted organization apply can leave resources outside Terraform state. Reconcile those resources and review the next plan before continuing with `org-owner`. Only a successful apply records the local state digest in `org.sha256`.
 - If setup succeeded but the revocation response was lost or an owner already revoked the credential, proceed to cutover. It confirms revocation as an owner, independently of the local receipt.
-- If the two-hour credential expired or was revoked before the organization apply finished, inspect local state and reconcile any partial changes. The helper stops a new `org` apply with less than five minutes left. With the temporary Cloudflare operator credential still available, run `npx @terroir-infra/cli@0.0.1 org-owner "$platform"`. This uses an owner login to revoke day-zero access before the interactive organization apply. No bootstrap credential is renewed. Only use this recovery path before migration starts.
+- If the two-hour credential expired or was revoked before the organization apply finished, inspect local state and reconcile any partial changes. The helper stops a new `org` apply with less than five minutes left. With the temporary Cloudflare operator credential still available, run `"$legacy_cli" org-owner "$platform"`. This uses an owner login to revoke day-zero access before the interactive organization apply. No bootstrap credential is renewed. Only use this recovery path before migration starts.
 - The installer creates an isolated login directory. It expects `$platform.private` and its `.terraform.d` directory to be private to the operator (0700), with a private credentials file (0600). Inspect any unexpected ownership or links before continuing. If the isolated login is stale or belongs to a member, run `HOME="$platform.private" terraform login tf.example.org` with the installation hostname and sign in as the owner. Confirm the owner identity before authorizing. Revoke any superseded login in Terroir.
 
 After a successful organization apply revoke the temporary Cloudflare operator token at its issuer and remove it from the environment.
@@ -103,8 +100,8 @@ Keep writers fenced. Start with the original local state and an empty remote wor
 
 ```sh
 unset CLOUDFLARE_API_TOKEN
-npx @terroir-infra/cli@0.0.1 cutover "$platform"
-npx @terroir-infra/cli@0.0.1 verify "$platform"
+"$legacy_cli" cutover "$platform"
+"$legacy_cli" verify "$platform"
 ```
 
 On an empty destination [Terraform 1.17.3 creates a new cloud lineage at serial 1](https://github.com/hashicorp/terraform/blob/v1.17.3/internal/cloud/state.go#L179-L201). The helper accepts this transition only for the first migration. It requires a single finalized version with its recovery marker published. It compares all state content apart from lineage and serial, treating Terraform’s check maps as unordered. It records both lineages, serials, SHA-256 digests and the cloud version ID in `$platform.private/migration.json`. Run `verify` again before other writes. It requires the same receipt and initial state. Use the new cloud identity for all subsequent operations. Never apply the first-migration exception to a restore or subsequent migration.
@@ -148,19 +145,19 @@ If the cloud backend metadata was lost after a verified migration, restore the r
 **Version upgrade.** Pause platform automation and resolve outstanding approvals or uncertain applies. Select a published release, keeping the same CLI pin throughout. The CLI owns maintenance. It drains writers, deploys the core, then uses one bootstrap run against the updated API. Keep the normal backend throughout. The CLI deploys the private gateway using the committed `gateway_manifest` after the run. Verify each cloud exchange before enabling grants. Review the target files and the remote plan separately.
 
 ```sh
-target=0.0.2  # Example only. Choose a published target.
+target="REPLACE_WITH_COMPATIBLE_SIGNED_VERSION"
 npx "@terroir-infra/cli@$target" upgrade "$platform" --dry-run
 npx "@terroir-infra/cli@$target" upgrade "$platform"
 # When approval is requested, substitute the exact reviewed run ID.
 npx "@terroir-infra/cli@$target" upgrade "$platform" --resume --approve run-REPLACE
 ```
 
-If interrupted, keep maintenance enabled. Check the last confirmed operation before resuming with `npx "@terroir-infra/cli@$target" upgrade "$platform" --resume`. Never repeat a possibly running apply. See the [upgrade guide](../../apps/docs/src/content/docs/operations/upgrade.md) for recovery. Review and commit the updated release files after verification. Keep operator settings in `workspaces.tf`, `installation.auto.tfvars` and separate configuration files. The CLI owns the bundled modules, provider lock and generated release templates.
+If interrupted, keep maintenance enabled. Check the last confirmed operation before resuming with `npx "@terroir-infra/cli@$target" upgrade "$platform" --resume`. Never repeat a possibly running apply. See the [upgrade guide](../../apps/docs/src/content/docs/operations/legacy-upgrade.md) for recovery. Review and commit the updated release files after verification. Keep operator settings in `workspaces.tf`, `installation.auto.tfvars` and separate configuration files. The CLI owns the bundled modules, provider lock and generated release templates.
 
 **Same-version change.** Use the installed version of the CLI. [Enable maintenance](../../apps/control-plane/MAINTENANCE.md) as a human owner, wait for all workspaces to drain and keep admission closed through verification.
 
-- `npx @terroir-infra/cli@0.0.1 release "$platform"` builds the UI, applies pending D1 migrations and deploys the control plane and runner image. It uses the current Terraform settings and retains existing Worker secrets without another bootstrap upload.
-- For a gateway update, inspect `HOME="$platform.private" terraform -chdir="$platform" output -json gateway_manifest` and revoke all existing grants first. `npx @terroir-infra/cli@0.0.1 gateway "$platform"` deploys the manifest and checks the reported digest. Compare `npx @terroir-infra/cli@0.0.1 gateway-digest "$platform.private/gateway.json"` independently. An owner must verify a live exchange before enabling each grant. Do not reuse issued credentials after revocation.
+- `"$legacy_cli" release "$platform"` builds the UI, applies pending D1 migrations and deploys the control plane and runner image. It uses the current Terraform settings and retains existing Worker secrets without another bootstrap upload.
+- For a gateway update, inspect `HOME="$platform.private" terraform -chdir="$platform" output -json gateway_manifest` and revoke all existing grants first. `"$legacy_cli" gateway "$platform"` deploys the manifest and checks the reported digest. Compare `"$legacy_cli" gateway-digest "$platform.private/gateway.json"` independently. An owner must verify a live exchange before enabling each grant. Do not reuse issued credentials after revocation.
 
 If any result is uncertain, leave maintenance enabled. Inspect migration history, deployed versions and rollout status before retrying. Check active bindings, Access behavior and the runner image before reopening admission. Revoke the isolated owner login and clear the release environment.
 
@@ -181,7 +178,7 @@ Always use a separate, temporary operator credential with account token administ
 The selected token must be active and have its original value in protected state. This check cannot prove the value still works after an external rotation. Verify the replacement before retiring a working token.
 
 1. Fence writers, drain active runs and preserve the current state. If a token was compromised, revoke it immediately and investigate any other tokens issued with its authority. Use the lockout procedure below if necessary.
-2. Check `npx @terroir-infra/cli@0.0.1 status "$platform"`. Choose the state to repair before changing a file. Never edit a receipt to admit a command.
+2. Check `"$legacy_cli" status "$platform"`. Choose the state to repair before changing a file. Never edit a receipt to admit a command.
    - **Before the organization apply succeeds**, keep the original local backend and use the next permitted installer apply. Before seeding use `infra` and require a clean plan before `seed`. After seeding the next apply is `domain` once the private Workers are deployed. After domain attachment use `org` or, for a partial apply, reconcile the changes and use `org-owner`. The installer supplies Terroir credentials. Resolve any uncertain write first.
    - **Applied or migrating**, leave the root, local state and `org.sha256` unchanged. Keep other writers stopped. [Migrate and verify the original copy](#migrate-once) with the isolated owner login. These steps do not require a working infrastructure token. If migration already started, resume it under the same checks. A changed local digest or uncertain destination requires reconciliation. Do not run another local apply or force the transfer. Once `managed`, repair the cloud state as described below **before** the first remote plan.
    - **Managed**, prepare an isolated local backend with a protected copy of the verified **current cloud head** and reviewed configuration. Keep the original operator root and initial migration backup intact. Use an independent Cloudflare operator token and an owner credential for `TF_VAR_management_token`. Never give these to the remote executor.
@@ -200,7 +197,7 @@ For a release token, use the [separate release root](release/main.tf) and its ow
 Follow the [recovery contract](../../docs/architecture/09-implementation-contracts.md). Fence all writers independently. Establish a proven committed version and digest using receipts, audit and authenticated markers. Stop on publication lag or ambiguity. Use a verified, locally available copy of the CLI with a read-only R2 credential, escrowed seed and a new private output path.
 
 ```sh
-npx @terroir-infra/cli@0.0.1 pull-state --account-id "$ACCOUNT" --bucket "$STATE_BUCKET_NAME" \
+"$legacy_cli" pull-state --account-id "$ACCOUNT" --bucket "$STATE_BUCKET_NAME" \
   --workspace-id "$WORKSPACE_ID" --version-id "$VERSION_ID" --sha256 "$SHA256" \
   --pq-seed-file "$SEED_FILE" --out "$PROTECTED_COPY" --writers-fenced
 ```

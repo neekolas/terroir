@@ -11,24 +11,28 @@ pnpm dlx @terroir-infra/cli@0.0.1 help upgrade
 
 ## First installation
 
-Start on encrypted storage. Choose two unused sibling paths outside Git and synced folders. To pin the release signing key independently, set `TERROIR_RELEASE_KEY_FILE` to the absolute path of the trusted Ed25519 public PEM file before initialization.
+[Prepare your Cloudflare account and vault](https://github.com/neekolas/terroir/blob/main/apps/docs/src/content/docs/reference/setup.md). Choose an unused path. Edit `workspaces.tf` between the commands or keep the generated starter.
 
 ```sh
-umask 077
-platform="$HOME/platform-infra"
-npx @terroir-infra/cli@0.0.1 init "$platform"
-npx @terroir-infra/cli@0.0.1 status "$platform" --json
+npx @terroir-infra/cli@0.0.1 init ./platform
+npx @terroir-infra/cli@0.0.1 install ./platform
 ```
 
-The installer prepares the Terraform root and `$platform.private`. Keep the latter private. Escrow the seed offline before provisioning. Use the same version for every setup step. See the [installation guide](https://github.com/neekolas/terroir/blob/main/infra/bootstrap/README.md) for prerequisites, release verification, Access setup and state migration.
+Review the deployment and approve the first remote plan as the organization owner. Commit the reviewed project to a private repository. Run `apply ./platform` for later organization changes. For setup from another machine, follow the [agent guide](https://github.com/neekolas/terroir/blob/main/apps/docs/src/content/docs/start/agents.md). For a root with a `.private` sibling, follow the [legacy procedures](https://github.com/neekolas/terroir/blob/main/apps/docs/src/content/docs/operations/legacy.md).
 
 ## Upgrade
 
-Run the **target** release against the original operator root. Start with `upgrade "$platform" --dry-run`. Review the [upgrade guide](https://github.com/neekolas/terroir/blob/main/apps/docs/src/content/docs/operations/upgrade.md) before entering maintenance. The owner approves the exact bootstrap run through the CLI.
+Run the **target** release against the reviewed platform root. Start with `upgrade ./platform --dry-run`. Review the [upgrade guide](https://github.com/neekolas/terroir/blob/main/apps/docs/src/content/docs/operations/upgrade.md) before entering maintenance. The owner approves the exact bootstrap run through the CLI.
 
 Use `--help` on any command. With `--json`, check `phase`, `desired`, `running`, `blockers` and `nextCommand`. Exit codes are 0 for success, 1 for failure, 2 for usage and 3 for a blocked operation or pending approval.
 
 ## Recover bootstrap state from R2
+
+Use [vault recovery](https://github.com/neekolas/terroir/blob/main/apps/docs/src/content/docs/operations/backup.md#recover-offline-from-r2) for the current installer. Verify the latest committed state against independent evidence, fence writers and use a trusted destination that keeps plaintext out of local storage. Cloudflare-only trials have no independent recovery key.
+
+## Protected file recovery
+
+This alternative is for legacy installations or deliberate recovery to a private filesystem.
 
 Use this command when the control plane is unavailable. It reads the production state bucket through the R2 S3 API and writes one protected local copy. It has no write path to R2. Local development uses a different storage format.
 

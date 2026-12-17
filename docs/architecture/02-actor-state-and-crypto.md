@@ -36,7 +36,7 @@ Use the [registered bindings](../../apps/control-plane/cloudflare.config.ts) and
 
 Project and workspace names, membership, grants, policy revisions and deployment state require indexed joins, unique constraints and conditional writes across entities. A singleton organization actor could serialize those mutations but would route unrelated lookups through one actor. D1 provides these constraints in SQL. The trade-off is a primary round trip for fresh decisions and explicit repair when an actor update fails after a directory write.
 
-The [bootstrap module](../../infra/bootstrap/modules/terroir-cloudflare/main.tf) selects automatic read replication. [Request middleware](../../apps/control-plane/src/index.ts) starts `withSession("first-primary")`. The first query reaches the primary. Later queries have sequential consistency within that session. A [D1 bookmark](https://developers.cloudflare.com/d1/best-practices/read-replication/) supplies a lower bound on a read. Another principal can revoke access after that point.
+The installer selects automatic read replication. [Request middleware](../../apps/control-plane/src/index.ts) starts `withSession("first-primary")`. The first query reaches the primary. Later queries have sequential consistency within that session. A [D1 bookmark](https://developers.cloudflare.com/d1/best-practices/read-replication/) supplies a lower bound on a read. Another principal can revoke access after that point.
 
 Use a fresh primary lookup for current [credentials](../../apps/control-plane/src/identity/credentials.ts) and [grants](../../apps/control-plane/src/identity/authorization.ts). Check live actor authority too. The [GitHub exchange](../../apps/control-plane/src/identity/trust.ts) can return `X-Terroir-D1-Bookmark`. There is no general bookmark cookie or socket-to-D1 propagation.
 
@@ -122,11 +122,11 @@ Adoption and rollback require a reason, an expected head and an exclusive mainte
 
 ### 6.1 Trust boundary
 
-The [installer](../../infra/bootstrap/README.md#provision-the-service) escrows a 32-byte X-Wing private seed in canonical standard Base64. The deployed control plane reads `PQ_KEK_PRIV_V1` from Secrets Store. Retain a separately verified offline copy and its fingerprint outside Terraform state. Keep the transfer signing secret separate.
+For permanent installs, the [vault adapter](../../apps/docs/src/content/docs/reference/setup.md) escrows a 32-byte X-Wing private seed in canonical standard Base64. The deployed control plane reads `PQ_KEK_PRIV_V1` from Secrets Store. Retain a separately verified independent copy and its fingerprint outside Terraform state. Keep the transfer signing secret separate.
 
 Anyone who can replace the bound Worker can arrange to read state. A holder of the seed and bucket access can decrypt objects. The seed can also authenticate new envelopes. Restrict escrow access to trusted recovery operators. A bucket reader alone can see names, sizes, digests and wrapped keys. A bucket administrator can delete data or restore an older set of objects. Independent proof of the latest head is essential.
 
-A bootstrap plan has read-only Terroir management authority. Its Terraform state can still contain a Cloudflare infrastructure write token. Trust merged bootstrap code at that level. The default disables speculative plans and requires owner approval for apply. Keep release credentials outside the runner.
+A bootstrap plan has read-only Terroir management authority. Legacy Terraform state can still contain a Cloudflare infrastructure write token. Trust merged bootstrap code at that level. The default disables speculative plans and requires owner approval for apply. Keep release credentials outside the runner.
 
 ### 6.2 Envelope format
 

@@ -17,7 +17,7 @@ Open the loopback URL Astro prints. Search is available in the built site. Use C
 
 1. Run `pnpm run docs:dev` for live edits. Use `pnpm run docs` to test search after editing.
 2. Edit Markdown or MDX in [the collection](src/content/docs). Register new pages in [navigation.ts](src/navigation.ts). The home page, sidebar and page order share that index.
-3. Keep examples aligned with the source. The local walkthrough and the organization guides embed excerpts from the [project README](../../README.md), [bootstrap root](../../infra/bootstrap/org.tf) and [working examples](../../infra/examples). The [run explorer](src/interactive/run.ts) and [GitHub example](src/components/RuleTester.astro) call the same decision functions as the service.
+3. Keep examples aligned with the source. The local walkthrough and the organization guides embed excerpts from the [project README](../../README.md), [installer templates](../../tools/bootstrap/scaffold-template.ts) and [working examples](../../infra/examples). The [run explorer](src/interactive/run.ts) and [GitHub example](src/components/RuleTester.astro) call the same decision functions as the service.
 4. Run `pnpm --filter @terroir-infra/docs check` and `pnpm run docs:build`. Check links, copied examples, keyboard access and the narrow layout in both themes. Use `pnpm run docs:preview` to serve the latest build.
 
 ## Publish a static build

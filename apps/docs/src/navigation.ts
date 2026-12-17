@@ -4,9 +4,10 @@ export const sections = [
     label: "Get started",
     items: [
       { slug: "start/local", label: "Try it locally" },
-      { slug: "start/organization", label: "A small organization" },
       { slug: "start/install", label: "Install on Cloudflare" },
-      { slug: "start/migrate", label: "Move bootstrap state" },
+      { slug: "start/organization", label: "A small organization" },
+      { slug: "start/agents", label: "Install with an agent" },
+      { slug: "start/source", label: "Install from source" },
     ],
   },
   {
@@ -34,12 +35,14 @@ export const sections = [
       { slug: "operations/backup", label: "Backup and restore" },
       { slug: "operations/upgrade", label: "Upgrade Terroir" },
       { slug: "operations/troubleshooting", label: "Troubleshooting" },
+      { slug: "operations/legacy", label: "Legacy installations" },
     ],
   },
   {
     label: "Reference",
     items: [
       { slug: "reference/cli", label: "Terroir CLI" },
+      { slug: "reference/setup", label: "Access and vaults" },
       { slug: "reference/compatibility", label: "Compatibility" },
       { slug: "reference/trust", label: "Trust boundaries" },
       { slug: "reference/performance", label: "Performance" },

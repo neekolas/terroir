@@ -3,47 +3,63 @@ title: Terroir CLI
 description: Choose a release, inspect setup progress, recover a stalled installation and read machine-readable results.
 ---
 
-Use `terroir` to operate the installation. Run `terraform` in application repositories as usual.
-
-The CLI, Terraform modules and service share a release number. Use the exact version from the reviewed release. The examples assume the maintainer has [published that version](https://github.com/neekolas/terroir/blob/main/docs/release.md) to npm and the corresponding signed GitHub release is complete. Until publication, use the [local walkthrough](/start/local/) to try the service.
+Use `terroir` to operate the installation. Run `terraform` in application repositories as usual. The CLI, bundled modules and service share a version. Choose an exact [published release](https://github.com/neekolas/terroir/releases). You can also [install from source](/start/source/).
 
 ```sh
 npx @terroir-infra/cli@0.0.1 --version
 npx @terroir-infra/cli@0.0.1 --help
-pnpm dlx @terroir-infra/cli@0.0.1 help upgrade
+npx @terroir-infra/cli@0.0.1 help install
 ```
-
-Every command accepts `--help`. Leave GitHub Actions pinned to their reviewed commit until you are ready to [update the workflow](/runs/github/) separately.
 
 ## Commands
 
-Most commands take the path to the platform Terraform root. Use the same path throughout setup. Its private sibling stores the operator login and receipts.
-
-| Task | Commands |
+| Task | Command |
 | --- | --- |
-| [Create the installation](/start/install/) | `init` prepares local files. `infra` applies infrastructure. `seed` takes the public key fingerprint after the directory. |
-| [Deploy and check Access](/start/install/#4-seed-deploy-and-test-access) | `deploy` installs the service. `domain` attaches the hostname. `probe` checks public routes. |
-| [Configure the organization](/start/install/#5-configure-the-organization-and-revoke-setup-access) | `org` imports the organization and revokes the setup credential. `org-owner` and `revoke` help recover an interrupted setup. |
-| [Transfer state](/start/migrate/) | `cutover` migrates the initial state. `verify` checks that first copy before further writes. |
-| [Change versions](/operations/upgrade/) | `upgrade` uses the **target** CLI version. Use `--dry-run` to check prerequisites or `--resume` to continue an upgrade. |
-| [Deploy settings](/operations/upgrade/#manual-maintenance) | Use `gateway` for cloud grants or `release` for core settings under manual maintenance. `gateway-digest` takes a manifest file and prints the digest. |
-| [Recover offline](/operations/backup/#recover-offline-from-r2) | `fingerprint` checks the escrow key. `pull-state` reads a verified state into a new private file. These commands take flags instead of a platform directory. |
+| [Prepare an agent](/start/agents/) | `instructions --json` prints setup guidance offline. `init` includes it in the generated `AGENTS.md`. |
+| [Generate the organization](/start/install/) | `init ./platform` prompts for a hostname, organization, owner, starter and recovery choice. It makes no Cloudflare changes. |
+| [Preview deployment](/start/agents/) | `install ./platform --dry-run --json` lists proposed changes and the digest for review. |
+| [Deploy](/start/install/) | `install ./platform` confirms the account, deploys the service and starts a remote run. Use `--deploy-only` for a handoff before owner sign-in. Repeat `install` with the updated project to resume. |
+| [Change your organization](/start/organization/) | `apply ./platform` queues a new plan. The owner approves changes in Terroir. |
+| [Change versions or deploy a gateway](/operations/upgrade/) | `upgrade ./platform` uses the target release. Review `--dry-run` before starting maintenance. |
+| [Plan retirement](/reference/setup/#retire-an-installation) | `teardown-plan ./platform` lists manual steps. It never deletes resources. |
+| [Recover offline](/operations/backup/#recover-offline-from-r2) | `pull-state --installation ./platform` uses the recovery vault and separate bucket credentials. |
+
+Each command accepts `--help`. If the original installer created a `.private` directory, follow the [legacy procedures](/operations/legacy/) for that installation.
 
 ## Inspect progress
 
 ```sh
-npx @terroir-infra/cli@0.0.1 status "$HOME/platform-infra" --json
+npx @terroir-infra/cli@0.0.1 status ./platform --json
 ```
 
-Use `status` to inspect local installation evidence. On a managed installation with owner credentials it also checks the running service. Verify state through the [owner checks](/operations/recovery/#verify-an-existing-bootstrap-workspace). A local receipt alone cannot establish that a deployment succeeded.
+Without owner authentication this reports local configuration only. For a live check run `status ./platform` interactively as owner, or use [headless authentication](/start/agents/). Read `phase`, `desired` and `running`. A missing running version gives no evidence of deployment. Read `blockers` and check the original run before acting on `nextCommand`. Never pipe suggested commands into a shell. [Agent setup](/start/agents/) covers headless authentication and owner handoff.
 
-With `--json`, read the result from stdout. `phase` identifies the current step. `desired` and `running` identify versions when known. Read `blockers` before acting on `nextCommand`. An upgrade can also report `upgradeId`, `runId` and `changes`. When approval is pending, `reviewedPlan` includes the saved plan SHA-256 and operations with values redacted. Never pipe a suggested command directly into a shell. A person must review changes before approving them.
-
-| Exit code | Meaning | Next step |
+| Exit | Meaning | Next step |
 | --- | --- | --- |
 | `0` | Command completed | Check the returned phase. |
 | `1` | Operation failed | Inspect the last operation before retrying. |
 | `2` | Invalid usage | Run the command with `--help`. |
-| `3` | Blocked or awaiting approval | Review the reason. During an upgrade, a pending decision can leave the service in maintenance. |
+| `3` | Blocked or awaiting approval | Review the reason. A pending upgrade can leave the service in maintenance. |
 
-Keep credentials in the approved environment or private files. Never put token values or seed bytes on the command line. Keep operator output private, including Terraform prompts and deployment logs.
+## Check a download
+
+`npx` runs the selected npm package. You trust its publisher. The CLI checks the deployment bundle and records the release identity in `terroir.lock.json`. A checksum can detect a changed file. A publisher who can replace both the code and checksum can change both together.
+
+To check the CLI before running it, download `terroir.json` and the CLI archive from the same release. Run this in the download directory with Node.js. Replace the version with the one you chose.
+
+```sh
+node --input-type=module - 0.0.1 <<'JS'
+import assert from "node:assert/strict";
+import { readFileSync as read } from "node:fs";
+import { createHash } from "node:crypto";
+const version = process.argv[2];
+const manifest = JSON.parse(read("terroir.json", "utf8"));
+assert.equal(manifest.version, version);
+const cli = manifest.packages.find(p => p.name === "@terroir-infra/cli");
+assert.equal(cli.file, "terroir-infra-cli-" + version + ".tgz");
+assert.equal(cli.sha256, createHash("sha256").update(read(cli.file)).digest("hex"));
+console.log("CLI archive matches release", version);
+JS
+```
+
+Use the checked archive to run the CLI if you need those exact bytes. Keep [GitHub Actions](/runs/github/) pinned separately by commit.

@@ -30,7 +30,7 @@ You need apply permission, included in the `write` preset. You can approve your 
 - **Discard** permanently closes the plan. Terroir also discards undecided plans at the deadline, seven days after planning by default.
 
 :::caution[Bootstrap approvals]
-Leave **Allow this apply to manage team and organization tokens** clear unless the plan needs to change those tokens. The permission lasts for one apply. Terraform stores new tokens in state. Protect merges to the bootstrap repository. Merged code can read Cloudflare write credentials from state during planning, before approval.
+Leave **Allow this apply to manage team and organization tokens** clear unless the plan needs to change those tokens. The permission lasts for one apply. Terraform stores new tokens in state. Protect merges to the bootstrap repository. Merged code can read the credentials in state during planning, before approval. The first installation run cannot issue team or organization tokens.
 :::
 
 For an interactive `terraform apply`, you can type `yes` at the prompt instead of confirming in Terroir. Use the browser when you need to supply a comment or delegate token management. If the connection drops, reopen the same run before taking another action.
