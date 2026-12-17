@@ -13,8 +13,8 @@ import {
 const options = { seed: 8271, numRuns: 200 };
 const sequence = fc.integer({ min: 0, max: Number.MAX_SAFE_INTEGER - 180 });
 
-test("only a current snapshot can go live, and a missed change forces a new one", () => {
-  fc.assert(
+test("only a current snapshot can go live, and a missed change forces a new one", async () => {
+  await fc.assert(
     fc.property(
       sequence,
       fc.array(fc.constantFrom("next", "duplicate", "gap", "ready", "old", "reconnect"), {
@@ -65,13 +65,13 @@ test("only a current snapshot can go live, and a missed change forces a new one"
   );
 });
 
-test("denial drops the watermark and absorbs late frames, completions and reconnects", () => {
+test("denial drops the watermark and absorbs late frames, completions and reconnects", async () => {
   const event: fc.Arbitrary<SyncEvent> = fc.oneof(
     fc.constant({ type: "disconnect" } as const),
     fc.record({ type: fc.constantFrom("resync" as const, "change" as const), seq: sequence }),
     fc.record({ type: fc.constant("ready" as const), generation: fc.nat(10) }),
   );
-  fc.assert(
+  await fc.assert(
     fc.property(fc.array(event), fc.array(event), (prefix, suffix) => {
       const before = prefix.reduce<SyncState>(transition, initialSync);
       const denied = transition(before, { type: "denied" });
@@ -82,8 +82,8 @@ test("denial drops the watermark and absorbs late frames, completions and reconn
   );
 });
 
-test("coalesced reads finish only after the last invalidation and never after disposal", () => {
-  fc.assert(
+test("coalesced reads finish only after the last invalidation and never after disposal", async () => {
+  await fc.assert(
     fc.property(fc.array(fc.boolean()), (steps) => {
       let state: ReadState = readTransition("idle", "refresh");
       let requested = 1;
