@@ -144,10 +144,11 @@ async function follow(
   let outcome: Outcome = incomplete;
   let plan: Resource | undefined;
   let delay = 500;
+  let pauseDelay = 500;
   try {
     while (Date.now() < deadline) {
-      const response = await client.api("runs/" + id);
-      const { data: run } = (await response.json()) as { data: Resource };
+      const { payload, retryAfter } = await client.read("runs/" + id);
+      const { data: run } = payload as { data: Resource };
       const { status, actions } = run.attributes;
       requireThat(
         run.id === id && run.attributes["plan-only"] === (watching === "speculative"),
@@ -175,13 +176,21 @@ async function follow(
         break;
       }
       watching = step.next;
+      let wait = Math.max(delay, retryAfter);
       if (step.kind === "approve" && Date.now() < deadline) {
-        await client.api("runs/" + id + "/actions/apply", {
-          comment: "Explicitly approved by the protected GitHub Actions job",
-        });
+        requireThat(plan?.id === run.relationships?.plan?.data?.id, "Approval plan changed");
+        const result = await client.approve(id);
+        if (result.kind === "paused") {
+          // No approval reached the run. Re-read before deciding again.
+          if (pauseDelay === 500)
+            console.log("Maintenance paused approval. Waiting to recheck the run.");
+          watching = "automatic";
+          wait = Math.max(wait, pauseDelay, result.retryAfter);
+          pauseDelay = Math.min(pauseDelay * 2, 30_000);
+        }
       }
-      const retry = Number(response.headers.get("retry-after")) * 1000;
-      await sleep(Math.min(Math.max(retry || 0, delay), Math.max(0, deadline - Date.now())));
+      if (wait >= deadline - Date.now()) break;
+      await sleep(wait);
       delay = Math.min(delay * 2, 2000);
     }
   } finally {
@@ -197,7 +206,7 @@ async function follow(
 
 async function enqueue({ config, speculative, attributes, deadline }: ReturnType<typeof options>) {
   const signal = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
-  const client = await connect(config, signal);
+  const client = await connect(config, { deadline, signal });
   const cv = await upload(client, config, speculative, deadline, signal);
   requireThat(Date.now() < deadline, "Deadline expired before enqueue");
   const url = `${config.origin}/workspaces/${client.workspaceId}/runs`;

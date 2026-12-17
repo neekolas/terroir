@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { Diagnostic, env, event, input, integer, mask, requireThat } from "./github.ts";
 
 export type Permission = "read" | "plan" | "queue" | "apply";
@@ -40,6 +41,31 @@ export function settings(permission: Permission, cleanup = false) {
 }
 export type Settings = ReturnType<typeof settings>;
 
+class Transient extends Diagnostic {
+  constructor(
+    message: string,
+    readonly response?: Response,
+  ) {
+    super(message);
+  }
+}
+
+function retryAfter(response?: Response) {
+  const value = response?.headers.get("retry-after")?.trim();
+  if (!value) return 0;
+  if (/^\d+$/.test(value)) return Number(value) * 1000;
+  return Math.max(0, (Date.parse(value) || 0) - Date.now());
+}
+
+async function json(response: Response) {
+  try {
+    return await response.json();
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new Diagnostic("Invalid JSON response");
+    throw new Transient("Could not finish reading the response");
+  }
+}
+
 export async function request(
   label: string,
   url: URL | string,
@@ -55,12 +81,18 @@ export async function request(
       redirect: "error",
       signal,
     });
-    requireThat(response.ok, `${label} failed with HTTP ${response.status}`);
+    if (!response.ok) {
+      const { status } = response;
+      void response.body?.cancel().catch(() => {});
+      const message = `${label} failed with HTTP ${status}`;
+      if (status === 408 || status === 429 || status >= 500) throw new Transient(message, response);
+      throw new Diagnostic(message);
+    }
     return response;
   } catch (error) {
     if (error instanceof Diagnostic) throw error;
-    if (signal.aborted) throw new Diagnostic(label + " timed out");
-    throw new Diagnostic(label + " failed. Check connectivity, TLS and the configured origin.");
+    if (signal.aborted) throw new Transient(label + " timed out");
+    throw new Transient(label + " failed. Check connectivity, TLS and the configured origin.");
   }
 }
 
@@ -73,7 +105,7 @@ export async function exchange(config: Settings, signal?: AbortSignal) {
     signal,
     headers: { authorization: "Bearer " + env("ACTIONS_ID_TOKEN_REQUEST_TOKEN") },
   });
-  const { value: jwt } = (await proof.json()) as { value: string };
+  const { value: jwt } = (await json(proof)) as { value: string };
   mask(jwt);
   const response = await request("Terroir token exchange", origin + "/api/v1/ci/token-exchange", {
     method: "POST",
@@ -81,7 +113,7 @@ export async function exchange(config: Settings, signal?: AbortSignal) {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ jwt, organization, workspace, permission, ttl_seconds: ttl }),
   });
-  const grant = (await response.json()) as Grant;
+  const grant = (await json(response)) as Grant;
   mask(grant.token);
   const expires = Date.parse(grant.expires_at);
   requireThat(
@@ -105,20 +137,48 @@ export type Resource = {
   relationships?: Record<string, { data: { id: string } | null }>;
 };
 
-export async function connect(config: Settings, signal?: AbortSignal) {
-  let grant = await exchange(config, signal);
+export async function connect(
+  config: Settings,
+  budget?: { deadline: number; signal: AbortSignal },
+) {
+  const signal = budget?.signal;
+  function checkDeadline() {
+    requireThat(
+      !budget || (!budget.signal.aborted && Date.now() < budget.deadline),
+      "Job deadline expired",
+    );
+  }
+  // Only a complete GET or a new exchange with a fresh proof is repeatable.
+  // Never retry a mutation or reuse the JWT from an interrupted exchange.
+  async function recover<T>(operation: () => Promise<T>) {
+    for (let attempt = 0; ; attempt++) {
+      checkDeadline();
+      try {
+        return await operation();
+      } catch (error) {
+        if (!(error instanceof Transient)) throw error;
+        const delay = Math.max(500 * 2 ** attempt, retryAfter(error.response));
+        if (!budget || attempt >= 3 || delay >= budget.deadline - Date.now())
+          throw new Diagnostic(error.message);
+        await sleep(delay, undefined, { signal });
+      }
+    }
+  }
+  const issue = () => recover(() => exchange(config, signal));
+  let grant = await issue();
   const workspaceId = grant.scope.workspace_id;
   const subjectId = grant.subject_id;
   const { origin } = config;
   async function api(path: string, body?: unknown) {
     if (Date.now() >= grant.expires - 30_000) {
-      const fresh = await exchange(config, signal);
+      const fresh = await issue();
       requireThat(
         fresh.scope.workspace_id === workspaceId && fresh.subject_id === subjectId,
         "The workspace, GitHub identity or trust rule changed during the run",
       );
       grant = fresh;
     }
+    checkDeadline();
     const headers: Record<string, string> = {
       authorization: "Bearer " + grant.token,
       "content-type": "application/vnd.api+json",
@@ -138,12 +198,35 @@ export async function connect(config: Settings, signal?: AbortSignal) {
     grant.bookmark = response.headers.get("x-terroir-d1-bookmark") ?? grant.bookmark;
     return response;
   }
+  function read(path: string) {
+    return recover(async () => {
+      const response = await api(path);
+      return { payload: await json(response), retryAfter: retryAfter(response) };
+    });
+  }
   async function resource(path: string, body?: unknown) {
-    const response = await api(path, body);
-    const { data } = (await response.json()) as { data: Resource };
+    const payload = body ? await json(await api(path, body)) : (await read(path)).payload;
+    const { data } = payload as { data: Resource };
     requireThat(typeof data.id === "string" && /^[\w-]+$/.test(data.id), "Invalid resource ID");
     return data;
   }
-  return { api, resource, workspaceId, subjectId };
+  async function approve(id: string) {
+    const path = "runs/" + id + "/actions/apply";
+    try {
+      await api(path, { comment: "Explicitly approved by the protected GitHub Actions job" });
+      return { kind: "accepted" } as const;
+    } catch (error) {
+      // Only this gate proves the request never reached the run handler.
+      const response = error instanceof Transient ? error.response : undefined;
+      if (
+        response?.status === 503 &&
+        response.url === origin + "/api/v2/" + path &&
+        response.headers.get("x-terroir-admission") === "paused"
+      )
+        return { kind: "paused", retryAfter: retryAfter(response) } as const;
+      throw error;
+    }
+  }
+  return { api, read, resource, approve, workspaceId, subjectId };
 }
 export type Client = Awaited<ReturnType<typeof connect>>;

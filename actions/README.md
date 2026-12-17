@@ -102,6 +102,8 @@ The job publishes the run link as soon as it receives the ID. An automatic job f
 
 Set `timeout-seconds` below the job timeout. Allow time for setup and up to 15 seconds of optional GitHub reporting after the deadline. A canceled job attempts cleanup only for an active speculative plan. Manual handoffs and mutations outlive the job.
 
+If maintenance pauses automatic approval, the job waits and rechecks the same plan. If the job ends with `incomplete`, open the linked run. A plan still awaiting a decision can hold up later runs. Review it and confirm or discard it in Terroir. A new GitHub attempt cannot approve the previous attempt's plan.
+
 ## Configuration contents
 
 The action packages committed Git blobs from `GITHUB_SHA` and requires a matching checkout. Commit the provider lock file. Exclude unrelated content with a gitignore-style `.terraformignore` at the upload root. The archive omits Git metadata, `.terraform`, state, crash logs, `.tfplan` files and `.env` files. Exclude links and submodules. Resolve Git LFS content outside this workflow. The preflight limits are 10,000 regular files, USTAR paths, 48 MiB expanded and 32 MiB compressed.

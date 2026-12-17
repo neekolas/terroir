@@ -135,6 +135,27 @@ function settings(permission, cleanup = false) {
 		ttl: cleanup ? 60 : integer("token-ttl", 60, 900, 900)
 	};
 }
+var Transient = class extends Diagnostic {
+	response;
+	constructor(message, response) {
+		super(message);
+		this.response = response;
+	}
+};
+function retryAfter(response) {
+	const value = response?.headers.get("retry-after")?.trim();
+	if (!value) return 0;
+	if (/^\d+$/.test(value)) return Number(value) * 1e3;
+	return Math.max(0, (Date.parse(value) || 0) - Date.now());
+}
+async function json(response) {
+	try {
+		return await response.json();
+	} catch (error) {
+		if (error instanceof SyntaxError) throw new Diagnostic("Invalid JSON response");
+		throw new Transient("Could not finish reading the response");
+	}
+}
 async function request(label, url, options, timeout = 3e4) {
 	const signal = options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout);
 	try {
@@ -143,12 +164,18 @@ async function request(label, url, options, timeout = 3e4) {
 			redirect: "error",
 			signal
 		});
-		requireThat(response.ok, `${label} failed with HTTP ${response.status}`);
+		if (!response.ok) {
+			const { status } = response;
+			response.body?.cancel().catch(() => {});
+			const message = `${label} failed with HTTP ${status}`;
+			if (status === 408 || status === 429 || status >= 500) throw new Transient(message, response);
+			throw new Diagnostic(message);
+		}
 		return response;
 	} catch (error) {
 		if (error instanceof Diagnostic) throw error;
-		if (signal.aborted) throw new Diagnostic(label + " timed out");
-		throw new Diagnostic(label + " failed. Check connectivity, TLS and the configured origin.");
+		if (signal.aborted) throw new Transient(label + " timed out");
+		throw new Transient(label + " failed. Check connectivity, TLS and the configured origin.");
 	}
 }
 async function exchange(config, signal) {
@@ -156,10 +183,10 @@ async function exchange(config, signal) {
 	const url = new URL(env("ACTIONS_ID_TOKEN_REQUEST_URL"));
 	requireThat(url.protocol === "https:", "GitHub OIDC requires HTTPS");
 	url.searchParams.set("audience", origin);
-	const { value: jwt } = await (await request("GitHub OIDC", url, {
+	const { value: jwt } = await json(await request("GitHub OIDC", url, {
 		signal,
 		headers: { authorization: "Bearer " + env("ACTIONS_ID_TOKEN_REQUEST_TOKEN") }
-	})).json();
+	}));
 	mask(jwt);
 	const response = await request("Terroir token exchange", origin + "/api/v1/ci/token-exchange", {
 		method: "POST",
@@ -173,7 +200,7 @@ async function exchange(config, signal) {
 			ttl_seconds: ttl
 		})
 	});
-	const grant = await response.json();
+	const grant = await json(response);
 	mask(grant.token);
 	const expires = Date.parse(grant.expires_at);
 	requireThat(/^tfc_ci_[\w.-]+$/.test(grant.token) && /^ci-[a-f0-9]{64}$/.test(grant.subject_id) && grant.granted_permission === permission && grant.scope.organization === organization && /^ws-[\w-]+$/.test(grant.scope.workspace_id) && Number.isInteger(grant.ttl_seconds) && grant.ttl_seconds >= 60 && grant.ttl_seconds <= ttl && expires > Date.now(), "Invalid or mismatched CI grant");
@@ -183,17 +210,36 @@ async function exchange(config, signal) {
 		bookmark: response.headers.get("x-terroir-d1-bookmark") ?? ""
 	};
 }
-async function connect(config, signal) {
-	let grant = await exchange(config, signal);
+async function connect(config, budget) {
+	const signal = budget?.signal;
+	function checkDeadline() {
+		requireThat(!budget || !budget.signal.aborted && Date.now() < budget.deadline, "Job deadline expired");
+	}
+	async function recover(operation) {
+		for (let attempt = 0;; attempt++) {
+			checkDeadline();
+			try {
+				return await operation();
+			} catch (error) {
+				if (!(error instanceof Transient)) throw error;
+				const delay = Math.max(500 * 2 ** attempt, retryAfter(error.response));
+				if (!budget || attempt >= 3 || delay >= budget.deadline - Date.now()) throw new Diagnostic(error.message);
+				await setTimeout(delay, void 0, { signal });
+			}
+		}
+	}
+	const issue = () => recover(() => exchange(config, signal));
+	let grant = await issue();
 	const workspaceId = grant.scope.workspace_id;
 	const subjectId = grant.subject_id;
 	const { origin } = config;
 	async function api(path, body) {
 		if (Date.now() >= grant.expires - 3e4) {
-			const fresh = await exchange(config, signal);
+			const fresh = await issue();
 			requireThat(fresh.scope.workspace_id === workspaceId && fresh.subject_id === subjectId, "The workspace, GitHub identity or trust rule changed during the run");
 			grant = fresh;
 		}
+		checkDeadline();
 		const headers = {
 			authorization: "Bearer " + grant.token,
 			"content-type": "application/vnd.api+json"
@@ -209,14 +255,39 @@ async function connect(config, signal) {
 		grant.bookmark = response.headers.get("x-terroir-d1-bookmark") ?? grant.bookmark;
 		return response;
 	}
+	function read(path) {
+		return recover(async () => {
+			const response = await api(path);
+			return {
+				payload: await json(response),
+				retryAfter: retryAfter(response)
+			};
+		});
+	}
 	async function resource(path, body) {
-		const { data } = await (await api(path, body)).json();
+		const { data } = body ? await json(await api(path, body)) : (await read(path)).payload;
 		requireThat(typeof data.id === "string" && /^[\w-]+$/.test(data.id), "Invalid resource ID");
 		return data;
 	}
+	async function approve(id) {
+		const path = "runs/" + id + "/actions/apply";
+		try {
+			await api(path, { comment: "Explicitly approved by the protected GitHub Actions job" });
+			return { kind: "accepted" };
+		} catch (error) {
+			const response = error instanceof Transient ? error.response : void 0;
+			if (response?.status === 503 && response.url === origin + "/api/v2/" + path && response.headers.get("x-terroir-admission") === "paused") return {
+				kind: "paused",
+				retryAfter: retryAfter(response)
+			};
+			throw error;
+		}
+	}
 	return {
 		api,
+		read,
 		resource,
+		approve,
 		workspaceId,
 		subjectId
 	};
@@ -1000,7 +1071,7 @@ async function report(client, config, ref, outcome, plan) {
 	requireThat(!missing, "Apply succeeded but outputs are unavailable. Inspect the run link.");
 }
 async function outputs(client) {
-	const { data, meta } = await (await client.api(`workspaces/${client.workspaceId}/current-state-version-outputs`)).json();
+	const { data, meta } = (await client.read(`workspaces/${client.workspaceId}/current-state-version-outputs`)).payload;
 	requireThat(meta.pagination["next-page"] === null && meta.pagination["total-count"] === data.length, "Incomplete output projection");
 	const values = Object.create(null);
 	for (const { attributes } of data) {
@@ -1102,10 +1173,11 @@ async function follow(client, config, ref, watching, deadline) {
 	let outcome = incomplete;
 	let plan;
 	let delay = 500;
+	let pauseDelay = 500;
 	try {
 		while (Date.now() < deadline) {
-			const response = await client.api("runs/" + id);
-			const { data: run } = await response.json();
+			const { payload, retryAfter } = await client.read("runs/" + id);
+			const { data: run } = payload;
 			const { status, actions } = run.attributes;
 			requireThat(run.id === id && run.attributes["plan-only"] === (watching === "speculative"), "Unexpected run response");
 			const step = observe(watching, status, actions?.["is-confirmable"] === true);
@@ -1127,9 +1199,19 @@ async function follow(client, config, ref, watching, deadline) {
 				break;
 			}
 			watching = step.next;
-			if (step.kind === "approve" && Date.now() < deadline) await client.api("runs/" + id + "/actions/apply", { comment: "Explicitly approved by the protected GitHub Actions job" });
-			const retry = Number(response.headers.get("retry-after")) * 1e3;
-			await setTimeout(Math.min(Math.max(retry || 0, delay), Math.max(0, deadline - Date.now())));
+			let wait = Math.max(delay, retryAfter);
+			if (step.kind === "approve" && Date.now() < deadline) {
+				requireThat(plan?.id === run.relationships?.plan?.data?.id, "Approval plan changed");
+				const result = await client.approve(id);
+				if (result.kind === "paused") {
+					if (pauseDelay === 500) console.log("Maintenance paused approval. Waiting to recheck the run.");
+					watching = "automatic";
+					wait = Math.max(wait, pauseDelay, result.retryAfter);
+					pauseDelay = Math.min(pauseDelay * 2, 3e4);
+				}
+			}
+			if (wait >= deadline - Date.now()) break;
+			await setTimeout(wait);
 			delay = Math.min(delay * 2, 2e3);
 		}
 	} finally {
@@ -1139,7 +1221,10 @@ async function follow(client, config, ref, watching, deadline) {
 }
 async function enqueue({ config, speculative, attributes, deadline }) {
 	const signal = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
-	const client = await connect(config, signal);
+	const client = await connect(config, {
+		deadline,
+		signal
+	});
 	const cv = await upload(client, config, speculative, deadline, signal);
 	requireThat(Date.now() < deadline, "Deadline expired before enqueue");
 	const url = `${config.origin}/workspaces/${client.workspaceId}/runs`;

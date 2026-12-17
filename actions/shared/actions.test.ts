@@ -53,6 +53,9 @@ test("installed actions leave manual plans for review and never retry a lost app
   let now = start;
   const exchange = "/api/v1/ci/token-exchange";
   const approvals: (string | undefined)[] = [];
+  let disruption: "poll" | "refresh" | "maintenance" | "recheck" | "done" = "poll";
+  let cleanup = false;
+  let cancellations = 0;
   let origin = "";
   const bodies: Record<string, string> = {};
   const headers: Record<string, string | undefined> = {};
@@ -109,16 +112,23 @@ test("installed actions leave manual plans for review and never retry a lost app
         path === exchange &&
         !req.headers.authorization &&
         JSON.parse(bodies[path]).jwt === "signed.jwt." + now
-      )
+      ) {
+        const { permission, ttl_seconds } = JSON.parse(bodies[path]);
+        if (now !== start && disruption === "refresh") {
+          disruption = "maintenance";
+          now++; // The next exchange must use a new proof.
+          return res.writeHead(429).end();
+        }
         return reply({
           token: now === start ? token : token + "_renewed",
           token_id: "at-" + now,
           subject_id: "ci-" + "a".repeat(64),
-          ttl_seconds: 900,
-          expires_at: new Date(now + 900_000).toISOString(),
-          granted_permission: JSON.parse(bodies[path]).permission,
+          ttl_seconds,
+          expires_at: new Date(now + ttl_seconds * 1000).toISOString(),
+          granted_permission: permission,
           scope: { organization: "org", workspace_id: "ws-a" },
         });
+      }
       if (path === upload && req.method === "PUT") {
         archive = bytes;
         return res.end();
@@ -129,18 +139,32 @@ test("installed actions leave manual plans for review and never retry a lost app
         write("clock", String(now));
       }
       if (path === "runs/run-a/actions/apply" && req.method === "POST") {
+        if (disruption === "maintenance") {
+          disruption = "recheck";
+          return res.writeHead(503, { "X-Terroir-Admission": "paused" }).end();
+        }
+        if (disruption !== "done") return res.writeHead(409).end();
         approvals.push(req.headers.authorization);
         return res.destroy(); // Accepted, but no response headers reached the job.
       }
+      if (path === "runs/run-a/actions/cancel" && req.method === "POST") {
+        cancellations++;
+        return res.end();
+      }
       if (req.method === "GET" && path === "runs/run-a") {
+        if (JSON.parse(bodies[exchange]).permission === "apply" && disruption === "poll") {
+          disruption = "refresh";
+          return res.writeHead(503).end();
+        }
+        if (disruption === "recheck") disruption = "done";
         const planOnly = JSON.parse(bodies.runs).data.attributes["plan-only"];
         return reply({
           data: {
             id: "run-a",
             attributes: {
               "plan-only": planOnly,
-              actions: { "is-confirmable": !planOnly },
-              status: planOnly ? "planned_and_finished" : "planned",
+              actions: { "is-confirmable": !planOnly, "is-cancelable": cleanup },
+              status: cleanup ? "planning" : planOnly ? "planned_and_finished" : "planned",
             },
             relationships: { plan: { data: { id: "plan-a" } } },
           },
@@ -203,9 +227,17 @@ test("installed actions leave manual plans for review and never retry a lost app
       const folder = resolve(actions, "terroir-" + action);
       const { runs } = parse(readFileSync(resolve(folder, "action.yml"), "utf8"));
       expect(runs.using).toBe("node24");
+      const state: Record<string, string> = {};
+      cleanup = entry === "post";
+      if (cleanup) {
+        // Replay the runner's saved state as a cancellation during planning.
+        expect(runs["post-if"]).toBe("cancelled()");
+        for (const [, key, , value] of text("state").matchAll(/^(\w+)<<(.+)\n(.+)\n\2$/gm))
+          state["STATE_" + key] = value;
+      }
       return promisify(execFile)(process.execPath, [resolve(folder, runs[entry])], {
         cwd,
-        env,
+        env: { ...env, ...state },
         timeout: 5000,
       });
     };
@@ -250,9 +282,11 @@ test("installed actions leave manual plans for review and never retry a lost app
       expect(text("summary") + text("out")).not.toContain("unsafe");
       if (previous) expect(archive).toEqual(previous);
       previous = archive;
-      if (permission === "queue") {
-        expect(text("state")).toBe("");
-        expect((await run("run", "post")).stdout).toBe("");
+      if (permission !== "apply") {
+        if (!plan) expect(text("state")).toBe("");
+        cancellations = 0;
+        expect((await run("run", "post")).stdout).not.toContain("::warning::");
+        expect(cancellations).toBe(plan ? 1 : 0);
       }
     }
     const tar = (flags: string, ...args: string[]) =>
