@@ -1,7 +1,7 @@
 import { openStreamedObject } from "../artifacts";
 import { discardScratch } from "./stream";
 import { audit } from "../events";
-import { id, type Principal, type Row } from "../platform";
+import { id, type Principal, type Row, type Env } from "../platform";
 import { Admission, sameActor } from "./admission";
 import {
   fetchMetadata,
@@ -27,10 +27,11 @@ export type Reservation = Pick<
   | "runId"
   | "receiptId"
 > & {
-  maintenance?: { expectedHeadId: string | null };
+  maintenance?: { expectedHeadId: string | null; adoptReceiptId: string | null };
   lockId?: string;
   expectedGeneration?: string;
 };
+type AbortedUpload = Pick<StateHead, "workspaceId" | "id" | "sha256">;
 const TTL = 900_000;
 const pending = (id: string) => "pending:" + id;
 const outbox = (id: string) => "outbox:" + id;
@@ -38,7 +39,26 @@ const refused = "state:refused";
 const publishing = "state:publishing";
 const recoveryFailure = "Recovered after a failed checkpoint";
 
+// The declaration locates a candidate replay within one lock. It never
+// authorizes a PUT. Both upload paths still compare the actual SHA-256.
+function declaration(input: Reservation | Ticket) {
+  return JSON.stringify([
+    input.serial,
+    input.lineage,
+    input.md5,
+    input.outputsHash,
+    input.force,
+    input.runId,
+  ]);
+}
+
 export class WorkspaceDO extends Admission {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.sql.exec(
+      "CREATE TABLE IF NOT EXISTS state_requests(declaration TEXT PRIMARY KEY,id TEXT NOT NULL)",
+    );
+  }
   lock(actor: Principal, reason: string) {
     return this.tx(() => {
       if (this.busy()) return false;
@@ -63,6 +83,7 @@ export class WorkspaceDO extends Admission {
       if (!force && !sameActor(lock.holder, actor))
         return lock.holder.kind === "team" ? "Team" : "User";
       if (this.blocked || (!force && this.hasPending(lock.generation))) return "pending";
+      this.sql.exec("DELETE FROM state_requests");
       this.holder = null;
       return "ok";
     });
@@ -127,7 +148,7 @@ export class WorkspaceDO extends Admission {
   async reserveRecovery(ws: string, actor: Principal, receiptId: string, evidence: Evidence) {
     await this.arm();
     return this.tx(() => {
-      if (!this.livePhase(actor.id, "apply", receiptId)) return null;
+      if (!this.canStage(actor.id, receiptId)) return null;
       const staged = this.kv.get<string>(`recovery:${receiptId}:${evidence.sha256}`);
       if (staged) return { publishedId: staged };
       for (const [, prior] of this.kv.list<Ticket>({ prefix: "pending:" })) {
@@ -167,8 +188,10 @@ export class WorkspaceDO extends Admission {
     return this.tx(() => {
       if (this.blocked) return null;
       if (input.maintenance) {
+        const recovery = this.recovery();
         if (
-          this.recovery()?.stopped === false ||
+          (recovery &&
+            (!recovery.stopped || recovery.receiptId !== input.maintenance.adoptReceiptId)) ||
           (this.current?.id ?? null) !== input.maintenance.expectedHeadId ||
           this.holder ||
           (this.active && this.active.state !== "waiting")
@@ -185,32 +208,37 @@ export class WorkspaceDO extends Admission {
       const lock = this.holder;
       if (!lock || !sameActor(lock.holder, input.actor) || lock.receiptId !== input.receiptId)
         return null;
-      if (!input.maintenance && input.expectedGeneration !== lock.generation) return null;
+      if (!input.maintenance && (lock.expires || input.expectedGeneration !== lock.generation))
+        return null;
       if (
         input.receiptId &&
         (!this.liveReceipt(input.receiptId, "apply") || lock.info?.ID !== input.lockId)
       )
         return null;
-      for (const [, ticket] of this.kv.list<Ticket>({ prefix: "pending:" })) {
-        if (ticket.generation !== lock.generation || ticket.expires <= Date.now()) continue;
-        return ticket.md5 === input.md5 &&
-          ticket.serial === input.serial &&
-          ticket.lineage === input.lineage &&
-          ticket.outputsHash === input.outputsHash &&
-          ticket.force === input.force &&
-          ticket.runId === input.runId
-          ? ticket
-          : null;
+      const request = declaration(input);
+      const previous =
+        input.receiptId || input.maintenance
+          ? undefined
+          : this.sql
+              .exec<{ id: string }>("SELECT id FROM state_requests WHERE declaration=?", request)
+              .toArray()[0];
+      if (!previous) {
+        for (const [, ticket] of this.kv.list<Ticket>({ prefix: "pending:" })) {
+          if (ticket.generation !== lock.generation || ticket.expires <= Date.now()) continue;
+          return declaration(ticket) === request ? ticket : null;
+        }
       }
       const ticket: Ticket = {
         ...input,
-        id: id("sv-" + input.workspaceId),
+        id: previous?.id ?? id("sv-" + input.workspaceId),
         generation: lock.generation,
         expectedHeadId: this.current?.id ?? null,
         expires: Date.now() + TTL,
         maintenance: !!input.maintenance,
+        adoptReceiptId: input.maintenance?.adoptReceiptId,
       };
-      this.kv.put(pending(ticket.id), ticket);
+      // A repeat gets no pending row, so it cannot call finalize again.
+      if (!previous) this.kv.put(pending(ticket.id), ticket);
       return ticket;
     });
   }
@@ -242,6 +270,7 @@ export class WorkspaceDO extends Admission {
     const { actor, id, workspaceId, runId, receiptId } = ticket;
     const lock = this.holder;
     const current = this.current;
+    const recovery = this.recovery();
     const failure = ticket.recoveryOnly
       ? recoveryFailure
       : !authorized
@@ -251,6 +280,7 @@ export class WorkspaceDO extends Admission {
             lock.generation !== ticket.generation ||
             receiptId !== lock.receiptId ||
             (receiptId && !this.liveReceipt(receiptId, "apply")) ||
+            (recovery && (!recovery.stopped || recovery.receiptId !== ticket.adoptReceiptId)) ||
             this.blocked
           ? "Write fence is no longer valid"
           : rejection(ticket, evidence, current);
@@ -274,12 +304,19 @@ export class WorkspaceDO extends Admission {
     };
     if (failure) this.kv.put(refused, sequence);
     else {
+      if (!ticket.maintenance && !receiptId)
+        this.sql.exec(
+          "INSERT INTO state_requests(declaration,id) VALUES(?,?)",
+          declaration(ticket),
+          id,
+        );
       this.kv.put("state:head", head);
-      const recovery = this.recovery();
-      if (recovery) this.kv.put("state:uncertain", { ...recovery, headId: id });
+      // Only an explicit adoption from the stopped receipt can cross the
+      // recovery fence. Publication still blocks writers until its marker lands.
+      if (recovery) this.resolveRecovery();
       this.kv.put(publishing, id);
     }
-    if (ticket.recoveryOnly && receiptId && this.liveReceipt(receiptId, "apply"))
+    if (ticket.recoveryOnly && receiptId && this.canStage(actor.id, receiptId))
       this.kv.put(`recovery:${receiptId}:${evidence.sha256}`, id);
     this.kv.put(outbox(id), head);
     this.kv.delete(pending(id));
@@ -376,7 +413,19 @@ export class WorkspaceDO extends Admission {
       const width = Math.min(4, count - items.length);
       items.push(...(await Promise.all(Array.from({ length: width }, (_, i) => load(first - i)))));
     }
-    return { total, items, markerPending: this.kv.get<string>(publishing) };
+    return {
+      total,
+      items,
+      markerPending: this.kv.get<string>(publishing),
+      recovery: staged ? this.recovery() : null,
+    };
+  }
+  async deferAuxFailure(key: string) {
+    await this.arm();
+    this.kv.put("aux-failure:" + key, true);
+  }
+  auxFailurePending(key: string) {
+    return !!this.kv.get("aux-failure:" + key);
   }
   async alarm() {
     await this.ctx.storage.setAlarm(Date.now() + 60_000);
@@ -385,8 +434,10 @@ export class WorkspaceDO extends Admission {
       await discardScratch(this.env, key.slice("scratch:".length));
       this.kv.delete(key);
     }
-    for (const [key, ticket] of this.kv.list<Ticket>({ prefix: "pending:" })) {
-      if (ticket.expires > Date.now()) continue;
+    for (const [key] of this.kv.list({ prefix: "pending:" })) {
+      // A previous iteration may have yielded to a writer.
+      const ticket = this.kv.get<Ticket>(key);
+      if (!ticket || ticket.expires > Date.now()) continue;
       // Keep the reservation briefly for an already authenticated upload
       // that is still receiving bytes. Expiry fences promotion in finalize.
       if (!ticket.writing && ticket.expires + TTL > Date.now()) continue;
@@ -408,14 +459,45 @@ export class WorkspaceDO extends Admission {
         }
         // A late R2 PUT may still be in flight after the ticket expires.
         if (ticket.expires + TTL > Date.now()) continue;
-      }
-      this.kv.delete(key);
+        this.tx(() => {
+          // The object lookup yielded. A concurrent finalize may have won.
+          // Remove eligibility and record the abort together. Even a late
+          // successful PUT can now never publish this version.
+          const latest = this.ticket(ticket.id);
+          if (!latest?.writing || latest.expires + TTL > Date.now()) return;
+          this.kv.delete(key);
+          this.kv.put("abort:" + latest.id, {
+            workspaceId: latest.workspaceId,
+            id: latest.id,
+            sha256: latest.writing.sha256,
+          });
+        });
+      } else this.kv.delete(key);
+    }
+    for (const [name, { workspaceId, id, sha256 }] of this.kv.list<AbortedUpload>({
+      prefix: "abort:",
+      limit: 8,
+    })) {
+      await saveJson(this.env, `state/${workspaceId}/${id}/abort.json`, {
+        schema: 1,
+        workspaceId,
+        id,
+        key: rawKey(workspaceId, id),
+        sha256,
+      });
+      this.kv.delete(name);
     }
     for (const [, item] of this.kv.list<StateHead>({ prefix: "outbox:", limit: 8 }))
       await this.publish(item);
+    for (const [name] of this.kv.list({ prefix: "aux-failure:", limit: 8 })) {
+      await saveJson(this.env, name.slice("aux-failure:".length), { failed: true });
+      this.kv.delete(name);
+    }
     if (
       ![
+        ...this.kv.list({ prefix: "aux-failure:", limit: 1 }),
         ...this.kv.list({ prefix: "scratch:", limit: 1 }),
+        ...this.kv.list({ prefix: "abort:", limit: 1 }),
         ...this.kv.list({ prefix: "outbox:", limit: 1 }),
         ...this.kv.list({ prefix: "pending:", limit: 1 }),
       ].length

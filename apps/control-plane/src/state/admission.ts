@@ -22,6 +22,12 @@ export interface Lock {
   expires?: number;
 }
 type Recovery = { receiptId: string; runId: string; headId: string | null; stopped: boolean };
+type Retry = {
+  receiptId: string;
+  headId: string | null;
+  retryId: string;
+  generation: number;
+};
 const DAY = 86_400_000;
 const HOLDER = "state:holder";
 export function sameActor(a: Principal, b: Principal) {
@@ -90,6 +96,11 @@ export class Admission extends Records {
   }
   head() {
     return this.current;
+  }
+  // An apply may change infrastructure without ever publishing a new head.
+  // Pin this counter as well as the state version when admitting a run.
+  generation() {
+    return this.kv.get<number>("state:generation") ?? 0;
   }
   recovery() {
     return this.kv.get<Recovery>("state:uncertain") ?? null;
@@ -206,8 +217,10 @@ export class Admission extends Records {
     receiptId: string,
     expectedHeadId: string | null,
     tokenHash: string,
+    expectedGeneration: number,
   ) {
     return this.tx(() => {
+      if (this.generation() !== expectedGeneration) return false;
       const item = this.slot(receiptId);
       if (!item || item.runId !== runId || item.phase !== phase || item.expires <= Date.now())
         return false;
@@ -240,6 +253,17 @@ export class Admission extends Records {
   livePhase(runId: string, phase: Phase, receiptId: string) {
     return this.liveReceipt(receiptId, phase)?.runId === runId;
   }
+  // Closing revokes backend access immediately. The daemon can still deposit
+  // a backup for this receipt while Terraform is stopping.
+  canStage(runId: string, receiptId: string) {
+    const item = this.slot(receiptId);
+    return (
+      item?.runId === runId &&
+      item.phase === "apply" &&
+      (item.state === "dispatched" || item.state === "closing") &&
+      item.expires > Date.now()
+    );
+  }
   executor(runId: string, tokenHash: string) {
     const item = this.sql
       .exec<Slot>(
@@ -265,7 +289,8 @@ export class Admission extends Records {
       );
       this.sql.exec(
         `UPDATE admission SET state=CASE WHEN state IN ('dispatched','closing') THEN 'closing' ELSE 'closed' END,
-        tokenHash=NULL,expires=? WHERE receiptId=? AND phase=? AND runId=?`,
+        tokenHash=NULL,expires=CASE WHEN phase='apply' AND state IN ('dispatched','closing') THEN expires ELSE ? END
+        WHERE receiptId=? AND phase=? AND runId=?`,
         expires,
         receiptId,
         phase,
@@ -283,13 +308,15 @@ export class Admission extends Records {
         phase === "apply" &&
         uncertain &&
         (item.state === "dispatched" || item.state === "closing")
-      )
+      ) {
+        this.kv.put("state:generation", this.generation() + 1);
         this.kv.put("state:uncertain", {
           receiptId,
           runId,
           headId: this.current?.id ?? null,
           stopped,
         });
+      }
       this.sql.exec(
         "UPDATE admission SET state='closed',tokenHash=NULL,expires=? WHERE receiptId=?",
         Date.now() + 30 * DAY,
@@ -303,17 +330,46 @@ export class Admission extends Records {
     this.kv.put("state:uncertain", { ...current, stopped: true });
     return true;
   }
-  acknowledge(receiptId: string, expectedHeadId: string | null) {
+  protected resolveRecovery() {
+    // A concurrent explicit retry might have started preparing a new run
+    // against the incident's generation before the operator resolved it.
+    this.kv.put("state:generation", this.generation() + 1);
+    this.kv.delete("state:uncertain");
+  }
+  private mayResolve(recovery: Recovery, receiptId: string, expectedHeadId: string | null) {
+    return (
+      recovery.receiptId === receiptId &&
+      recovery.stopped &&
+      recovery.headId === expectedHeadId &&
+      (this.current?.id ?? null) === expectedHeadId &&
+      !this.blocked &&
+      !this.holder
+    );
+  }
+  reconcile(receiptId: string, expectedHeadId: string | null) {
     return this.tx(() => {
       const recovery = this.recovery();
-      if (
-        recovery?.receiptId !== receiptId ||
-        !recovery.stopped ||
-        this.blocked ||
-        this.holder ||
-        (this.current?.id ?? null) !== expectedHeadId
-      )
-        return false;
+      if (!recovery || !this.mayResolve(recovery, receiptId, expectedHeadId)) return false;
+      this.resolveRecovery();
+      return true;
+    });
+  }
+  acknowledge(receiptId: string, expectedHeadId: string | null, retryId: string) {
+    return this.tx(() => {
+      if (!retryId) return false;
+      const recovery = this.recovery();
+      const generation = this.generation();
+      if (!recovery) {
+        const prior = this.kv.get<Retry>("state:last-retry");
+        return (
+          prior?.receiptId === receiptId &&
+          prior.retryId === retryId &&
+          prior.headId === expectedHeadId &&
+          prior.generation === generation
+        );
+      }
+      if (!this.mayResolve(recovery, receiptId, expectedHeadId)) return false;
+      this.kv.put("state:last-retry", { receiptId, headId: expectedHeadId, retryId, generation });
       return this.kv.delete("state:uncertain");
     });
   }

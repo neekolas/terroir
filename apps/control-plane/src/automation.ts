@@ -100,9 +100,23 @@ async function save(c: Ctx) {
   const [updated] = await db.batch([
     db
       .prepare(
-        "UPDATE schedules SET cron=?,scheduled_cron=?,auto_apply=?,paused=?,failures=CASE WHEN paused AND NOT ? THEN 0 ELSE failures END,revision=revision+1,checked=unixepoch(),run_checked=unixepoch() WHERE workspace_id=? AND revision=? AND pending_slot IS NULL",
+        "UPDATE schedules SET cron=?,scheduled_cron=?,auto_apply=?,paused=?,failures=CASE WHEN paused AND NOT ? THEN 0 ELSE failures END,revision=revision+1,checked=CASE WHEN ? THEN unixepoch() ELSE checked END,run_checked=CASE WHEN ? THEN unixepoch() ELSE coalesce(run_checked,checked) END WHERE workspace_id=? AND revision=? AND pending_slot IS NULL",
       )
-      .bind(v.cron, v.scheduledCron, +v.autoApply, +v.paused, +v.paused, s.id, s.revision),
+      .bind(
+        v.cron,
+        v.scheduledCron,
+        +v.autoApply,
+        +v.paused,
+        +v.paused,
+        Number(v.cron !== s.cron || !!s.paused !== v.paused),
+        Number(
+          v.scheduledCron !== s.scheduled_cron ||
+            !!s.paused !== v.paused ||
+            !!s.auto_apply !== v.autoApply,
+        ),
+        s.id,
+        s.revision,
+      ),
     db
       .prepare(
         "UPDATE workspaces SET settings=json_set(settings,'$.assessmentsEnabled',json(?)),revision=revision+1 WHERE id=? AND changes()=1",
@@ -355,13 +369,17 @@ export async function tick(env: Env, at: number) {
         " AND NOT w.bootstrap AND (s.pending_slot IS NOT NULL OR (NOT s.paused AND (w.assessments_enabled OR s.scheduled_cron IS NOT NULL))) ORDER BY s.scanned,w.id LIMIT 200",
     )
     .all<Schedule>();
+  // Even busy workspaces rotate out of the scan. One bounded write
+  // avoids a separate round trip per workspace on every cron tick.
+  if (due.results.length)
+    await db
+      .prepare(
+        "UPDATE schedules SET scanned=? WHERE scanned<? AND workspace_id IN (SELECT value FROM json_each(?))",
+      )
+      .bind(now, now, JSON.stringify(due.results.map((s) => s.id)))
+      .run();
   for (const s of due.results) {
     try {
-      // Rotate even a busy workspace out of the front of the scan.
-      await db
-        .prepare("UPDATE schedules SET scanned=max(scanned,?) WHERE workspace_id=?")
-        .bind(now, s.id)
-        .run();
       if (s.pending_run) {
         // Completion can win the race with dispatch saving pending_run.
         // A compact terminal record remains available after log retention.

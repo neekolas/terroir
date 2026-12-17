@@ -46,6 +46,7 @@ export interface Ticket {
   receiptId: string | null;
   force: boolean;
   maintenance: boolean;
+  adoptReceiptId?: string | null;
   serial: number | null;
   lineage: string | null;
   md5: string | null;

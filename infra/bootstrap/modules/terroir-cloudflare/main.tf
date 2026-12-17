@@ -79,14 +79,14 @@ output "bindings" {
 }
 
 # Custom Domain creates the DNS record. The runner can refresh the domain,
-# but changes requiring Workers Scripts Write need an operator.
+# but changes requiring Worker or account token writes need an operator.
 module "management" {
   source     = "../account-token"
   account_id = local.cfg.account_id
   name       = "${local.cfg.prefix}-infrastructure"
   permissions = [
     "Access: Apps and Policies Write",
-    "Account API Tokens Write",
+    "Account API Tokens Read",
     "D1 Write",
     "Secrets Store Read",
     "Workers R2 Storage Write",

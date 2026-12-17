@@ -60,19 +60,21 @@ locals {
       max_permission       = "queue"
       token_ttl_seconds    = 900
       workspace_id         = tfe_workspace.bootstrap.id
+      project_id           = null
       enabled              = true
     }
   }
   tenant_rules = { for name, r in var.github_rules : name => merge(
-    { for k, v in r : k => v if k != "workspace" && v != null },
-    { name = name, workspace_id = tfe_workspace.tenant[r.workspace].id, enabled = true }
+    { for k, v in r : k => v if k != "workspace" },
+    { name = name, workspace_id = tfe_workspace.tenant[r.workspace].id, project_id = null, enabled = true }
   ) }
 }
 
 resource "restapi_object" "github" {
-  for_each    = merge(local.bootstrap_rules, local.tenant_rules)
-  path        = "/api/v1/admin/github-oidc-trust-rules"
-  object_id   = each.key
-  create_path = "/api/v1/admin/github-oidc-trust-rules/${each.key}"
-  data        = jsonencode(each.value)
+  for_each          = merge(local.bootstrap_rules, local.tenant_rules)
+  path              = "/api/v1/admin/github-oidc-trust-rules"
+  object_id         = each.key
+  create_path       = "/api/v1/admin/github-oidc-trust-rules/${each.key}"
+  ignore_changes_to = ["id", "revision"]
+  data              = jsonencode(each.value)
 }

@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import type { Phase, PhaseCommand, PhaseResult, PhaseSpec } from "@terroir/runner-port";
 import { getObject, putObject } from "./artifacts";
 import { stageState } from "./state";
-import { enabledProviders } from "./gateway";
+import { enabledProviders, gatewayRevision } from "./gateway";
 import { authorizeExecutor, livePhase } from "./runs";
 import { fail, run, type App, type Env } from "./platform";
 
@@ -16,6 +16,8 @@ interface Attempt {
   configKey?: string;
   savedPlan?: PhaseSpec["savedPlan"];
   relayHash?: string;
+  gatewayRevision?: string;
+  recovery?: { runId: string; workspaceId: string; proof: string; expires: number };
   canceled?: boolean;
   result?: PhaseResult;
 }
@@ -76,8 +78,52 @@ export class RunnerDO extends DurableObject<Env> {
     throw new Error("Runner did not become ready");
   }
 
+  private async prepare(spec: PhaseSpec, relaySecret: string): Promise<PhaseCommand> {
+    const { runId, workspaceId, phase, receiptId } = spec;
+    const expires = Date.now() + (phase === "plan" ? 65 : 125) * 60_000;
+    const relayHash = await digest(relaySecret);
+    // Only the daemon has both secrets. The phase token alone (also visible to
+    // Terraform) must never authorize a recovery upload after cancellation.
+    const recovery =
+      phase === "apply"
+        ? {
+            runId,
+            workspaceId,
+            proof: await digest(spec.token + "." + relaySecret),
+            expires,
+          }
+        : undefined;
+    if (this.attempt()?.canceled) throw new Error("Phase canceled");
+    this.ctx.storage.kv.put("attempt", {
+      receiptId,
+      configKey: spec.configKey,
+      savedPlan: spec.savedPlan,
+      gatewayRevision: spec.gatewayRevision,
+      relayHash,
+      recovery,
+    });
+    await this.ctx.storage.setAlarm(expires);
+    if (this.attempt()?.canceled) throw new Error("Phase canceled");
+    const starting = Date.now();
+    const imageDigest = await this.start(spec.instance);
+    const attempt = this.attempt();
+    if (!attempt || attempt.canceled) throw new Error("Phase canceled");
+    this.ctx.storage.kv.put("attempt", { ...attempt, startup: Date.now() - starting });
+    const providers = await enabledProviders(this.env, workspaceId, phase);
+    // Compare the snapshot after resolving the provider. Epochs are unique, so
+    // a transient grant enabled and then revoked cannot match the pinned set.
+    if (
+      (providers.epoch && !spec.gatewayRevision.split(":").includes(providers.epoch)) ||
+      !(await livePhase(this.env, workspaceId, runId, phase, receiptId)) ||
+      (await gatewayRevision(this.env, workspaceId)) !== spec.gatewayRevision ||
+      this.attempt()?.canceled
+    )
+      throw new Error("Inactive phase");
+    return { ...spec, origin: this.env.APP_ORIGIN, imageDigest, providers, relaySecret };
+  }
+
   async execute(spec: PhaseSpec): Promise<PhaseResult> {
-    const { receiptId, runId, workspaceId, phase } = spec;
+    const { receiptId } = spec;
     const prior = this.attempt();
     if (prior) {
       if (prior.receiptId !== receiptId || prior.canceled) throw new Error("Phase already claimed");
@@ -90,34 +136,28 @@ export class RunnerDO extends DurableObject<Env> {
     // grants permission to send a second execute, including after a VM restart.
     const relaySecret = crypto.randomUUID();
     this.ctx.storage.kv.put("attempt", { receiptId });
-    const relayHash = await digest(relaySecret);
+    let command: PhaseCommand;
+    try {
+      command = await this.prepare(spec, relaySecret);
+    } catch {
+      if (this.attempt()?.canceled) throw new Error("Phase canceled");
+      const result: PhaseResult = {
+        started: false,
+        exitCode: 1,
+        hasChanges: false,
+        resourceAdditions: 0,
+        resourceChanges: 0,
+        resourceDestructions: 0,
+        resourceImports: 0,
+        resourceReplacements: 0,
+        error: "Runner startup failed or authorization changed. Queue a fresh plan.",
+      };
+      this.ctx.storage.kv.put("attempt", { receiptId, result });
+      await this.destroy();
+      return result;
+    }
+    // Keep dispatch outside prepare. An ambiguous POST can only be inspected.
     if (this.attempt()?.canceled) throw new Error("Phase canceled");
-    this.ctx.storage.kv.put("attempt", {
-      receiptId,
-      configKey: spec.configKey,
-      savedPlan: spec.savedPlan,
-      relayHash,
-    });
-    await this.ctx.storage.setAlarm(Date.now() + (phase === "plan" ? 65 : 125) * 60_000);
-    if (this.attempt()?.canceled) throw new Error("Phase canceled");
-    const starting = Date.now();
-    const imageDigest = await this.start(spec.instance);
-    const attempt = this.attempt();
-    if (!attempt || attempt.canceled) throw new Error("Phase canceled");
-    this.ctx.storage.kv.put("attempt", { ...attempt, startup: Date.now() - starting });
-    const providers = await enabledProviders(this.env, workspaceId, phase);
-    if (
-      !(await livePhase(this.env, workspaceId, runId, phase, receiptId)) ||
-      this.attempt()?.canceled
-    )
-      throw new Error("Inactive phase");
-    const command: PhaseCommand = {
-      ...spec,
-      origin: this.env.APP_ORIGIN,
-      imageDigest,
-      providers,
-      relaySecret,
-    };
     const sent = await this.request("/execute", JSON.stringify(command));
     if (!sent.ok) throw new Error("Runner refused dispatch");
     for (let delay = 250; ; delay = Math.min(delay * 2, 10_000)) {
@@ -153,7 +193,10 @@ export class RunnerDO extends DurableObject<Env> {
   async cancel(receiptId: string, force: boolean): Promise<boolean> {
     const current = this.attempt();
     if (current && current.receiptId !== receiptId) return false;
-    this.ctx.storage.kv.put("attempt", { receiptId, canceled: true, result: current?.result });
+    const stopped = { receiptId, canceled: true, result: current?.result };
+    const recovery = force ? undefined : current?.recovery;
+    if (recovery) recovery.expires = Math.min(recovery.expires, Date.now() + 5 * 60_000);
+    this.ctx.storage.kv.put("attempt", { ...stopped, recovery });
     if (
       current &&
       !current.result &&
@@ -163,10 +206,27 @@ export class RunnerDO extends DurableObject<Env> {
         "/cancel/" + encodeURIComponent(receiptId),
         JSON.stringify({ force }),
       ).catch(() => null);
-      if (!response?.ok && this.env.LOCAL_RUNNER_ORIGIN) return false;
+      // A timeout is not termination evidence. Keep only the recovery permit
+      // while the daemon drains, until the next cancel call or hard deadline.
+      if (!response?.ok) return false;
     }
+    this.ctx.storage.kv.put("attempt", stopped);
     await this.destroy();
     return true;
+  }
+
+  recoveryTarget(runId: string, proof: string) {
+    const current = this.attempt();
+    const permit = current?.recovery;
+    if (
+      !current ||
+      !permit ||
+      permit.runId !== runId ||
+      permit.expires <= Date.now() ||
+      permit.proof !== proof
+    )
+      return null;
+    return { workspaceId: permit.workspaceId, receiptId: current.receiptId };
   }
 
   async alarm() {
@@ -181,6 +241,7 @@ export class RunnerDO extends DurableObject<Env> {
     const attempt = this.attempt();
     if (!attempt || attempt.receiptId !== receiptId || attempt.relayHash !== relayHash) return null;
     return {
+      gatewayRevision: attempt.gatewayRevision,
       config: attempt.configKey,
       plan: attempt.savedPlan?.planKey,
       lock: attempt.savedPlan?.lockKey,
@@ -210,15 +271,36 @@ export function registerRunner(app: App) {
   app.all("/internal/executor/v1/:kind", async (c) => {
     const request = c.req.raw;
     const token = /^Bearer (\S+)$/.exec(request.headers.get("authorization") ?? "")?.[1];
-    const grant = token && (await authorizeExecutor(c.env, token));
+    const kind = c.req.param("kind");
+    const secret = request.headers.get("x-runner-secret");
+    if (!token || !secret) fail(401, "Executor authentication required");
+    if (request.method === "PUT" && kind === "recovery") {
+      // Unlike ordinary executor calls, staging is allowed during graceful
+      // shutdown, after WorkspaceDO revokes all other bearer authority.
+      const runId = request.headers.get("x-terroir-run") ?? "";
+      if (!/^run-[a-zA-Z0-9]{16,64}$/.test(runId)) fail(403, "Missing recovery grant");
+      const permit = await runner(c.env, runId, "apply").recoveryTarget(
+        runId,
+        await digest(token + "." + secret),
+      );
+      if (!permit) fail(403, "Inactive recovery grant");
+      await stageState(c.env, permit.workspaceId, runId, permit.receiptId, request);
+      return new Response(null, { status: 204 });
+    }
+    const grant = await authorizeExecutor(c.env, token);
     if (!grant) fail(401, "Executor authentication required");
     const { runId, phase, receiptId, workspaceId } = grant;
-    const inputs = await runner(c.env, runId, phase).inputs(
-      receiptId,
-      await digest(request.headers.get("x-runner-secret") ?? ""),
-    );
+    const inputs = await runner(c.env, runId, phase).inputs(receiptId, await digest(secret));
     if (!inputs) fail(403, "Inactive runner");
-    const kind = c.req.param("kind");
+    if (request.method === "POST" && kind === "preflight") {
+      // The image, Terraform binary and providers can all take time to load.
+      if (
+        !(await livePhase(c.env, workspaceId, runId, phase, receiptId)) ||
+        (await gatewayRevision(c.env, workspaceId)) !== inputs.gatewayRevision
+      )
+        fail(403, "Phase authorization changed");
+      return new Response(null, { status: 204 });
+    }
     if (request.method === "POST" && kind === "logs") {
       const seq = Number(request.headers.get("x-log-sequence"));
       if (!Number.isSafeInteger(seq) || seq < 0) fail(400, "Invalid log sequence");
@@ -233,17 +315,14 @@ export function registerRunner(app: App) {
       if (!bytes) fail(404, "Artifact unavailable");
       return new Response(bytes, { headers: { "cache-control": "no-store" } });
     }
-    if (phase === "apply" && request.method === "PUT" && kind === "recovery") {
-      const bytes = await readBody(request, 32 * 1024 * 1024);
-      await stageState(c.env, workspaceId, runId, receiptId, bytes);
-      return new Response(null, { status: 204 });
-    }
     if (
       phase === "plan" &&
       request.method === "PUT" &&
       ["plan", "plan-json", "lock"].includes(kind)
     ) {
       const bytes = await readBody(request, 32 * 1024 * 1024);
+      if (!(await livePhase(c.env, workspaceId, runId, phase, receiptId)))
+        fail(403, "Inactive phase");
       const key = `runs/${workspaceId}/${runId}/${receiptId}/${kind}`;
       await putObject(c.env, bucket, key, bytes);
       return Response.json({ key, digest: await digest(bytes) });

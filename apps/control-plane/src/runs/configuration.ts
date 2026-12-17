@@ -63,6 +63,43 @@ async function readBounded(stream: ReadableStream<Uint8Array>, size: number) {
     offset += value.length;
   }
 }
+async function gunzip(bytes: Uint8Array<ArrayBuffer>) {
+  const trailer = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+  // bsdtar can pad a gzip stream to a full record on stdout. ISIZE ends
+  // in at most two zero bytes for a non-empty tar of 512-byte blocks.
+  let last = bytes.length;
+  if (bytes.length % 512 === 0) while (last > 0 && bytes[last - 1] === 0) last--;
+  for (let end = Math.min(bytes.length, last + 2); end >= last && end >= 18; end--) {
+    const expanded = trailer.getUint32(end - 4, true);
+    if (expanded > 48 * 1024 * 1024) {
+      if (last === bytes.length) fail(413, "Expanded configuration too large");
+      continue;
+    }
+    if (!expanded || expanded % 512 !== 0) continue;
+    // Verify gzip checksum, trailer and actual output size before use.
+    try {
+      return await inflate(bytes.subarray(0, end), expanded);
+    } catch (error) {
+      if (end === last) throw error;
+    }
+  }
+  fail(422, "Invalid configuration archive");
+}
+
+async function inflate(bytes: Uint8Array<ArrayBuffer>, expanded: number) {
+  const decompressor = new DecompressionStream("gzip");
+  const writer = decompressor.writable.getWriter();
+  const [tar] = await Promise.all([
+    readBounded(decompressor.readable, expanded),
+    (async () => {
+      for (let i = 0; i < bytes.length; i += 8192) await writer.write(bytes.subarray(i, i + 8192));
+      await writer.close();
+    })(),
+  ]);
+  if (tar.length !== expanded) fail(422, "Invalid configuration archive");
+  return tar;
+}
+
 async function archive(req: Request) {
   const limit = 32 * 1024 * 1024;
   const length = Number(req.headers.get("content-length") ?? limit);
@@ -70,14 +107,7 @@ async function archive(req: Request) {
     fail(413, "Invalid configuration size");
   const bytes = await readBounded(req.body, length);
   try {
-    const expanded = new DataView(bytes.buffer, bytes.length - 4, 4).getUint32(0, true);
-    if (expanded > 48 * 1024 * 1024) fail(413, "Expanded configuration too large");
-    const decompressor = new DecompressionStream("gzip");
-    const writer = decompressor.writable.getWriter();
-    const [tar] = await Promise.all([
-      readBounded(decompressor.readable, expanded),
-      writer.write(bytes).then(() => writer.close()),
-    ]);
+    const tar = await gunzip(bytes);
     let count = 0;
     for (const _file of extractConfiguration(tar)) count++;
     if (count === 0) fail(422, "Empty configuration archive");

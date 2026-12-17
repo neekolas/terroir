@@ -86,7 +86,12 @@ export async function beginMutation(c: Ctx, route: string) {
   let target = c.env.ORG_NAME;
   for (const [i, name] of route.split("/").entries()) {
     if (!name.startsWith(":") || /^:(action|kind|phase|provider)\b/.test(name)) continue;
-    const value = parts[i] ?? "";
+    let value;
+    try {
+      value = decodeURIComponent(parts[i] ?? "");
+    } catch {
+      fail(400, "Invalid route encoding");
+    }
     if (/^[\w.~-]{1,256}$/.test(value)) target = value;
   }
   const event = {

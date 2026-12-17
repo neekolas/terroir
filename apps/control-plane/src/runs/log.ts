@@ -26,7 +26,8 @@ export class LogStore {
   }
   async append(read: () => RunRecord, phase: Phase, receiptId: string, chunk: string, seq: number) {
     const r = read();
-    if (r[phase].id !== receiptId || !r[phase].dispatched) throw new Error("Inactive log writer");
+    if (r.stop || r[phase].id !== receiptId || !r[phase].dispatched)
+      throw new Error("Inactive log writer");
     const prior = this.last(phase);
     const expected = (prior?.seq ?? -1) + 1;
     if (seq < expected) return;
@@ -34,7 +35,8 @@ export class LogStore {
     const key = "logs/" + r.id + "/" + phase + "/" + seq;
     const bytes = new TextEncoder().encode(chunk.replaceAll("\x02", " ").replaceAll("\x03", " "));
     await putObject(this.env, this.env.ARTIFACTS_BUCKET, key, bytes);
-    if (phaseDone(read(), phase)) throw new Error("Log already finished");
+    const latest = read();
+    if (latest.stop || phaseDone(latest, phase)) throw new Error("Log already finished");
     this.sql.exec(
       "INSERT OR IGNORE INTO log VALUES(?,?,?,?,?)",
       phase,
