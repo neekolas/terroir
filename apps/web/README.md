@@ -12,6 +12,8 @@ The organization socket carries invalidations. Every view reads its data from th
 | Changed user or organization role             | New authenticated view         | Replace the directory and all open views with the new user’s authorized data.                                           |
 | Socket close 4003, HTTP 401 or denied session | Denied                         | Stop reconnects and polling, discard all views and require a fresh sign-in.                                             |
 
-Each active read follows Idle → Reading → Idle. A refresh during a read moves it to Invalidated. When that request completes, discard its superseded result and start one follow-up. Errors clear the prior data immediately. Unmounting moves the read to Disposed, where late responses have no effect.
+Each subscription runs one request at a time. A refresh moves Reading → Invalidated. The first invalidated success starts a follow-up without publishing. A refresh during that follow-up moves Following → Queued. Publish the follow-up and start one more read if queued. This guarantees progress within two completed reads under continuous refreshes. Errors and session checks publish immediately. Disposed subscriptions ignore late responses.
+
+One-time token results live only in the current tab’s memory. Hide the value while reconnecting or when the session check fails. A fresh session can restore it on the same page for the same organization, user and role. Discard it on dismissal, navigation, access denial or a change of identity or role. A late creation response cannot bring it back.
 
 Run `pnpm exec vitest run apps/web/src/sync.test.ts` at the repository root to exercise generated transition sequences.

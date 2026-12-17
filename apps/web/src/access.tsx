@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Link } from "@tanstack/react-router";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { Link, useLocation } from "@tanstack/react-router";
 import { Plus } from "lucide-react";
 import {
   api,
@@ -7,6 +7,7 @@ import {
   org,
   ref,
   rel,
+  sessionKey,
   text,
   useList,
   useOrg,
@@ -487,12 +488,37 @@ function localDate(daysFromNow: number) {
   return [day.getFullYear(), pad(day.getMonth() + 1), pad(day.getDate())].join("-");
 }
 
+// A newly issued token cannot be fetched again. Keep just this result above
+// disposable snapshots, bound to its original page, principal and privileges.
+type Issue = { path: string; issuer: string; subject: string; value?: string };
+const TokenContext = createContext<{
+  connected: boolean;
+  path: string;
+  issue?: Issue;
+  setIssue: React.Dispatch<React.SetStateAction<Issue | undefined>>;
+} | null>(null);
+
+export function TokenScope({ connected, children }: { connected: boolean; children: ReactNode }) {
+  const path = useLocation({ select: (l) => l.pathname });
+  const [issue, setIssue] = useState<Issue>();
+  useEffect(() => {
+    if (!issue) return;
+    const clear = () => setIssue(undefined);
+    if (issue.path !== path) return clear();
+    window.addEventListener("pagehide", clear);
+    return () => window.removeEventListener("pagehide", clear);
+  }, [issue, path]);
+  return <TokenContext value={{ connected, path, issue, setIssue }}>{children}</TokenContext>;
+}
+
 export function Tokens() {
   const { session } = useOrg();
+  const { connected, path: page, issue, setIssue } = useContext(TokenContext)!;
+  const issuer = sessionKey(session);
+  const current = issue?.path === page && issue.issuer === issuer ? issue : undefined;
   const base = org(session);
   const teams = useList(session.principal.owner ? base + "/teams" : "");
-  const [subject, set] = useState("user");
-  const [token, reveal] = useState("");
+  const [subject, set] = useState(current?.subject ?? "user");
   const single = subject === "org";
   const path = single
     ? base + "/authentication-token"
@@ -501,9 +527,15 @@ export function Tokens() {
       "/authentication-tokens";
   const tokens = useList(single ? "" : path);
   const orgToken = useRead(single ? path : "");
+  const denied = (single ? orgToken : tokens).status === 403;
+  const token = connected && !denied && current?.value;
+  useEffect(() => {
+    if (issue && (!current || denied)) setIssue(undefined);
+  }, [issue, current, denied, setIssue]);
   return (
     <>
       <Head title="API tokens" description="Manage credentials for Terraform and API clients." />
+      {!connected && <p role="status">Waiting for your session to reconnect.</p>}
       <Panel
         title="Tokens"
         tools={
@@ -512,6 +544,7 @@ export function Tokens() {
               <select
                 aria-label="Token owner"
                 value={subject}
+                disabled={!!current}
                 onChange={(e) => set(e.target.value)}
               >
                 <option value="user">Personal</option>
@@ -525,20 +558,31 @@ export function Tokens() {
             )}
             <Action
               primary
+              disabled={!connected || !!current || denied}
               label={single ? "Replace token" : "New token"}
               title={single ? "Replace organization token" : "Create token"}
               confirm={single ? session.organization : undefined}
               submit={async (form) => {
-                const { data } = await api(
-                  path,
-                  "POST",
-                  body("authentication-tokens", {
-                    description: text(form, "description"),
-                    "expired-at": new Date(text(form, "expires") + "T00:00:00").toISOString(),
-                    "manage-tokens": form.has("manage"),
-                  }),
-                );
-                reveal(data.attributes.token ?? "");
+                const request = { path: page, issuer, subject };
+                setIssue(request);
+                let value: string | undefined;
+                try {
+                  const { data } = await api(
+                    path,
+                    "POST",
+                    body("authentication-tokens", {
+                      description: text(form, "description"),
+                      "expired-at": new Date(text(form, "expires") + "T00:00:00").toISOString(),
+                      "manage-tokens": form.has("manage"),
+                    }),
+                  );
+                  value = data.attributes.token;
+                } finally {
+                  // A late response must not restore a dismissed or revoked result.
+                  setIssue((active) =>
+                    active === request ? (value ? { ...request, value } : undefined) : active,
+                  );
+                }
               }}
             >
               {single ? (
@@ -593,7 +637,7 @@ export function Tokens() {
         </Data>
       </Panel>
       {token && (
-        <Modal title="Token created" close={() => reveal("")}>
+        <Modal title="Token created" close={() => setIssue(undefined)}>
           <div className="pad stack">
             <p>Store this value securely. It will only appear once.</p>
             <code>{token}</code>

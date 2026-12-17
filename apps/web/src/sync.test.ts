@@ -82,29 +82,35 @@ test("denial drops the watermark and absorbs late frames, completions and reconn
   );
 });
 
-test("coalesced reads finish only after the last invalidation and never after disposal", async () => {
+test("refresh bursts coalesce, publish within two reads and never defer access checks", async () => {
+  const batch = fc.tuple(fc.nat(4), fc.constantFrom("success" as const, "required" as const));
   await fc.assert(
-    fc.property(fc.array(fc.boolean()), (steps) => {
-      let state: ReadState = readTransition("idle", "refresh");
-      let requested = 1;
-      let inFlight = requested;
-      for (const refresh of steps) {
-        if (refresh) {
-          requested++;
-          state = readTransition(state, "refresh");
-        } else {
-          state = readTransition(state, "resolve");
-          if (state === "idle") {
-            expect(inFlight).toBe(requested);
-            state = readTransition(state, "refresh");
-            requested++;
-          } else expect(inFlight).toBeLessThan(requested);
-          inFlight = requested;
+    fc.property(fc.array(batch), (batches) => {
+      let state: ReadState = "idle";
+      let skipped = 0;
+      for (const [refreshes, outcome] of batches) {
+        if (state === "idle") {
+          const start = readTransition(state, "refresh");
+          expect(start.start).toBe(true);
+          state = start.state;
         }
+        for (let i = 0; i < refreshes; i++) {
+          const next = readTransition(state, "refresh");
+          expect(next.start || next.publish).toBeUndefined();
+          state = next.state;
+        }
+        const done = readTransition(state, outcome);
+        expect(!!done.start).toBe(refreshes > 0);
+        if (!refreshes || outcome === "required") expect(done.publish).toBe(true);
+        else if (!skipped) expect(done.publish).toBeUndefined();
+        skipped = done.publish ? 0 : skipped + 1;
+        expect(skipped).toBeLessThan(2);
+        state = done.state;
       }
       const disposed = readTransition(state, "dispose");
-      expect(readTransition(disposed, "resolve")).toBe("disposed");
-      expect(readTransition(disposed, "refresh")).toBe("disposed");
+      expect(disposed).toEqual({ state: "disposed" });
+      for (const event of ["refresh", "success", "required"] as const)
+        expect(readTransition(disposed.state, event)).toEqual(disposed);
     }),
     options,
   );
