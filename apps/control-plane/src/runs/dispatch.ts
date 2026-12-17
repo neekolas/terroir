@@ -35,8 +35,13 @@ export async function checkPins(env: Env, r: RunRecord, phase: Phase): Promise<P
   const store = workspace(env, ws.id);
   if (r.automation && (await read<string>(store, "committed-configuration")).value !== r.config.id)
     return null;
+  const generation = await store.generation();
+  // A failed writer may have made real changes without a single checkpoint.
+  // Approval cannot survive that incident even if serial and lineage match.
+  if (!r.planOnly && r.admissionGeneration !== generation) return null;
   const head = await store.head();
   const pins = {
+    generation,
     gateway: await gatewayRevision(env, ws.id),
     head: head ? { id: head.id, lineage: head.lineage, serial: head.serial } : null,
     variables: await variableRevision(env, ws.id),
@@ -45,6 +50,7 @@ export async function checkPins(env: Env, r: RunRecord, phase: Phase): Promise<P
     const old = r.pins;
     if (
       !old ||
+      pins.generation !== old.generation ||
       pins.gateway !== old.gateway ||
       pins.variables !== old.variables ||
       pins.head?.id !== old.head?.id ||

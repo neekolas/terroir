@@ -28,6 +28,8 @@ export async function resource(
   const canCancel =
     rights.has(r.planOnly ? "plan" : "queue") && (p.kind !== "ci" || p.id === r.creator.id);
   const pending = waiting(r) && !r.stop;
+  const current =
+    pending && r.pins?.generation === (await workspace(env, r.workspaceId).generation());
   const recovery =
     r.recovery && !r.recovery.retryId ? await workspace(env, r.workspaceId).recovery() : null;
   const cancelable = !terminal(r) && !r.stop && !r[r.phase].result;
@@ -39,6 +41,7 @@ export async function resource(
       "allow-empty-apply": r.options.allowEmptyApply,
       "created-at": r.createdAt,
       "has-changes": !!r.plan.result?.hasChanges,
+      "logs-incomplete": !!(r.plan.result?.logsIncomplete || r.apply.result?.logsIncomplete),
       "is-destroy": r.options.isDestroy,
       message: r.message,
       "minimal-refresh": r.options.minimalRefresh,
@@ -57,7 +60,9 @@ export async function resource(
       recovery:
         recovery?.receiptId === r.recovery?.receiptId && recovery
           ? { ...r.recovery, ...recovery }
-          : (r.recovery ?? null),
+          : r.recovery
+            ? { ...r.recovery, reconciled: !r.recovery.retryId }
+            : null,
       permissions: {
         "can-apply": canApprove,
         "can-cancel": canCancel,
@@ -69,7 +74,7 @@ export async function resource(
         "is-cancelable": cancelable,
         "is-force-cancelable": force,
         "is-discardable": pending,
-        "is-confirmable": pending,
+        "is-confirmable": current,
       },
     },
     relationships: {
@@ -113,6 +118,7 @@ export async function phaseData(env: Env, r: RunRecord, p: Principal, phase: Pha
       status,
       "has-changes": !!result?.hasChanges,
       "log-read-url": log,
+      "logs-incomplete": !!result?.logsIncomplete,
       "timing-ms": result?.timing,
       "resource-additions": result?.resourceAdditions ?? 0,
       "resource-changes": result?.resourceChanges ?? 0,

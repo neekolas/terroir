@@ -26,7 +26,7 @@ function addresses(attrs: Row, key: string) {
   return values as string[];
 }
 
-export async function startRun(
+export async function prepareRun(
   env: Env,
   ws: string,
   creator: Principal,
@@ -34,6 +34,7 @@ export async function startRun(
   attrs: Row,
   runId = id("run"),
   automation?: RunRecord["automation"],
+  recoveryReceipt?: string,
 ) {
   const info = await remoteWorkspace(env, ws);
   if (!config.digest || config.workspaceId !== ws)
@@ -95,12 +96,20 @@ export async function startRun(
     JSON.stringify(variables).length > 32768
   )
     fail(422, "Invalid run variables");
+  const store = workspace(env, ws);
+  const admissionGeneration = await store.generation();
+  if (!planOnly) {
+    const pending = await store.recovery();
+    if (pending?.receiptId !== recoveryReceipt)
+      fail(409, "Resolve the current recovery before queueing a run.");
+  }
   const createdAt = new Date().toISOString();
   const record: RunRecord = {
     id: runId,
     workspaceId: ws,
     creator,
     createdAt,
+    admissionGeneration,
     automation,
     config,
     bootstrap: info.bootstrap,
@@ -120,6 +129,19 @@ export async function startRun(
     plan: { id: id("receipt") },
     apply: { id: id("receipt") },
   };
+  return record;
+}
+
+export async function startRun(
+  env: Env,
+  ws: string,
+  creator: Principal,
+  config: Configuration,
+  attrs: Row,
+  runId = id("run"),
+  automation?: RunRecord["automation"],
+) {
+  const record = await prepareRun(env, ws, creator, config, attrs, runId, automation);
   const actor = run(env, runId);
   if (!(await actor.start(record))) {
     const old = await actor.snapshot();

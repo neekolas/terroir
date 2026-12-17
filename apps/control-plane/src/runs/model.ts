@@ -19,6 +19,7 @@ export interface Configuration {
 }
 
 export interface Pins {
+  generation: number;
   variables: string;
   gateway: string;
   head: { id: string; serial: number; lineage: string } | null;
@@ -41,7 +42,10 @@ export type Status =
 export interface Receipt {
   id: string;
   started?: number;
+  grantedAt?: number;
   dispatched?: boolean;
+  sent?: boolean;
+  detached?: boolean;
   result?: PhaseResult;
   expiresAt?: number;
   finishedAt?: string;
@@ -53,6 +57,13 @@ export interface RunRecord {
   config: Configuration;
   createdAt: string;
   creator: Principal;
+  admissionGeneration: number;
+  decisions?: {
+    actor: Principal;
+    action: "confirmed" | "cancel" | "force-cancel" | "discard";
+    reason?: string;
+    published?: boolean;
+  }[];
   confirmedBy?: Principal;
   automation?: "drift" | "scheduled" | "trigger";
   bootstrap: boolean;
@@ -127,9 +138,16 @@ export async function authorizeExecutor(env: Env, token: string) {
   if (!parts) return null;
   const [, workspaceId, runId] = parts;
   const grant = await workspace(env, workspaceId).executor(runId, await sha256(token));
-  if (!grant || !(await livePhase(env, workspaceId, runId, grant.phase, grant.receiptId)))
-    return null;
-  return { workspaceId, runId, phase: grant.phase, receiptId: grant.receiptId };
+  if (!grant) return null;
+  const pins = await activePins(env, workspaceId, runId, grant.phase, grant.receiptId);
+  if (!pins) return null;
+  return {
+    workspaceId,
+    runId,
+    phase: grant.phase,
+    receiptId: grant.receiptId,
+    gatewayRevision: pins.gateway,
+  };
 }
 
 export async function livePhase(
@@ -139,17 +157,28 @@ export async function livePhase(
   phase: Phase,
   receiptId: string,
 ): Promise<boolean> {
+  return !!(await activePins(env, workspaceId, runId, phase, receiptId));
+}
+
+async function activePins(
+  env: Env,
+  workspaceId: string,
+  runId: string,
+  phase: Phase,
+  receiptId: string,
+): Promise<Pins | null> {
   const r = await run(env, runId).snapshot();
-  return (
-    !!r &&
+  return r?.pins &&
     r.workspaceId === workspaceId &&
     r.phase === phase &&
     !r.stop &&
     !phaseDone(r, phase) &&
     r[phase].id === receiptId &&
     !!r[phase].dispatched &&
-    workspace(env, workspaceId).livePhase(runId, phase, receiptId)
-  );
+    !r[phase].result &&
+    (await workspace(env, workspaceId).livePhase(runId, phase, receiptId))
+    ? r.pins
+    : null;
 }
 
 export async function recordExpiry(env: Env, runId: string, receiptId: string, expiresAt: number) {
