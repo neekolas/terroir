@@ -1,5 +1,5 @@
 import { S3Client } from "@aws-sdk/client-s3";
-import { describe, wrapObjectKey } from "@terroir/crypto";
+import { describe, wrapObjectKey } from "../../../packages/crypto/src/index.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";

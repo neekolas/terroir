@@ -56,13 +56,10 @@ importers:
         version: 2.9.1
 
   apps/cli:
-    dependencies:
+    devDependencies:
       '@aws-sdk/client-s3':
         specifier: 3.1192.0
         version: 3.1192.0
-      '@terroir/crypto':
-        specifier: workspace:*
-        version: link:../../packages/crypto
       stream-chain:
         specifier: 4.4.2
         version: 4.4.2

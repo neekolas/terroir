@@ -1,5 +1,5 @@
 import { GetObjectCommand, ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
-import { openObjectKey, publicKeyForSeed, sha256Hex } from "@terroir/crypto";
+import { openObjectKey, publicKeyForSeed, sha256Hex } from "../../../packages/crypto/src/index.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { link, open, unlink } from "node:fs/promises";
