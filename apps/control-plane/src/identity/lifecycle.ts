@@ -41,6 +41,8 @@ const issueBearer = (expiry = "?") =>
 const issueTeamOrOrg = issueBearer("coalesce(?,unixepoch('now','+2 years'))");
 export const issueToken = {
   service: issueBearer() + " RETURNING *",
+  ci:
+    issueBearer() + " WHERE NOT EXISTS (SELECT 1 FROM ci_oidc_jti_replay WHERE jti=?) RETURNING id",
   organization: issueTeamOrOrg + " RETURNING *",
   team: issueTeamOrOrg + " WHERE EXISTS (SELECT 1 FROM teams WHERE id=?) RETURNING *",
   user: issueBearer() + ` WHERE EXISTS (${activeUserQuery}) RETURNING *`,

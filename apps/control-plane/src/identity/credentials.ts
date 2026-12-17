@@ -53,7 +53,7 @@ export async function newToken(
   expires: number | null,
   description: string | null,
   metadata: Row = {},
-  codeHash?: string,
+  proofHash?: string,
 ) {
   const tokenId = id("at");
   const token = "tfc_" + prefixes[kind] + "_" + tokenId.slice(3) + "." + secret();
@@ -67,8 +67,11 @@ export async function newToken(
     JSON.stringify(metadata),
   ];
   let insert: D1PreparedStatement;
-  if (kind === "user" && codeHash !== undefined)
-    insert = session.prepare(issueToken.oauth).bind(...values, subject, codeHash, subject);
+  if (kind === "ci") {
+    if (!proofHash) throw new Error("Missing CI proof digest");
+    insert = session.prepare(issueToken.ci).bind(...values, proofHash);
+  } else if (kind === "user" && proofHash !== undefined)
+    insert = session.prepare(issueToken.oauth).bind(...values, subject, proofHash, subject);
   else if (kind === "user" || kind === "team")
     insert = session.prepare(issueToken[kind]).bind(...values, subject);
   else
