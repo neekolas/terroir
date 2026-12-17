@@ -1,4 +1,6 @@
+/// <reference types="vite/client" />
 import { mediaType } from "@terroir/tfe-protocol";
+import avatarUrl from "../../../docs/public/mark.svg?inline";
 import { fail, json, type App, type Ctx, type Principal } from "../platform";
 import { body, checkOrg, list, now, object, string } from "./common";
 import { newToken, revalidate, type Token } from "./credentials";
@@ -14,6 +16,17 @@ export function userResource(p: Principal) {
       owner: p.owner,
       "org-role": p.orgRole,
       "is-service-account": p.kind !== "user",
+      "avatar-url": avatarUrl,
+      // Terroir has no local second factor. Access handles sign-in separately.
+      "two-factor": { enabled: false, verified: false },
+      permissions: {
+        "can-create-organizations": false,
+        "can-change-email": false,
+        "can-change-username": false,
+        "can-manage-user-tokens": p.kind === "user" && !p.tokenId,
+        "can-view2fa-settings": false,
+        "can-manage-hcp-account": false,
+      },
     },
   };
 }
