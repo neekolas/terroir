@@ -84,6 +84,12 @@ The example assumes one application infrastructure repository with three Terrafo
 
 The `developers` team starts empty. Add members in Permissions or bind a signed group from Access. Both app workspaces inherit `AWS_REGION=us-west-2`. This sets a default region and grants no cloud credentials. GitHub jobs require their own [per-workspace rules](../../actions/README.md). Keep platform code and permissions separate. The [root](org.tf) defines `platform-bootstrap` separately. See [resource references and workspace GitHub trust](../examples/README.md).
 
+### Identify the owner login
+
+When Terraform opens **Connect Terraform CLI?**, check the organization, email and `owner` role. Note the public label, such as `Terraform CLI · 12AB-34CD-56EF`, before choosing **Authorize CLI**. If an older release shows no label, record the **Target** of this login’s `auth.cli_login` event in **Audit log** after signing in.
+
+When finished, find the exact label under **API tokens → Personal**. For an older login or a duplicate label, match the `at-` ID under the description to the audit target. Stop if you cannot identify the login. Choose **Revoke** on the matching row and check the label and ID in the confirmation. The installer’s `revoke` command only ends setup access. `terraform logout` only removes a local copy.
+
 ### Recover an interrupted setup
 
 - A `seed.pending` file means the creation result is uncertain. Check the account, store, secret name, audit log and request outcome. Metadata alone cannot prove a secret value. If creation demonstrably failed without a write, archive the pending file outside the installer and retry with the original escrowed fingerprint. If the exact write is independently confirmed, rename the pending file to `seeded`. Otherwise stop. Never replace a key to clear this error.
@@ -97,7 +103,7 @@ After a successful organization apply revoke the temporary Cloudflare operator t
 
 ## Migrate once
 
-Keep writers fenced. Start with the original local state and an empty remote workspace. Cutover uses an isolated owner login, confirms day-zero revocation on the server, checks workspace identity and an absent state head, saves a private backup and writes the cloud backend. Review the interactive Terraform migration prompt. Stop on an existing destination state or any unexpected migration. Never force-copy over another head.
+Keep writers fenced. Start with the original local state and an empty remote workspace. Cutover uses an [isolated owner login](#identify-the-owner-login), confirms day-zero revocation on the server, checks workspace identity and an absent state head, saves a private backup and writes the cloud backend. Review the interactive Terraform migration prompt. Stop on an existing destination state or any unexpected migration. Never force-copy over another head.
 
 ```sh
 unset CLOUDFLARE_API_TOKEN
@@ -139,7 +145,7 @@ Commit the reviewed generated root. Before the first automated run, configure pr
 
 **Drain before updating either Worker or the runner image.** Follow [the maintenance procedure](../../apps/control-plane/MAINTENANCE.md). Enable maintenance as a human owner, poll until all workspaces are clear and keep admission closed throughout rollout. Deferred Durable Object updates and gradual container rollout still require a drain.
 
-Use the verified operator root and its private receipts. Refresh the isolated owner login with `HOME="$platform.private" terraform login tf.example.org` for the installation hostname. Supply the separate release token as `CLOUDFLARE_API_TOKEN`. Both commands check the original migration version, current lineage, recovery marker and drained maintenance revision.
+Use the verified operator root and its private receipts. Refresh the [isolated owner login](#identify-the-owner-login) with `HOME="$platform.private" terraform login tf.example.org` for the installation hostname. Supply the separate release token as `CLOUDFLARE_API_TOKEN`. Both commands check the original migration version, current lineage, recovery marker and drained maintenance revision.
 
 If the cloud backend metadata was lost after a verified migration, restore the reviewed root and its private receipts. Confirm the original cloud workspace and current head under a fence. With no local state present, run `HOME="$platform.private" terraform -chdir="$platform" init -lockfile=readonly`. Stop on any migration prompt. Confirm `status` reports a managed installation before proceeding.
 

@@ -21,13 +21,13 @@ Expect `applied`. Confirm you revoked the temporary Cloudflare operator token at
 
 ## 2. Move the state once
 
-Before a new login, note existing **Terraform CLI** entries under **API tokens → Personal** so you can identify this login later.
+If Terraform prompts for a new login, sign in through Access as the organization owner. On **Connect Terraform CLI?**, note the public label, such as `Terraform CLI · 12AB-34CD-56EF`, before choosing **Authorize CLI**. You will use it to revoke this login later.
 
 ```sh
 node "$bootstrap" cutover "$platform"
 ```
 
-Sign in through Access as the organization owner when Terraform prompts. The installer keeps this login under `$platform.private`. That directory and its `.terraform.d` directory must have mode `0700`. The credentials file must have mode `0600`.
+The installer keeps this login under `$platform.private`. That directory and its `.terraform.d` directory must have mode `0700`. The credentials file must have mode `0600`.
 
 The installer compares local state with `org.sha256`, checks the destination workspace ID and confirms it is unlocked and empty. It revokes setup access again, saves `before.tfstate` and the original `backend.tf` in the private directory, then writes the `cloud` block.
 
