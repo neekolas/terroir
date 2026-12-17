@@ -21,6 +21,7 @@ export interface StateHead {
   actor: Principal;
   failure: string | null;
   outputsMatch: boolean;
+  outputsHash?: string;
   maxSerial: number;
 }
 export type Evidence = Pick<
@@ -59,6 +60,7 @@ export const rawKey = (ws: string, id: string) => `state/${ws}/${id}/terraform.t
 export const indexKey = (ws: string, staged: boolean, n: number) =>
   `state/${ws}/${staged ? "refused" : "history"}/${n}.json`;
 export const metadataKey = (ws: string, id: string) => `state/${ws}/${id}/metadata.json`;
+export const outputKey = (ws: string, id: string) => `state/${ws}/${id}/outputs.json`;
 export const auxiliaryKey = (ws: string, id: string) => `state/${ws}/${id}/show.json`;
 
 export function stateWorkspace(id: string) {
@@ -116,48 +118,6 @@ export function outputDigest(raw: Row) {
   return digest(encoder.encode(canonical(outputs(raw).sort((a, b) => (a.name < b.name ? -1 : 1)))));
 }
 
-export async function inspect(bytes: Uint8Array): Promise<Evidence> {
-  const raw = parse(bytes);
-  const {
-    version,
-    serial,
-    lineage,
-    resources = [],
-    terraform_version: terraformVersion = "",
-  } = raw;
-  if (
-    version !== 4 ||
-    !Number.isSafeInteger(serial) ||
-    typeof serial !== "number" ||
-    serial < 0 ||
-    typeof lineage !== "string" ||
-    !lineage ||
-    lineage.length > 256 ||
-    typeof terraformVersion !== "string" ||
-    terraformVersion.length > 128 ||
-    !Array.isArray(resources)
-  )
-    fail(422, "Invalid Terraform v4 state");
-  let resourceCount = 0;
-  for (const resource of resources) {
-    const { instances, mode, name, type } = asRow(resource);
-    if (!Array.isArray(instances) || typeof name !== "string" || typeof type !== "string")
-      fail(422, "Invalid resource");
-    if (mode !== "data") resourceCount += instances.length;
-  }
-  return {
-    serial,
-    lineage,
-    resourceCount,
-    terraformVersion,
-    outputsCount: outputs(raw).length,
-    size: bytes.byteLength,
-    md5: await digest(bytes, "MD5"),
-    sha256: await digest(bytes),
-    outputsHash: await outputDigest(raw),
-  };
-}
-
 export function rejection(ticket: Ticket, bytes: Evidence, current: StateHead | null) {
   if (ticket.md5 !== null && ticket.md5 !== bytes.md5) return "State checksum mismatch";
   if (ticket.serial !== null && ticket.serial !== bytes.serial)
@@ -175,52 +135,7 @@ export function rejection(ticket: Ticket, bytes: Evidence, current: StateHead | 
   return null;
 }
 
-// Preserve all numeric lexemes, unknown fields and provider data. Mutating a
-// parsed JS object and stringifying it would round arbitrary-precision numbers.
-export function advance(bytes: Uint8Array, serial: number) {
-  if (!Number.isSafeInteger(serial)) fail(422, "Serial overflow");
-  const text = decoder.decode(bytes);
-  let depth = 0;
-  let index = -1;
-  let end = -1;
-  for (let i = 0; i < text.length; i++) {
-    const token = text[i];
-    if (token === "{" || token === "[") depth++;
-    else if (token === "}" || token === "]") depth--;
-    else if (token === '"') {
-      const start = i;
-      while (++i < text.length && text[i] !== '"') if (text[i] === "\\") i++;
-      if (depth !== 1 || JSON.parse(text.slice(start, i + 1)) !== "serial") continue;
-      const next = i + 1;
-      const match = /^\s*:\s*(\d+)(?=\s*[,}])/.exec(text.slice(next));
-      if (!match) continue;
-      if (index !== -1) fail(422, "Duplicate serial");
-      end = next + match[0].length;
-      index = end - match[1].length;
-    }
-  }
-  if (index < 0) fail(422, "Invalid serial");
-  return encoder.encode(text.slice(0, index) + String(serial) + text.slice(end));
-}
-
-function resources(raw: Row) {
-  const entries = new Map<string, string>();
-  for (const resource of (raw.resources ?? []) as Row[]) {
-    const address = [
-      resource.module,
-      resource.mode === "data" ? "data" : null,
-      resource.type,
-      resource.name,
-    ]
-      .filter(Boolean)
-      .join(".");
-    entries.set(address, canonical(resource));
-  }
-  return entries;
-}
-export function redactedDiff(left: Row, right: Row) {
-  const a = resources(left),
-    b = resources(right);
+export function redactedDiff(a: Map<string, string>, b: Map<string, string>) {
   return {
     added: [...b.keys()].filter((k) => !a.has(k)),
     removed: [...a.keys()].filter((k) => !b.has(k)),

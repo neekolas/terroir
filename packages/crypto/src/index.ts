@@ -38,6 +38,18 @@ export function sha256Hex(bytes: Uint8Array): string {
   return bytesToHex(sha256(bytes));
 }
 
+// Streaming state uploads need both the authenticated SHA-256 digest and
+// Terraform's legacy wire checksum without retaining the entire file.
+export function streamingHash(algorithm: "sha256" | "md5" = "sha256") {
+  const hash = algorithm === "sha256" ? sha256.create() : md5.create();
+  return {
+    update: (bytes: Uint8Array) => {
+      hash.update(bytes);
+    },
+    hex: () => bytesToHex(hash.digest()),
+  };
+}
+
 // The checksum requested by the R2 protocol, never used to authenticate content.
 export function ssecKeyMd5(key: Bytes): string {
   return bytesToHex(md5(key));

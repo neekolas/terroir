@@ -149,3 +149,150 @@ export async function deleteObject(env: Env, bucket: R2Bucket, key: string): Pro
   await bucket.delete(key);
   await bucket.delete(key + suffix);
 }
+
+// Large state files have already been hashed and validated while receiving
+// encrypted scratch blocks. Only R2 can supply a native streamed SSE-C sink.
+// Local emulation bounds each AES-GCM operation and authenticates the ordered
+// list of encrypted blocks with an independently encrypted manifest.
+const localPrefix = "terroir-local-blocks-v1\n";
+export async function putStreamedObject(
+  env: Env,
+  bucket: R2Bucket,
+  key: string,
+  content: Content,
+  blocks: AsyncIterable<Uint8Array>,
+) {
+  const id = identity(env, bucket, key);
+  const { size, sha256 } = content;
+  if (id.mode === "local-aes-gcm") {
+    const digests: string[] = [];
+    let length = 0;
+    for await (const block of blocks) {
+      length += block.length;
+      const digest = sha256Hex(block);
+      await putObject(env, bucket, key + "/local/" + digests.length + "-" + digest, block);
+      digests.push(digest);
+    }
+    if (length !== size) throw new Error("Truncated state");
+    await putObject(
+      env,
+      bucket,
+      key,
+      new TextEncoder().encode(localPrefix + JSON.stringify({ size, sha256, digests })),
+    );
+    return;
+  }
+  const ssecKey = await reserve(bucket, id, await seed(env), { size, sha256 });
+  try {
+    const stream = new FixedLengthStream(size);
+    const writer = stream.writable.getWriter();
+    const upload = bucket.put(key, stream.readable, { onlyIf, ssecKey: ssecKey.buffer, sha256 });
+    const pump = async () => {
+      try {
+        for await (const bytes of blocks) await writer.write(bytes);
+        await writer.close();
+      } catch (error) {
+        await writer.abort().catch(() => {});
+        throw error;
+      }
+    };
+    // A conditional miss may resolve before the storage service starts
+    // reading. Cancel the unread end to unblock a backpressured writer.
+    const sending = pump().then(
+      () => null,
+      (error: unknown) => ({ error }),
+    );
+    let result;
+    try {
+      result = await upload;
+    } finally {
+      if (!result) await stream.readable.cancel().catch(() => {});
+    }
+    if (result) {
+      const failed = await sending;
+      if (failed) throw failed.error;
+      checkStorage(result, id, ssecKey, size);
+      return;
+    }
+    // A concurrent retry may have won. Verify the same authenticated
+    // digest, key and length before treating the conditional PUT as success.
+    const existing = await openStreamedObject(env, bucket, key);
+    if (!existing) throw new Error("Object write conflict");
+    await existing.body.cancel();
+    if (existing.sha256 !== sha256 || existing.size !== size)
+      throw new Error("Object write conflict");
+  } finally {
+    ssecKey.fill(0);
+  }
+}
+
+export async function openStreamedObject(
+  env: Env,
+  bucket: R2Bucket,
+  key: string,
+): Promise<(Content & { body: ReadableStream<Uint8Array> }) | null> {
+  const id = identity(env, bucket, key);
+  if (id.mode === "local-aes-gcm") {
+    const bytes = await getObject(env, bucket, key);
+    if (!bytes) return null;
+    const prefix = new TextEncoder().encode(localPrefix);
+    if (!prefix.every((b, i) => bytes[i] === b))
+      return { ...describe(bytes), body: new Response(bytes).body! };
+    const { size, sha256, digests } = JSON.parse(
+      new TextDecoder().decode(bytes.subarray(prefix.length)),
+    ) as Content & { digests: string[] };
+    let index = 0;
+    let length = 0;
+    return {
+      size,
+      sha256,
+      body: new ReadableStream(
+        {
+          async pull(controller) {
+            if (index === digests.length) {
+              if (length !== size) throw new Error("Truncated state");
+              controller.close();
+              return;
+            }
+            const digest = digests[index];
+            const block = await getObject(env, bucket, key + "/local/" + index + "-" + digest);
+            if (!block || sha256Hex(block) !== digest)
+              throw new Error("Local block integrity check failed");
+            length += block.length;
+            index++;
+            controller.enqueue(block);
+          },
+        },
+        { highWaterMark: 0 },
+      ),
+    };
+  }
+  const metadata = await readSidecar(bucket, id, await seed(env));
+  if (!metadata) {
+    if (await bucket.head(key)) throw new Error("Missing object envelope");
+    return null;
+  }
+  const { size, sha256, ssecKey } = metadata;
+  try {
+    const obj = await bucket.get(key, { ssecKey: ssecKey.buffer });
+    if (!obj) return null;
+    try {
+      checkStorage(obj, id, ssecKey, size);
+      // R2 verifies and stores this checksum on PUT. Compare it with the
+      // authenticated sidecar before releasing any bytes of the stream.
+      const checksum = obj.checksums.sha256;
+      if (
+        !checksum ||
+        Array.from(new Uint8Array(checksum), (b) => b.toString(16).padStart(2, "0")).join("") !==
+          sha256
+      )
+        throw new Error("Object digest mismatch");
+      return { size, sha256, body: obj.body };
+    } catch (error) {
+      await obj.body.cancel();
+      throw error;
+    }
+  } finally {
+    ssecKey.fill(0);
+  }
+}

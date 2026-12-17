@@ -15,6 +15,8 @@
     "@terroir/tfe-protocol": "workspace:*",
     "croner": "11.1.0",
     "hono": "5.0.3",
-    "jose": "6.3.1"
+    "jose": "6.3.1",
+    "stream-chain": "4.4.2",
+    "stream-json": "3.9.0"
   }
 }

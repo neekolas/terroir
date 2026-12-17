@@ -5,14 +5,17 @@ import { getWorkspace } from "../directory";
 import { audit } from "../events";
 import { signedUrl } from "../signed";
 import {
-  outputs,
+  outputKey,
+  outputDigest,
   parse,
+  outputs,
   type StateHead,
   type Ticket,
   stateWorkspace,
   auxiliaryKey,
 } from "./snapshot";
-import { readRaw } from "./uploads";
+import { project } from "./stream";
+import { getObject } from "../artifacts";
 
 export function stateInfo(env: Env, ws: string) {
   return workspace(env, ws).stateInfo();
@@ -57,13 +60,28 @@ export async function findVersion(
 
 export async function outputRows(env: Env, version: StateHead, actor: Principal, detail?: number) {
   const ws = version.workspaceId;
-  const raw = outputs(parse(await readRaw(env, version)));
+  const bytes = version.outputsCount
+    ? await getObject(env, env.STATE_BUCKET, outputKey(ws, version.id))
+    : null;
+  const state = !version.outputsCount
+    ? { outputs: {} }
+    : bytes
+      ? parse(bytes)
+      : (await project(env, version, "state")).outputState();
+  if (version.outputsHash && (await outputDigest(state)) !== version.outputsHash)
+    fail(503, "Output integrity check failed");
+  const raw = outputs(state);
   if (detail !== undefined && !raw[detail]) fail(404, "Output not found");
   if (detail !== undefined && raw[detail].sensitive) {
     if (actor.kind === "ci") fail(403, "Sensitive output unavailable");
     await audit(env, actor, "state.sensitive-output", version.id, { workspaceId: ws });
   }
   await access(env, ws, actor, "outputs");
+  if (
+    (await workspace(env, ws).head())?.id !== version.id &&
+    !(await can(env, actor, "state:read", ws))
+  )
+    fail(403, "Historical state permission required");
   return raw.map(({ name, type, value, sensitive }, index) => ({
     type: "state-version-outputs",
     id: `wsout-${version.id}-${index}`,
@@ -85,6 +103,8 @@ export async function workspaceOutputs(env: Env, id: string, principal: Principa
 export async function pendingResource(env: Env, ticket: Ticket, principal: Principal) {
   const { id, serial, lineage } = ticket;
   const path = "/state-versions/" + id;
+  const ttl = Math.min(900, Math.floor((ticket.expires - Date.now()) / 1000));
+  if (ttl < 1) fail(409, "Upload expired");
   return {
     type: "state-versions",
     id,
@@ -93,13 +113,13 @@ export async function pendingResource(env: Env, ticket: Ticket, principal: Princ
       lineage,
       status: "pending",
       "resources-processed": false,
-      "hosted-state-upload-url": await signedUrl(env, "PUT", path + "/upload", principal, 900),
+      "hosted-state-upload-url": await signedUrl(env, "PUT", path + "/upload", principal, ttl),
       "hosted-json-state-upload-url": await signedUrl(
         env,
         "PUT",
         path + "/json-upload",
         principal,
-        900,
+        ttl,
       ),
     },
   };
@@ -152,7 +172,8 @@ export async function stateVersionResource(
   return resource(env, await findVersion(env, id, principal, "read"));
 }
 export async function versionResponse(c: Ctx, v: StateHead, status = 200) {
-  const data = resource(c.env, v, (await stateInfo(c.env, v.workspaceId)).markerPending);
+  const info = await stateInfo(c.env, v.workspaceId);
+  const data = resource(c.env, v, info.head?.id === v.id && info.markerPending);
   const aux = auxiliaryKey(v.workspaceId, v.id);
   const present = await c.env.STATE_BUCKET.head(aux);
   const auxStatus = present
@@ -193,4 +214,20 @@ export function pagination(page: number, size: number, total: number) {
       },
     },
   };
+}
+
+export function outputPage(c: Ctx, rows: Row[]) {
+  const page = Number(c.req.query("page[number]") ?? 1);
+  const requested = c.req.query("page[size]");
+  const size = requested === undefined ? Math.max(1, rows.length) : Number(requested);
+  if (
+    !Number.isSafeInteger(page) ||
+    page < 1 ||
+    !Number.isInteger(size) ||
+    size < 1 ||
+    (requested !== undefined && size > 100)
+  )
+    fail(422, "Invalid pagination");
+  const start = (page - 1) * size;
+  return json(rows.slice(start, start + size), 200, pagination(page, size, rows.length));
 }

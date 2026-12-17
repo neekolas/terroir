@@ -4,7 +4,9 @@ import { requirePermission } from "./identity";
 import { getRunWorkspace } from "./runs";
 import { verifySigned, signedUrl } from "./signed";
 import { audit } from "./events";
-import { getObject } from "./artifacts";
+import { openStreamedObject } from "./artifacts";
+import { advance, readRaw, project, withUpload } from "./state/stream";
+import { MAX_OUTPUTS } from "./state/scan";
 import { sameActor } from "./state/admission";
 import { registerBackend } from "./state/backend";
 import {
@@ -13,23 +15,14 @@ import {
   stateWorkspace,
   outputDigest,
   redactedDiff,
-  advance,
   auxiliaryKey,
-  digest,
 } from "./state/snapshot";
-import {
-  readBounded,
-  decode,
-  commit,
-  readRaw,
-  INLINE_LIMIT,
-  jsonUpload,
-  replay,
-} from "./state/uploads";
+import { readBounded, decode, commit, INLINE_LIMIT, jsonUpload, replay } from "./state/uploads";
 import {
   access,
   findVersion,
   outputRows,
+  outputPage,
   workspaceOutputs,
   versionResponse,
   resource,
@@ -84,9 +77,12 @@ async function create(c: Ctx, ws: string) {
     await audit(c.env, actor, "state.force-push", ws, { serial });
   }
   const projection = attrs["json-state-outputs"];
-  const outputsHash = projection
-    ? await outputDigest({ outputs: parse(decode(projection)) })
-    : null;
+  let outputsHash: string | null = null;
+  if (projection) {
+    const bytes = decode(projection);
+    if (bytes.length > MAX_OUTPUTS) fail(413, "Output projection too large");
+    outputsHash = await outputDigest({ outputs: parse(bytes) });
+  }
   const bytes = attrs.state === undefined ? null : decode(attrs.state);
   const ticket = await store.reserve({
     actor,
@@ -114,19 +110,22 @@ async function signedUpload(c: Ctx, id: string, aux: boolean) {
   const stub = workspace(c.env, ws);
   const ticket = await stub.ticket(id);
   if (ticket) {
+    if (ticket.expires <= Date.now()) fail(409, "Upload expired");
     if (!sameActor(ticket.actor, actor)) fail(403, "Upload owner mismatch");
     if (ticket.force) await access(c.env, ws, actor, "admin");
   }
-  const bytes = await readBounded(c.req.raw);
   if (aux) {
     if (!ticket) {
       const prior = await stub.version(ws, id);
       if (!prior || prior.failure || !sameActor(prior.actor, actor))
         fail(409, "Invalid state upload");
     }
-    await jsonUpload(c.env, ws, id, bytes);
-  } else if (ticket) await commit(c.env, ticket, bytes);
-  else await replay(c.env, ws, id, actor, await digest(bytes));
+    await jsonUpload(c.env, ws, id, c.req.raw);
+  } else if (ticket) await commit(c.env, ticket, c.req.raw);
+  else
+    await withUpload(c.env, ws, c.req.raw, false, async (file) =>
+      replay(c.env, ws, id, actor, (await file.evidence()).sha256),
+    );
   return new Response(null, { status: 200 });
 }
 
@@ -158,11 +157,14 @@ async function download(
       },
     });
   }
-  const bytes = aux ? await getObject(c.env, c.env.STATE_BUCKET, key) : await readRaw(c.env, item);
-  if (!bytes) fail(404, "State not found");
+
   await audit(c.env, actor, "state.download", id, { workspaceId: ws, staged, aux });
   await access(c.env, ws, actor, staged ? "admin" : "state:read");
-  return new Response(bytes as Uint8Array<ArrayBuffer>, {
+  const body = aux
+    ? (await openStreamedObject(c.env, c.env.STATE_BUCKET, key))?.body
+    : await readRaw(c.env, item);
+  if (!body) fail(404, "State not found");
+  return new Response(body, {
     headers: {
       "content-type": "application/json",
       "cache-control": "no-store",
@@ -203,10 +205,8 @@ async function restore(c: Ctx, id: string, staged: boolean) {
   const expectedHeadId = head?.id ?? null;
   if (body.expectedHeadId !== expectedHeadId) fail(409, "State head changed");
   if (head && source.lineage !== head.lineage) fail(409, "State lineage differs");
-  const bytes = advance(
-    await readRaw(c.env, source),
-    Math.max(head?.maxSerial ?? 0, source.serial) + 1,
-  );
+  const nextSerial = Math.max(head?.maxSerial ?? 0, source.serial) + 1;
+  if (!Number.isSafeInteger(nextSerial)) fail(422, "Serial overflow");
   await audit(c.env, actor, staged ? "state.adopt" : "state.rollback", source.id, {
     workspaceId: ws,
     reason: why,
@@ -225,7 +225,10 @@ async function restore(c: Ctx, id: string, staged: boolean) {
     outputsHash: null,
   });
   if (!ticket) fail(409, "Workspace busy or state changed");
-  return versionResponse(c, await commit(c.env, ticket, bytes), 201);
+  async function* restored() {
+    yield* advance(await readRaw(c.env, source), nextSerial);
+  }
+  return versionResponse(c, await commit(c.env, ticket, restored()), 201);
 }
 
 export function registerState(app: App) {
@@ -308,12 +311,12 @@ export function registerState(app: App) {
   }
   app.get(workspacePath + "/current-state-version-outputs", async (c) => {
     const rows = await workspaceOutputs(c.env, c.req.param("id")!, c.var.principal);
-    return json(rows, 200, pagination(1, rows.length || 1, rows.length));
+    return outputPage(c, rows);
   });
   app.get("/api/v2/state-versions/:id/outputs", async (c) => {
     const item = await findVersion(c.env, c.req.param("id")!, c.var.principal, "outputs");
     const rows = await outputRows(c.env, item, c.var.principal);
-    return json(rows, 200, pagination(1, rows.length || 1, rows.length));
+    return outputPage(c, rows);
   });
   app.get("/api/v2/state-version-outputs/:id", async (c) => {
     const match = /^wsout-(sv-.+)-(\d+)$/.exec(c.req.param("id")!);
@@ -329,7 +332,7 @@ export function registerState(app: App) {
       fail(422, "Select versions in one workspace");
     const load = async (version: string) => {
       const item = await findVersion(c.env, version, c.var.principal, "read");
-      return parse(await readRaw(c.env, item));
+      return (await project(c.env, item, "diff")).index;
     };
     return json({
       type: "state-diffs",
