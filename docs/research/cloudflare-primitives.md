@@ -713,7 +713,7 @@ Cloudflare Access provides two authentication signals to Workers:
      * Access JWTs carry basic identity claims; to obtain IdP/SCIM group memberships (synced from Okta/Entra/Google Workspace), either configure **OIDC/SAML custom claims** to be passed into the JWT or fetch `https://<team-name>.cloudflareaccess.com/cdn-cgi/access/get-identity` forwarding the `CF_Authorization` cookie on initial session creation/refresh, then cache resolved `(user_sub → team_ids)` in D1/DO.
      * Note from `cloudflare-one` skill: **Access Groups** (Cloudflare objects) are distinct from **IdP/SCIM groups** (identity claims), and group names are **case-sensitive**.
      * **Policy management guardrail:** Always create Access policies through the **reusable policy API (`/access/policies`)** and attach them to applications — never create legacy inline app-scoped policies (`reusable: false`).
-     * **Service Tokens for Headless CI hitting Access-protected routes:** Use `CF-Access-Client-Id` + `CF-Access-Client-Secret` matched by a **Service Auth** policy (an `Allow` policy does **not** authorize service tokens).
+     * **GitHub Actions CI:** Follow the [v1 machine-route contract](../architecture/09-implementation-contracts.md). The Worker authenticates CI with a signed GitHub OIDC JWT on the Access Bypass route `/api/v1/ci/token-exchange`.
 
 ### 6.2 Path-Based Access Topology + `terraform login` (OAuth2 PKCE `login.v1`)
 
@@ -726,7 +726,7 @@ Stock `terraform` CLI cannot complete interactive browser SSO redirects on `/api
 | `/.well-known/terraform.json` | **Bypass** (Public) | None (static discovery JSON advertising `tfe.v2`, `state.v2`, `login.v1`). |
 | `/.well-known/openid-configuration`<br>`/.well-known/jwks.json` | **Bypass** (Public) | None (public OIDC discovery & RSA JWKS for AWS/GCP/Azure/Vault verifiers). |
 | `/oauth/token` | **Bypass** (Public at Access edge) | Worker validates PKCE `code_verifier` (`SHA-256 == code_challenge`), single-use `code` (TTL 60s), and `redirect_uri` -> mints TFC Bearer token. |
-| `/api/v2/*` | **Bypass** (Public at Access edge) | Worker validates `Authorization: Bearer <token>` against SHA-256 hashed User / Team / Org / Ephemeral-Run tokens in D1 (OR also accepts valid `Cf-Access-Jwt-Assertion` for SPA browser API calls!). |
+| `/api/v2/*` | **Bypass** (Public at Access edge) | Worker validates `Authorization: Bearer <token>` against SHA-256 hashed User / Team / Org / Ephemeral-Run tokens in D1. Browser clients use Access-protected `/api/internal/*` routes. |
 | `/webhooks/github` | **Bypass** (Public at Access edge) | Worker validates `X-Hub-Signature-256` HMAC using `crypto.subtle.verify`. |
 
 ### 6.3 End-to-End `terraform login tf.example.com` Flow
@@ -755,7 +755,6 @@ Stock `terraform` CLI cannot complete interactive browser SSO redirects on `/api
 * [Validate Cloudflare Access JWTs](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/)
 * [Cloudflare Access on Workers (`ctx.access`)](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)
 * [Access Policies & Reusable Policies](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/)
-* [Access Service Tokens](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/)
 * [Terraform Login Protocol (`login.v1`)](https://developer.hashicorp.com/terraform/internals/login-protocol)
 
 ---

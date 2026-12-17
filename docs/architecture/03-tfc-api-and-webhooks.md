@@ -86,11 +86,11 @@ All endpoints share one single-org hostname (`https://tf.<org>.internal`), with 
 | `/.well-known/terraform.json` | **Bypass** (Public) | None (static Terraform CLI discovery JSON; note: `/.well-known/openid-configuration` and `/.well-known/jwks.json` are **not hosted** because outbound OIDC uses Cloudflare's Managed OIDC Issuer `https://oidc.cloudflare.com/accounts/<ACCOUNT_ID>` via `terroir-oidc-gateway`) |
 | `/oauth/authorize` | **Allow** (Org IdP + MFA) | Verify `Cf-Access-Jwt-Assertion` against `cdn-cgi/access/certs` JWKS |
 | `/oauth/token` | **Bypass** | Single-use PKCE `code` + S256 `code_verifier` (no Bearer required) |
-| `/api/v1/ci/token-exchange` | **Bypass** *(covered by the machine paths in chapter 09; optional Access Service Token outer layer)* | Worker verifies GitHub Actions RS256 OIDC JWT against `https://token.actions.githubusercontent.com/.well-known/jwks` + D1 `github_oidc_trust_rules` -> mints 15-min `tfc_ci_` Bearer token *(Cloudflare Access does not natively verify GitHub Actions OIDC JWTs)* |
+| `/api/v1/ci/token-exchange` | **Bypass** | Verify the GitHub Actions RS256 JWT against GitHub’s JWKS, reject replayed proofs and evaluate the workspace trust rules before issuing a short-lived `tfc_ci_` bearer token. |
 | `/api/v2/*` | **Bypass** *(covered by the machine paths in chapter 09)* | `Authorization: Bearer <token>` (User / Team / Org / `tfc_ci_` / `EXECUTOR_SERVICE`) only. SPA uses protected `/api/internal/*` routes |
 | `/signed/{sig}.{exp}/*` | **Bypass** | Stateless path-embedded HMAC-SHA256 signature + expiry verification |
 
-*(Reminder: Because Static Assets are enabled on the Worker, `ctx.access` is `undefined`; authentication middleware ALWAYS validates `Cf-Access-Jwt-Assertion` directly against cached Access JWKS.)*
+For browser requests protected by Access, validate `Cf-Access-Jwt-Assertion` directly against the Access JWKS. Static Assets Workers cannot rely on `ctx.access`.
 
 ### 2.2 Remote Service Discovery (`GET /.well-known/terraform.json`)
 
@@ -609,7 +609,7 @@ Every quirk below was identified directly from `hashicorp/terraform` (`internal/
 In v1.0, `terroir` pivots away from inbound GitHub App webhooks (`/webhooks/github` + `GITHUB_WEBHOOK_SECRET` + `RepoDO`) to **GitHub Actions + Inbound OIDC Token Exchange**:
 
 1. **Zero-Secret OIDC Token Exchange (`POST /api/v1/ci/token-exchange`):**
-   - Because Cloudflare Access does not natively verify GitHub Actions OIDC JWTs, `POST /api/v1/ci/token-exchange` sits behind the the machine paths in chapter 09 Cloudflare Access Bypass path (with an optional Cloudflare Access Service Token `CF-Access-Client-Id` / `CF-Access-Client-Secret` outer layer for defense-in-depth).
+   - Set Cloudflare Access Bypass on the exact `/api/v1/ci/token-exchange` path. Send the signed GitHub JWT in the JSON body. The Worker rejects requests that also carry `Authorization` or `Cf-Access-Jwt-Assertion`.
    - The Control-Plane Worker cryptographically verifies GitHub's RS256 OIDC JWT against `https://token.actions.githubusercontent.com/.well-known/jwks` (cached in-isolate + `caches.default`), evaluates declarative D1 `github_oidc_trust_rules` (matching repository, ref/branch, environment, workflow ref, and target workspace/project scope), and mints a short-lived **15-minute `tfc_ci_` Bearer token** (SHA-256 hashed in D1 `api_tokens`, audited to `AuditSinkDO`).
 2. **Standard `/api/v2/*` Execution via First-Party Actions (`actions/terroir-auth` & `actions/terroir-run`):**
    - `actions/terroir-auth` performs the OIDC token exchange and exports the masked `tfc_ci_` token for stock `terraform` CLI or `hashicorp/tfe` jobs.

@@ -119,7 +119,7 @@ Single organization (no multi-tenant billing, signup funnels, or SaaS metering):
 *(Full architecture specification: [08-github-actions-and-inbound-oidc.md](../architecture/08-github-actions-and-inbound-oidc.md))*
 
 - **Zero-Secret Inbound OIDC Federation (`POST /api/v1/ci/token-exchange`):**
-  - Because Cloudflare Access does not natively verify GitHub Actions OIDC JWTs, GitHub Actions workflows exchange their signed `id-token: write` RS256 JWT at `POST /api/v1/ci/token-exchange` (covered by the the machine paths in chapter 09 Access Bypass path, with optional Cloudflare Access Service Token outer layer).
+  - GitHub Actions jobs with `id-token: write` exchange a signed GitHub OIDC JWT at `POST /api/v1/ci/token-exchange`. Cloudflare Access bypasses this route so the Worker can verify the proof directly.
   - The Worker cryptographically verifies the JWT against `https://token.actions.githubusercontent.com/.well-known/jwks`, evaluates declarative D1 `github_oidc_trust_rules` (matching repository, ref/branch, environment, workflow ref, and allowed workspace/project scopes), and mints a short-lived **15-minute `tfc_ci_` Bearer token** scoped strictly to the matched permissions.
   - Eliminates GitHub App private keys, webhook signing secrets, and inbound webhook endpoints (`RepoDO` is deferred post-1.0 for orgs that later want zero-workflow-file triggers).
 - **First-Party Reusable Actions (`actions/terroir-auth` & `actions/terroir-run`):**
@@ -136,7 +136,7 @@ Single organization (no multi-tenant billing, signup funnels, or SaaS metering):
 - **Web UI & CLI Authentication:**
   - **Cloudflare Access** is the sole SSO provider in v1.0. Every authenticated UI request and `/oauth/authorize` request cryptographically verifies `Cf-Access-Jwt-Assertion` against Cloudflare Access JWKS (`cdn-cgi/access/certs`).
   - Access Groups map cleanly to Organization Teams.
-  - Path-scoped Access Bypass rules allow `/.well-known/*`, `/oauth/token`, and the machine paths in chapter 09 (`/api/v2/*` TFC API and `/api/v1/ci/token-exchange` GitHub Actions OIDC exchange) to authenticate via Bearer API tokens or GitHub OIDC JWTs without HTML login redirects (with optional Access Service Token outer layer on CI exchange).
+  - Path-scoped Access Bypass rules let machine clients reach the [chapter 09 routes](../architecture/09-implementation-contracts.md) without HTML login redirects. The Worker requires a scoped bearer token for protected TFC API operations and a signed GitHub OIDC JWT for CI token exchange.
 - **Granular RBAC (Presented Simply as `Projects & Permissions`):**
   - Internally resolves permissions across Organization Roles (`Owner`, `Admin`, `Member`), Team -> Project Access (`Read`, `Write`, `Maintain`, `Admin`, or custom granular flags), and Team -> Workspace Access overrides. In the Web UI, this section is presented cleanly as **`Projects & Permissions`** (`Permissions`) without exposing "Tier 1 / Tier 2 / Tier 3" implementation jargon.
   - **Strict `401` vs `403` & Server-Side Filtering:** Real-time sync streams and REST endpoints never emit unauthorized workspace/project records; revoking access immediately pushes delete tombstones to open browser sessions.
