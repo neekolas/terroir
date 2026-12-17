@@ -89,10 +89,11 @@ export async function report(config: Settings, ref: Reference, status: string, p
     status,
   );
   // Never render server text, addresses, Terraform logs or raw plan JSON here.
+  const { repo, sha } = config.context;
   const lines = [
     `### Terroir · \`${config.organization}/${config.workspace}\``,
     "",
-    `[Run \`${ref.id}\`](${ref.url}) · **${status}** · \`${config.context.sha.slice(0, 12)}\``,
+    `[Run \`${ref.id}\`](${ref.url}) · **${status}** · [\`${sha.slice(0, 12)}\`](https://github.com/${repo}/commit/${sha})`,
   ];
   if (plan) {
     const cells: string[] = [];

@@ -42,7 +42,8 @@ function options() {
   const { sha, repo } = config.context;
   const message = [
     input("message", ""),
-    `GitHub Actions ${repo}@${sha} by ${env("GITHUB_ACTOR")} · run ${env("GITHUB_RUN_ID")}`,
+    `GitHub Actions by ${env("GITHUB_ACTOR")} · https://github.com/${repo}/actions/runs/${env("GITHUB_RUN_ID")}`,
+    `https://github.com/${repo}/commit/${sha}`,
   ]
     .filter(Boolean)
     .join("\n");
