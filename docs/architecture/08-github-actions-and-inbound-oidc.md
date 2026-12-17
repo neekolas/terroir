@@ -29,20 +29,16 @@ For **v1.0**, we replace the GitHub App / webhook model with **GitHub Actions + 
 
 ### 1.2 Cloudflare Access Edge Nuance (Why the Worker Verifies GitHub OIDC Directly)
 
-> **Important Platform Constraint:** Cloudflare Access does **not** natively validate GitHub Actions OIDC JWTs (`https://token.actions.githubusercontent.com`) as a machine-to-machine identity provider. Cloudflare Access only evaluates interactive human IdPs (Okta, Google Workspace, Entra ID, GitHub OAuth for humans) and Cloudflare-issued **Service Tokens** (`CF-Access-Client-Id` / `CF-Access-Client-Secret`) or mTLS certificates.
-
-Therefore, our edge authentication topology handles CI OIDC cleanly in two layers:
+Configure Cloudflare Access Bypass for the [machine routes in chapter 09](./09-implementation-contracts.md). The Worker enforces the checks below. Browser API requests use the Access-protected `/api/internal/*` routes.
 
 | Route Prefix | Cloudflare Access Policy | Worker Verification |
 | :--- | :--- | :--- |
 | `/*`, `/oauth/authorize` | **Allow** (Org IdP + MFA) | Mandatory RS256 verification of `Cf-Access-Jwt-Assertion` (Doc 05 §3.2). |
-| `/.well-known/*`, `/oauth/token`, `/signed/*` | **Bypass** | Public discovery / PKCE S256 / path-embedded HMAC-SHA256. |
-| `/api/v2/*` | **Bypass** *(or optional Service Auth)* | 6-tier Bearer token (`tfc_u_`, `tfc_t_`, `tfc_o_`, `tfc_ci_`, `tfc_exec_`, `tfc_boot_`) or `Cf-Access-Jwt-Assertion`. |
-| **`/api/v1/ci/token-exchange`** | **Bypass** *(default)* **OR** optional **Service Auth** | **Control Plane Worker verifies GitHub's RS256 OIDC JWT directly** against `https://token.actions.githubusercontent.com/.well-known/jwks` (`packages/oidc`), evaluates `github_oidc_trust_rules`, and issues a short-lived `tfc_ci_` Bearer token. |
+| `/.well-known/terraform.json`, `/oauth/token`, `/signed/*` | **Bypass** | Public discovery, single-use PKCE exchange and signed transfers, respectively. |
+| `/api/v2/*` | **Bypass** | Require route-scoped bearer credentials except for public `/api/v2/ping`. |
+| `/api/v1/ci/token-exchange` | **Bypass** | Verify the signed GitHub JWT against `https://token.actions.githubusercontent.com/.well-known/jwks`, reject replay and evaluate `github_oidc_trust_rules` before issuing a short-lived `tfc_ci_` bearer token. |
 
-**Optional Defense-in-Depth (Cloudflare Access Service Token):** Organizations that prohibit *any* unauthenticated edge reachability to `/api/v1/ci/token-exchange` can place a **Cloudflare Access `Service Auth` policy** on `/api/v1/ci/token-exchange` (and optionally `/api/v2/*`) and pass `cf-access-client-id` / `cf-access-client-secret` to `terroir-auth` / `terroir-run`. In that mode:
-1. Cloudflare Access enforces the outer Zero Trust perimeter check at the edge (blocking unauthenticated internet traffic before the Worker runs).
-2. The Worker **still** cryptographically verifies the GitHub OIDC JWT and enforces per-repo/per-workflow/per-environment least-privilege rules — the Access Service Token grants **zero** `terroir` RBAC privileges on its own.
+The exchange accepts GitHub proof in the JSON request body. It rejects requests with an `Authorization` or `Cf-Access-Jwt-Assertion` header.
 
 ### 1.3 Scheduled Drift Detection Continuity (Zero GitHub Credentials Required)
 
@@ -464,12 +460,6 @@ inputs:
     description: "Automatically export TF_TOKEN_<hostname_underscored> to subsequent steps"
     required: false
     default: "true"
-  cf-access-client-id:
-    description: "Optional Cloudflare Access Service Token Client ID (if org enforces edge Service Auth on /api/v1/ci/token-exchange)"
-    required: false
-  cf-access-client-secret:
-    description: "Optional Cloudflare Access Service Token Client Secret"
-    required: false
 outputs:
   token:
     description: "Short-lived tfc_ci_ Bearer token (automatically masked via core.setSecret)"
@@ -489,7 +479,7 @@ runs:
 #### Behavior & 4-Line Usage Example
 
 1. Calls `core.getIDToken("https://" + hostname)` (requires `permissions: { id-token: write }`).
-2. `POST https://<hostname>/api/v1/ci/token-exchange` (attaching optional `CF-Access-Client-Id` / `CF-Access-Client-Secret` if configured).
+2. Send the GitHub JWT in the `jwt` field of `POST https://<hostname>/api/v1/ci/token-exchange`.
 3. Immediately masks the returned `token` via **`core.setSecret(data.token)`** before touching any output or environment variable.
 4. Sanitizes `hostname` per HashiCorp's official `TF_TOKEN_` convention (`hostname.toLowerCase().replaceAll("-", "__").replaceAll(".", "_")` -> `TF_TOKEN_tf_acme_internal`) and calls `core.exportVariable(envVarName, data.token)` when `export-tf-token: "true"`.
 
@@ -579,12 +569,6 @@ inputs:
     description: "GitHub token used for PR comments and Check Runs"
     required: false
     default: "${{ github.token }}"
-  cf-access-client-id:
-    description: "Optional Cloudflare Access Service Token Client ID"
-    required: false
-  cf-access-client-secret:
-    description: "Optional Cloudflare Access Service Token Client Secret"
-    required: false
 
 outputs:
   run-id:

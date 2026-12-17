@@ -75,22 +75,12 @@ function settings(permission, cleanup = false) {
 	const workspace = get("workspace");
 	requireThat(/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?$/.test(hostname) && new URL("https://" + hostname).host === hostname, "Use a DNS hostname without scheme or path");
 	for (const name of [organization, workspace]) requireThat(/^[\w-][\w.-]{0,127}$/.test(name) && !name.includes("-->"), "Invalid organization or workspace name");
-	const edge = {};
-	const id = input("cf-access-client-id", "");
-	const secret = input("cf-access-client-secret", "");
-	if (id || secret) {
-		requireThat(id && secret, "Supply both Cloudflare Access inputs");
-		mask(secret);
-		edge["CF-Access-Client-Id"] = id;
-		edge["CF-Access-Client-Secret"] = secret;
-	}
 	return {
 		context,
 		hostname,
 		organization,
 		workspace,
 		permission,
-		edge,
 		origin: "https://" + hostname,
 		ttl: cleanup ? 60 : integer("token-ttl", 60, 900, 900)
 	};
@@ -110,7 +100,7 @@ async function request(label, url, options, timeout = 3e4) {
 	}
 }
 async function exchange(config, signal) {
-	const { origin, workspace, organization, permission, ttl, edge } = config;
+	const { origin, workspace, organization, permission, ttl } = config;
 	const url = new URL(env("ACTIONS_ID_TOKEN_REQUEST_URL"));
 	requireThat(url.protocol === "https:", "GitHub OIDC requires HTTPS");
 	url.searchParams.set("audience", origin);
@@ -122,10 +112,7 @@ async function exchange(config, signal) {
 	const response = await request("Terroir token exchange", origin + "/api/v1/ci/token-exchange", {
 		method: "POST",
 		signal,
-		headers: {
-			"content-type": "application/json",
-			...edge
-		},
+		headers: { "content-type": "application/json" },
 		body: JSON.stringify({
 			jwt,
 			organization,

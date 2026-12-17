@@ -50,10 +50,6 @@ inputs:
   github-token:
     description: Job token for optional comments and checks
     default: "${{ github.token }}"
-  cf-access-client-id:
-    description: Optional Cloudflare Access service token ID
-  cf-access-client-secret:
-    description: Optional Cloudflare Access service token secret
 outputs:
   run-id:
     description: Created run ID

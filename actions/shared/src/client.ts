@@ -27,22 +27,12 @@ export function settings(permission: Permission, cleanup = false) {
       "Invalid organization or workspace name",
     );
   }
-  const edge: Record<string, string> = {};
-  const id = input("cf-access-client-id", "");
-  const secret = input("cf-access-client-secret", "");
-  if (id || secret) {
-    requireThat(id && secret, "Supply both Cloudflare Access inputs");
-    mask(secret);
-    edge["CF-Access-Client-Id"] = id;
-    edge["CF-Access-Client-Secret"] = secret;
-  }
   return {
     context,
     hostname,
     organization,
     workspace,
     permission,
-    edge,
     origin: "https://" + hostname,
     ttl: cleanup ? 60 : integer("token-ttl", 60, 900, 900),
   };
@@ -72,7 +62,7 @@ export async function request(
 }
 
 export async function exchange(config: Settings, signal?: AbortSignal) {
-  const { origin, workspace, organization, permission, ttl, edge } = config;
+  const { origin, workspace, organization, permission, ttl } = config;
   const url = new URL(env("ACTIONS_ID_TOKEN_REQUEST_URL"));
   requireThat(url.protocol === "https:", "GitHub OIDC requires HTTPS");
   url.searchParams.set("audience", origin);
@@ -85,7 +75,7 @@ export async function exchange(config: Settings, signal?: AbortSignal) {
   const response = await request("Terroir token exchange", origin + "/api/v1/ci/token-exchange", {
     method: "POST",
     signal,
-    headers: { "content-type": "application/json", ...edge },
+    headers: { "content-type": "application/json" },
     body: JSON.stringify({ jwt, organization, workspace, permission, ttl_seconds: ttl }),
   });
   const grant = (await response.json()) as Grant;
@@ -114,14 +104,13 @@ export type Resource = {
 export async function connect(config: Settings, signal?: AbortSignal) {
   let grant = await exchange(config, signal);
   const workspaceId = grant.scope.workspace_id;
-  const { origin, edge } = config;
+  const { origin } = config;
   async function api(path: string, body?: unknown) {
     if (Date.now() >= grant.expires - 30_000) {
       grant = await exchange(config, signal);
       requireThat(grant.scope.workspace_id === workspaceId, "Workspace changed during the run");
     }
     const headers: Record<string, string> = {
-      ...edge,
       authorization: "Bearer " + grant.token,
       "content-type": "application/vnd.api+json",
     };

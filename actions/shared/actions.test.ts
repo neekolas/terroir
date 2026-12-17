@@ -26,6 +26,7 @@ test("installed actions keep plan-only and owner handoff distinct", async () => 
   let origin = "";
   const bodies: Record<string, string> = {};
   const headers: Record<string, string | undefined> = {};
+  const upload = "/signed/test/configuration-versions/cv-a/upload";
   let archive = Buffer.alloc(0);
   const server = createServer();
   try {
@@ -69,9 +70,16 @@ test("installed actions keep plan-only and owner handoff distinct", async () => 
       headers[path] = req.headers.authorization;
       bodies[path] = bytes.toString();
       const reply = (value: unknown) => res.end(JSON.stringify(value));
-      if (path === "/jwt?audience=" + encodeURIComponent(origin))
+      if (
+        path === "/jwt?audience=" + encodeURIComponent(origin) &&
+        req.headers.authorization === "Bearer proof"
+      )
         return reply({ value: "signed.jwt.test" });
-      if (path === "/api/v1/ci/token-exchange")
+      if (
+        path === "/api/v1/ci/token-exchange" &&
+        !req.headers.authorization &&
+        JSON.parse(bodies[path]).jwt === "signed.jwt.test"
+      )
         return reply({
           token,
           token_id: "at-id",
@@ -80,7 +88,7 @@ test("installed actions keep plan-only and owner handoff distinct", async () => 
           granted_permission: JSON.parse(bodies[path]).permission,
           scope: { organization: "org", workspace_id: "ws-a" },
         });
-      if (path.startsWith("/signed/")) {
+      if (path === upload && req.method === "PUT") {
         archive = bytes;
         return res.end();
       }
@@ -98,11 +106,11 @@ test("installed actions keep plan-only and owner handoff distinct", async () => 
         });
       const resources: Record<string, [string, unknown]> = {
         "organizations/org/workspaces/app": ["ws-a", { "execution-mode": "remote" }],
-        "workspaces/ws-a/configuration-versions": [
+        "workspaces/ws-a/configuration-versions": ["cv-a", { "upload-url": origin + upload }],
+        "configuration-versions/cv-a": [
           "cv-a",
-          { "upload-url": origin + "/signed/test/configuration-versions/cv-a/upload" },
+          { status: archive.length ? "uploaded" : "errored" },
         ],
-        "configuration-versions/cv-a": ["cv-a", { status: "uploaded" }],
         runs: ["run-a", {}],
         "plans/plan-a": [
           "plan-a",
@@ -159,6 +167,7 @@ test("installed actions keep plan-only and owner handoff distinct", async () => 
     let previous: Buffer | undefined;
     for (const mode of ["plan", "apply"]) {
       for (const file of ["state", "out", "summary"]) write(file, "");
+      archive = Buffer.alloc(0);
       env.INPUT_MODE = mode;
       const { stdout } = await run("run");
       const plan = mode === "plan";
@@ -168,7 +177,8 @@ test("installed actions keep plan-only and owner handoff distinct", async () => 
       expect(
         JSON.parse(bodies["workspaces/ws-a/configuration-versions"]).data.attributes.speculative,
       ).toBe(plan);
-      expect(headers["/signed/test/configuration-versions/cv-a/upload"]).toBeUndefined();
+      expect(archive.length).toBeGreaterThan(0);
+      expect(headers[upload]).toBeUndefined();
       expect(headers.runs).toBe("Bearer " + token);
       expect(JSON.parse(bodies.runs).data.attributes).toMatchObject({
         "plan-only": plan,
