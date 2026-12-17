@@ -41,7 +41,15 @@ Choose the set owner at creation. Only the organization owner manages organizati
 
 ## Share outputs from core-network with api-dev
 
-As an admin of `core-network`, open **Settings → Output sharing**. Leave the scope at `specific` and open **Choose consumers**. Select `api-dev` and retain every existing consumer that still needs access. Saving replaces the list. If the list changed, reload and review it. If some consumers are hidden, ask an admin who can see all of them to make the change.
+In the [small organization](/start/organization/), add this argument inside `module "core_network"`. The producer owns the grant.
+
+```hcl
+remote_state_consumer_ids = [module.api_dev.id]
+```
+
+Review and apply the bootstrap plan. Keep the complete list of approved consumers in Terraform. The module defaults to an empty list and removes grants made only in the browser on the next apply.
+
+For workspaces managed in the browser, open **Settings → Output sharing** as an admin of `core-network`. Leave the scope at `specific` and open **Choose consumers**. Select `api-dev` and retain every existing consumer that still needs access. Saving replaces the list. If the list changed, reload and review it. If some consumers are hidden, ask an admin who can see all of them to make the change.
 
 With the `hashicorp/tfe` provider declared in `api-dev`, a remote run can read the latest published outputs using its own credentials.
 

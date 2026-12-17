@@ -31,6 +31,7 @@ module "billing" {
 | `execution_mode` | `remote` by default. Use `local` for CLI execution with remote state. |
 | `auto_apply` | `false`. Triggered runs and scheduled runs have separate controls. |
 | `drift_cron` | Omitted. Use five numeric UTC fields, such as `0 6 * * *`. |
+| `remote_state_consumer_ids` | Empty. Set the [complete list of output consumers](/workspaces/variables/#share-outputs-from-core-network-with-api-dev) on the producer. |
 | `github_oidc` | Empty. Set [inbound rules](/runs/github/) explicitly. Check inherited project grants too. |
 | `cloud_grants` | Empty. Configure [cloud credentials](/runs/credentials/) separately per phase. |
 

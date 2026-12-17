@@ -140,6 +140,8 @@ The browser shows effective membership and labels its source. Removing a direct 
 
 ### 4.2 Sharing between workspaces
 
+The [workspace module](../../infra/bootstrap/modules/terroir-workspace/main.tf) pins both broad sharing flags to false. Set `remote_state_consumer_ids` on the producer to the [complete set of consumer IDs](../../infra/examples/README.md#share-outputs-by-reference). The default is empty. The provider reconciles this set on apply, including grants made outside Terraform.
+
 A consumer grant covers **all producer outputs, including sensitive values**. It confers no state download permission. A regular `tfe_outputs` data source can store sensitive values in consumer state. Use the ephemeral variant only where Terraform permits ephemeral values. Authorize each access against the current grant.
 
 The reserved `platform-bootstrap` workspace cannot be a sharing producer. Pass non-secret IDs directly to trusted configurations. For reusable metadata, publish only approved values from a separate ordinary workspace and grant its consumers explicitly.

@@ -22,7 +22,17 @@ Keep the generated `org.tf` in place. The installer activates it when it runs `o
 
 Each workspace defaults to Terraform 1.17.3, remote execution, manual approval and private state. Set `directory` relative to the uploaded repository, or omit it for a root-level configuration. The production workspace checks for drift daily at 06:00 UTC.
 
-For example, to plan production after the network workspace commits a change, add a separate edge. The API rejects cycles.
+## Share outputs by reference
+
+To let `api-dev` read the current outputs of `core-network`, set this argument inside `module "core_network"` in the example.
+
+```hcl
+remote_state_consumer_ids = [module.api_dev.id]
+```
+
+List every approved consumer. Terraform reconciles the entire set on apply and removes grants added only in the browser. Omitting the argument restores the empty set. Both organization-wide and project-wide sharing stay off. The grant includes **sensitive outputs**. A regular `tfe_outputs` data source can copy them into downstream state.
+
+To also plan production after the network workspace commits a change, add a separate run trigger. This does not grant access to outputs. The API rejects cycles.
 
 ```hcl
 resource "tfe_run_trigger" "network_to_production" {
