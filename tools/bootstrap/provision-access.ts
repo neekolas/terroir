@@ -1,0 +1,303 @@
+import { isDeepStrictEqual } from "node:util";
+import { Halt } from "./probes.ts";
+import { ensure } from "./upgrade-api.ts";
+import type { Installation } from "./scaffold.ts";
+import type { Cloudflare, Journal } from "./provision-api.ts";
+
+type Cloud = NonNullable<Installation["cloud"]>;
+type Zone = { name: string; id: string; account: { id: string } };
+type Identified = { id: string; name: string };
+
+export function cloudId(value: string | undefined) {
+  ensure(
+    value && /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.test(value),
+    "Invalid Cloudflare resource ID.",
+  );
+  return value;
+}
+export async function discover(
+  api: Cloudflare,
+  config: Installation,
+  options: { account?: string; idp?: string },
+): Promise<Cloud> {
+  const pin = config.cloud;
+  const account = options.account ?? pin?.account;
+  const idp = options.idp ?? pin?.idp;
+  if (account) cloudId(account);
+  if (idp) cloudId(idp);
+  const labels = config.hostname.split(".");
+  let zone: Zone | undefined;
+  while (labels.length > 1) {
+    const name = labels.join(".");
+    const zones = (
+      await api.list<Zone>(
+        "/zones?status=active&name=" +
+          encodeURIComponent(name) +
+          (account ? "&account.id=" + account : ""),
+      )
+    ).filter((z) => z.name === name && (!account || account === z.account.id));
+    ensure(zones.length <= 1, "Ambiguous Cloudflare account. Choose --account ID.");
+    if (zones.length) {
+      zone = zones[0];
+      break;
+    }
+    labels.shift();
+  }
+  ensure(
+    zone,
+    "No active Cloudflare zone for this hostname. Check Zone Read access and the selected account.",
+  );
+  const selected = cloudId(zone.account.id);
+  const base = "/accounts/" + selected;
+  const [{ result: org }, providers, stores] = await Promise.all([
+    api.call<{ auth_domain: string }>(base + "/access/organizations"),
+    api.list<Identified & { type: string }>(base + "/access/identity_providers"),
+    api.list<Identified>(base + "/secrets_store/stores"),
+  ]);
+  ensure(
+    typeof org?.auth_domain === "string" &&
+      /^[a-z0-9-]+\.cloudflareaccess\.com$/.test(org.auth_domain),
+    "Configure an Access team in Cloudflare Zero Trust.",
+  );
+  const choices = providers.filter((p) => p.type !== "onetimepin" && (!idp || idp === p.id));
+  ensure(
+    choices.length > 0,
+    "Choose an Access identity provider that reports MFA. Check --idp and Zero Trust settings.",
+  );
+  if (choices.length > 1)
+    throw new Halt(
+      "Choose --idp ID from " +
+        choices
+          .map((p) => cloudId(p.id) + " (" + p.type.replace(/[^a-zA-Z0-9_-]/g, "") + ")")
+          .join(", ") +
+        ".",
+    );
+  ensure(stores.length <= 1, "Unexpected number of Cloudflare Secrets Stores.");
+  const cloud = {
+    ...pin,
+    account: selected,
+    zone: cloudId(zone.id),
+    team: org.auth_domain,
+    idp: cloudId(choices[0].id),
+    store: stores.length ? cloudId(stores[0].id) : undefined,
+  };
+  ensure(
+    !pin ||
+      (pin.account === selected &&
+        pin.zone === zone.id &&
+        pin.idp === cloud.idp &&
+        pin.team === cloud.team &&
+        (!pin.store || pin.store === cloud.store)),
+    "The selected account, zone, Access configuration or Secrets Store differs from the installation.",
+  );
+  return cloud;
+}
+
+// Keep this allowlist in sync with the machine paths in chapter 09.
+const paths = [
+  "",
+  "/.well-known/terraform.json",
+  "/oauth/token",
+  "/api/v2/*",
+  "/api/v1/admin/*",
+  "/api/v1/ci/token-exchange",
+  "/signed/*",
+  "/internal/tf-http-backend/*",
+  "/internal/tf-credentials/*",
+  "/internal/executor/*",
+];
+
+interface App extends Identified {
+  aud: string;
+  type: string;
+  domain?: string;
+  destinations?: { uri?: string }[];
+  self_hosted_domains?: string[];
+  allowed_idps?: string[];
+  policies?: { id: string }[];
+  http_only_cookie_attribute?: boolean;
+}
+interface Policy extends Identified {
+  decision: string;
+  include: unknown[];
+  require?: unknown[];
+  exclude?: unknown[];
+}
+
+// After setup, owners can admit colleagues through Access. Keep the owner,
+// chosen IdP and MFA mandatory. Never widen the machine bypass.
+function roster(entries: unknown[], owner: string) {
+  const email = { email: { email: owner } };
+  return (
+    entries.some((e) => isDeepStrictEqual(e, email)) &&
+    entries.every((e) => {
+      const rule = e as { email?: { email: string }; email_domain?: { domain: string } };
+      if (typeof rule?.email?.email === "string")
+        return (
+          /^[^@* ]+@[^@* ]+$/.test(rule.email.email) &&
+          isDeepStrictEqual(e, { email: { email: rule.email.email } })
+        );
+      const domain = rule?.email_domain?.domain;
+      return (
+        typeof domain === "string" &&
+        /^[a-z0-9.-]+$/i.test(domain) &&
+        isDeepStrictEqual(e, { email_domain: { domain } })
+      );
+    })
+  );
+}
+
+function covers(pattern: string, host: string) {
+  const domain = pattern
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .split("/")[0];
+  // Access and Workers route wildcards can encompass the installation even
+  // when there is no exact hostname in the inventory.
+  const parts = domain.split("*").map((s) => s.replace(/[^a-z0-9_-]/g, (c) => "\\" + c));
+  return new RegExp("^" + parts.join(".*") + "$").test(host);
+}
+
+export async function routeChecks(api: Cloudflare, zone: string, host: string, attached: boolean) {
+  const base = "/zones/" + zone;
+  const [routes, records] = await Promise.all([
+    api.list<{ pattern: string }>(base + "/workers/routes"),
+    attached
+      ? []
+      : api.list<{ id: string }>(base + "/dns_records?name=" + encodeURIComponent(host)),
+  ]);
+  ensure(
+    !records.length && !routes.some((r) => covers(r.pattern, host)),
+    "A DNS record or Worker route already covers the hostname. Choose an unused hostname.",
+  );
+}
+
+export async function access(
+  api: Cloudflare,
+  config: Installation,
+  cloud: Cloud,
+  log: Journal,
+  create = false,
+) {
+  const base = "/accounts/" + cloud.account + "/access";
+  const [apps, policies] = await Promise.all([
+    api.list<App>(base + "/apps"),
+    api.list<Policy>(base + "/policies"),
+  ]);
+  const host = config.hostname;
+  for (const app of apps) {
+    const names = [
+      app.domain,
+      ...(app.self_hosted_domains ?? []),
+      ...(app.destinations ?? []).map((d) => d.uri),
+    ].filter((s): s is string => !!s);
+    if (!names.some((name) => covers(name, host))) continue;
+    const path = paths.find((p) => log.get("app" + p) === app.id);
+    ensure(
+      path !== undefined && names.every((name) => name === host + path),
+      "An unexpected Access application covers the hostname. Review matching domains and paths.",
+    );
+  }
+  const ids = new Map<string, string>();
+  for (const kind of ["members", "machine"]) {
+    const human = kind === "members";
+    const key = "policy-" + kind;
+    const definition = {
+      name: config.prefix + " " + kind,
+      decision: human ? "allow" : "bypass",
+      include: human ? [{ email: { email: config.owner } }] : [{ everyone: {} }],
+      require: human ? [{ auth_method: { auth_method: "mfa" } }] : [],
+    };
+    const id = log.get(key);
+    if (id) {
+      const p = policies.find((v) => v.id === id);
+      ensure(
+        p &&
+          p.name === definition.name &&
+          p.decision === definition.decision &&
+          (human && log.get("domain")
+            ? roster(p.include, config.owner)
+            : isDeepStrictEqual(p.include, definition.include)) &&
+          isDeepStrictEqual(p.require ?? [], definition.require) &&
+          !p.exclude?.length,
+        "Installed Access policy changed or missing. Review owner, MFA and machine rules.",
+      );
+      ids.set(kind, id);
+    } else {
+      ensure(!log.get("domain"), "Missing policy receipt for the deployed installation.");
+      ensure(
+        !policies.some((p) => p.name === definition.name),
+        "Access policy name in use. Inspect the original creation before retrying.",
+      );
+      if (create) {
+        const { result } = await api.call<Identified>(base + "/policies", "POST", definition);
+        await log.put(key, cloudId(result.id));
+        ids.set(kind, result.id);
+      }
+    }
+  }
+  for (const path of paths) {
+    const key = "app" + path;
+    const id = log.get(key);
+    const policyId = ids.get(path ? "machine" : "members");
+    const name = config.prefix + " " + (path || "console");
+    const domain = host + path;
+    if (id) {
+      const a = apps.find((v) => v.id === id);
+      ensure(a, "Missing Access application for " + domain + ".");
+      const endpoint = base + "/apps/" + cloudId(id);
+      const attached = a.policies ?? (await api.list<{ id: string }>(endpoint + "/policies"));
+      const detail =
+        !path && a.http_only_cookie_attribute === undefined
+          ? (await api.call<App>(endpoint)).result
+          : a;
+      ensure(
+        a.name === name &&
+          a.type === "self_hosted" &&
+          a.domain === domain &&
+          attached.length === 1 &&
+          policyId &&
+          attached[0].id === policyId &&
+          (path ||
+            (/^[a-f0-9]{64}$/.test(a.aud) &&
+              (!log.get("aud") || a.aud === log.get("aud")) &&
+              detail.http_only_cookie_attribute === true &&
+              isDeepStrictEqual(a.allowed_idps, [cloud.idp]))),
+        "Installed Access application changed or missing. Check " + domain + " before resuming.",
+      );
+      if (create && !path) await log.put("aud", a.aud);
+    } else {
+      ensure(!log.get("domain"), "Missing application receipt for the deployed installation.");
+      ensure(
+        !apps.some((a) => a.name === name),
+        "An existing Access application has the same name. Inspect the account before resuming.",
+      );
+      if (!create) continue;
+      ensure(policyId, "Expected Access policy not found.");
+      const { result } = await api.call<App>(base + "/apps", "POST", {
+        name,
+        type: "self_hosted",
+        domain,
+        policies: [{ id: policyId, precedence: 1 }],
+        ...(path
+          ? { app_launcher_visible: false }
+          : {
+              allowed_idps: [cloud.idp],
+              session_duration: "8h",
+              http_only_cookie_attribute: true,
+            }),
+      });
+      await log.put(key, cloudId(result.id));
+      if (!path) {
+        ensure(/^[a-f0-9]{64}$/.test(result.aud), "Missing console Access audience.");
+        await log.put("aud", result.aud);
+      }
+    }
+  }
+}
+
+export function accessIds(log: Journal) {
+  return [...paths.map((p) => "app" + p), "policy-members", "policy-machine"].map(
+    (k) => k + " " + cloudId(log.get(k)),
+  );
+}
