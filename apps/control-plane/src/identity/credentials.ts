@@ -7,6 +7,7 @@ import {
 } from "@terroir/oidc";
 import { fail, id, workspace, type Env, type Principal, type Row } from "../platform";
 import { authorizeExecutor, livePhase } from "../runs";
+import { activeUserQuery, issueToken, liveToken, membershipState } from "./lifecycle";
 import { digest, equal, now, secret, verify } from "./common";
 
 type Kind = "user" | "organization" | "team" | "ci" | "management";
@@ -50,6 +51,7 @@ export async function newToken(
   expires: number | null,
   description: string | null,
   metadata: Row = {},
+  codeHash?: string,
 ) {
   const tokenId = id("at");
   const token = "tfc_" + prefixes[kind] + "_" + tokenId.slice(3) + "." + secret();
@@ -62,11 +64,12 @@ export async function newToken(
     description,
     JSON.stringify(metadata),
   ];
-  const insert = session
-    .prepare(
-      "INSERT INTO api_tokens(id,hash,kind,subject,expires,description,metadata) VALUES (?,?,?,?,?,?,?) RETURNING *",
-    )
-    .bind(...values);
+  let insert: D1PreparedStatement;
+  if (kind === "user" && codeHash !== undefined)
+    insert = session.prepare(issueToken.oauth).bind(...values, subject, codeHash, subject);
+  else if (kind === "user" || kind === "team")
+    insert = session.prepare(issueToken[kind]).bind(...values, subject);
+  else insert = session.prepare(issueToken.service).bind(...values);
   return { tokenId, token, insert };
 }
 // The directory is authoritative for delegated roles. Access authenticates
@@ -87,10 +90,7 @@ function userPrincipal(env: Env, user: User): Principal {
   };
 }
 export async function activeUser(env: Env, userId: string) {
-  const u = await db(env)
-    .prepare("SELECT * FROM users WHERE id=? AND disabled=0 AND subject IS NOT NULL")
-    .bind(userId)
-    .first<User>();
+  const u = await db(env).prepare(activeUserQuery).bind(userId).first<User>();
   return u && userPrincipal(env, u);
 }
 async function access(env: Env, jwt: string) {
@@ -109,8 +109,9 @@ async function access(env: Env, jwt: string) {
     .prepare("SELECT * FROM users WHERE email=? OR subject=?")
     .bind(email, claims.sub)
     .first<User>();
-  if (initial && initial.email !== email) return null;
-  if (initial?.disabled || (initial?.subject && initial.subject !== claims.sub)) return null;
+  const state = initial && membershipState(initial);
+  if (state === "disabled" || (initial && initial.email !== email)) return null;
+  if (state === "active" && initial?.subject !== claims.sub) return null;
   const signedGroups = (claims.custom as Row | undefined)?.groups ?? claims.groups;
   // Missing or truncated group assertions must not preserve old group membership.
   const groups = Array.isArray(signedGroups)
@@ -267,10 +268,7 @@ export async function revalidate(
     const boot = await bootstrap(env);
     return boot?.tokenId === p.tokenId ? boot : null;
   }
-  const token = await db(env)
-    .prepare("SELECT * FROM api_tokens WHERE id=? AND (expires IS NULL OR expires>unixepoch())")
-    .bind(p.tokenId)
-    .first<Token>();
+  const token = await db(env).prepare(liveToken).bind(p.tokenId).first<Token>();
   if (!token || token.kind !== p.kind) return null;
   const current = await resolveToken(env, token);
   return current?.id === p.id ? current : null;
@@ -365,7 +363,7 @@ export async function authenticate(request: Request, env: Env): Promise<Principa
   if (!match) return null;
   const session = db(env);
   const token = await session
-    .prepare("SELECT * FROM api_tokens WHERE id=? AND (expires IS NULL OR expires>unixepoch())")
+    .prepare(liveToken)
     .bind("at-" + match[2])
     .first<Token>();
   if (!token || prefixes[token.kind] !== match[1] || !equal(await digest(raw), token.hash))

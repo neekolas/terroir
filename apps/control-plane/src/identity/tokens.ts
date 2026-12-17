@@ -1,6 +1,6 @@
 import { fail, json, type App, type Ctx, type Principal } from "../platform";
 import { body, checkOrg, list, now, object, string } from "./common";
-import { newToken, type Token } from "./credentials";
+import { newToken, revalidate, type Token } from "./credentials";
 import { requirePermission } from "./authorization";
 
 export function userResource(p: Principal) {
@@ -35,6 +35,7 @@ function resource(t: Token, raw?: string) {
 async function authorize(c: Ctx, kind: string, subject: string) {
   const p = c.var.principal;
   if (kind === "user") {
+    if (!(await revalidate(c.env, p))) fail(403, "Session is no longer active");
     if (p.kind === "user" && p.id === subject && (!p.tokenId || c.req.method !== "POST")) return;
     if (p.kind === "user" && p.owner && c.req.method === "DELETE") return;
     fail(403, "Manage your own tokens from a browser session");
@@ -48,8 +49,8 @@ async function create(
   kind: "user" | "team" | "organization",
   subject: string,
   single: boolean,
+  text: string,
 ) {
-  const text = await body(c);
   let data;
   try {
     data = text ? JSON.parse(text) : {};
@@ -91,6 +92,7 @@ async function create(
     throw e;
   }
   const created = records.at(-1)!.results[0];
+  if (!created) fail(409, "The token recipient is no longer active.");
   const response = json(resource(created, issued.token), 201);
   response.headers.set("Cache-Control", "no-store");
   return response;
@@ -98,13 +100,14 @@ async function create(
 async function tokenEndpoint(c: Ctx, kind: "user" | "team" | "organization", single: boolean) {
   const subject = c.req.param("subject") ?? c.env.ORG_NAME;
   if (kind === "organization") checkOrg(c);
+  const text = c.req.method === "POST" ? await body(c) : "";
   await authorize(c, kind, subject);
   if (
     kind === "team" &&
     !(await c.var.db.prepare("SELECT 1 FROM teams WHERE id=?").bind(subject).first())
   )
     fail(404, "Team not found");
-  if (c.req.method === "POST") return create(c, kind, subject, single);
+  if (c.req.method === "POST") return create(c, kind, subject, single, text);
   const { results } = await c.var.db
     .prepare(
       "SELECT * FROM api_tokens WHERE kind=? AND subject=? AND (?=0 OR description IS NULL) ORDER BY created DESC,id",

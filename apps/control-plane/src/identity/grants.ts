@@ -104,6 +104,8 @@ function attributes(patch: Row, target: Target, current: Grant | null) {
 }
 async function handle(c: Ctx, target: Target) {
   const column = target === "project" ? "project_id" : "workspace_id";
+  const method = c.req.method;
+  const data = method === "PATCH" || method === "POST" ? object((await payload(c)).data) : {};
   const grantId = c.req.param("grant");
   const session = c.var.db;
   const current = grantId
@@ -113,8 +115,6 @@ async function handle(c: Ctx, target: Target) {
         .first<Grant>()
     : null;
   if (grantId && !current) fail(404, "Grant not found");
-  const method = c.req.method;
-  const data = method === "PATCH" || method === "POST" ? object((await payload(c)).data) : {};
   const destination =
     current?.[column] ??
     (method === "GET" ? string(c.req.query("filter[" + target + "][id]")) : related(data, target));
