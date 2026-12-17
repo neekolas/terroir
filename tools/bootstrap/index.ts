@@ -16,11 +16,23 @@ import {
 import { basename, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { publicKeyForSeed } from "../../packages/crypto/src/index.ts";
+import { deployment } from "../../apps/oidc-gateway/build.ts";
+import { commands, lifecycle, type Evidence } from "./lifecycle.ts";
+import {
+  drained,
+  emptyWorkspace,
+  gateway,
+  Halt,
+  probe,
+  request,
+  workers,
+  type Bindings,
+} from "./probes.ts";
 
 const [step, target, fingerprint] = process.argv.slice(2);
 if (!target)
-  throw new Error(
-    "Usage: node tools/bootstrap/index.ts <init|infra|seed|deploy|domain|org|org-owner|revoke|cutover|verify|gateway> <directory> [key fingerprint]",
+  throw new Halt(
+    "Usage: node tools/bootstrap/index.ts <init|status|infra|seed|deploy|domain|probe|org|org-owner|revoke|cutover|verify|gateway|release> <directory> [key fingerprint]",
   );
 process.umask(0o077);
 const repo = resolve(import.meta.dirname, "../..");
@@ -28,6 +40,8 @@ const template = join(repo, "infra/bootstrap");
 const root = resolve(target);
 const vault = root + ".private";
 const privatePath = (name: string) => join(vault, name);
+const has = (name: string) => existsSync(privatePath(name));
+const installed = (name: string) => existsSync(join(root, name));
 const read = (name: string) => readFileSync(privatePath(name), "utf8");
 const save = (name: string, value: string) =>
   writeFileSync(privatePath(name), value, { mode: 0o600, flag: "wx" });
@@ -37,13 +51,13 @@ const base = { PATH: process.env.PATH, HOME: process.env.HOME, CHECKPOINT_DISABL
 const local = { ...base, HOME: vault };
 const cloud = () => {
   const token = process.env.CLOUDFLARE_API_TOKEN;
-  if (!token) throw new Error("Set CLOUDFLARE_API_TOKEN for this operation.");
+  if (!token) throw new Halt("Set CLOUDFLARE_API_TOKEN for this operation.");
   return { ...base, CLOUDFLARE_API_TOKEN: token };
 };
 
 function init() {
   if (existsSync(root) || existsSync(vault))
-    throw new Error("Choose a new path for the repository and its private sibling.");
+    throw new Halt("Choose a new path for the repository and its private sibling.");
   mkdirSync(root, { mode: 0o700 });
   mkdirSync(vault, { mode: 0o700 });
   save(".gitignore", "*\n");
@@ -91,33 +105,34 @@ function capture(args: string[]) {
     maxBuffer: 100 * 1024 * 1024,
   });
   if (result.status !== 0)
-    throw new Error(
+    throw new Halt(
       "Unable to read Terraform " + args[0] + ". Check the backend and operator session.",
     );
   try {
     return args[0] === "state" ? snapshot(result.stdout) : JSON.parse(result.stdout);
   } catch {
-    throw new Error("Invalid JSON from Terraform.");
+    throw new Halt("Invalid JSON from Terraform.");
   }
 }
 
 function apply(file?: string, token?: string) {
-  if (file && existsSync(privatePath(file))) {
-    if (existsSync(join(root, file))) throw new Error("Refusing to overwrite " + file);
+  const operator = cloud();
+  if (file && has(file)) {
+    if (existsSync(join(root, file))) throw new Halt("Refusing to overwrite " + file);
     renameSync(privatePath(file), join(root, file));
   }
   terraform(["init", "-lockfile=readonly"]);
   terraform(["apply"], {
-    ...cloud(),
+    ...operator,
     HOME: vault,
     ...(token ? { TF_VAR_management_token: token } : {}),
   });
 }
 
-function bindings(): Record<string, string> {
+function bindings(): Bindings {
   const values = capture(["output", "-json", "bindings"]);
   // Never forward arbitrary environment variables from state to a build.
-  const env: Record<string, string> = {};
+  const env: Bindings = {};
   for (const key of [
     "CLOUDFLARE_ACCOUNT_ID",
     "WORKER_NAME",
@@ -136,36 +151,61 @@ function bindings(): Record<string, string> {
     "OWNER_EMAIL",
     "MAX_BODY_BYTES",
     "RUN_RETENTION_DAYS",
+    "MAX_APPLY_MINUTES",
+    "APPROVAL_TIMEOUT_DAYS",
+    "REQUIRE_APPROVAL_COMMENT",
   ]) {
-    if (typeof values[key] !== "string" || !values[key]) throw new Error("Missing binding " + key);
+    if (typeof values[key] !== "string" || !values[key]) throw new Halt("Missing binding " + key);
     env[key] = values[key];
   }
   if (
     !/^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(env.APP_ORIGIN) ||
     !/^[\w-]+$/.test(env.ORG_NAME)
   )
-    throw new Error("Invalid installation identity.");
+    throw new Halt("Invalid installation identity.");
   return env;
 }
 
-async function request(url: string, token: string, body?: unknown) {
-  return fetch(url, {
-    redirect: "error",
-    signal: AbortSignal.timeout(30000),
-    method: body === undefined ? "GET" : "POST",
-    headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+function checkedBindings(managed = false) {
+  const env = bindings();
+  const seeded = JSON.parse(read("seeded"));
+  for (const key of Object.keys(env)) {
+    if (
+      managed &&
+      [
+        "MAX_BODY_BYTES",
+        "RUN_RETENTION_DAYS",
+        "MAX_APPLY_MINUTES",
+        "APPROVAL_TIMEOUT_DAYS",
+        "REQUIRE_APPROVAL_COMMENT",
+      ].includes(key)
+    )
+      continue;
+    if (seeded[key] !== env[key])
+      throw new Halt("Unexpected change to installation binding " + key);
+  }
+  return env;
 }
 
-async function seed(env: Record<string, string>) {
-  if (existsSync(privatePath("seeded"))) throw new Error("Seed already uploaded.");
+async function seed(env: Bindings) {
   const value = read("pq-seed");
   if (fingerprint !== publicId(value))
-    throw new Error("Supply the escrowed key's public SHA-256 fingerprint.");
+    throw new Halt("Supply the escrowed key's public SHA-256 fingerprint.");
   const { CLOUDFLARE_ACCOUNT_ID: account, SECRETS_STORE_ID: store, PQ_KEK_SECRET_NAME: name } = env;
   if (![account, store].every((id) => /^[0-9a-f-]{32,36}$/.test(id)))
-    throw new Error("Unexpected account or store ID.");
+    throw new Halt("Unexpected account or store ID.");
+  // Outputs can exist after partial applies. Require convergence before
+  // the first write to a store whose values cannot be read back.
+  const operator = cloud();
+  const plan = spawnSync("terraform", ["plan", "-input=false", "-detailed-exitcode"], {
+    env: { ...operator, HOME: vault },
+    cwd: root,
+    stdio: "inherit",
+  });
+  if (plan.status !== 0)
+    throw new Halt("Resolve the infrastructure plan with infra before seeding.");
+  await workers(env, operator.CLOUDFLARE_API_TOKEN, "absent");
+  save("seed.pending", JSON.stringify(env));
   // cf accepts this body as an argument. Send directly over HTTPS instead
   // to avoid disclosing the seed to the process list or command history.
   const response = await request(
@@ -174,17 +214,17 @@ async function seed(env: Record<string, string>) {
       "/secrets_store/stores/" +
       store +
       "/secrets",
-    cloud().CLOUDFLARE_API_TOKEN,
+    operator.CLOUDFLARE_API_TOKEN,
     [{ name, scopes: ["workers"], value }],
   );
   if (!response.ok || !((await response.json()) as { success: boolean }).success)
-    throw new Error(
+    throw new Halt(
       "Seed creation failed. Inspect store metadata before retrying. HTTP " + response.status,
     );
-  save("seeded", JSON.stringify(env));
+  renameSync(privatePath("seed.pending"), privatePath("seeded"));
 }
 
-function cf(app: string, args: string[], env: Record<string, string>) {
+function cf(app: string, args: string[], env: Bindings) {
   execFileSync(join(repo, "node_modules/.bin/cf"), args, {
     cwd: join(repo, "apps", app),
     env: { ...cloud(), ...env },
@@ -194,14 +234,15 @@ function cf(app: string, args: string[], env: Record<string, string>) {
 
 const deploy = ["deploy", "--mode", "production", "--no-provision"];
 
-function deployInitial(env: Record<string, string>) {
-  if (!isDeepStrictEqual(JSON.parse(read("seeded")), env))
-    throw new Error("Deployment bindings changed since seeding.");
+function buildWeb() {
   execFileSync("pnpm", ["--filter", "@terroir/web", "--fail-if-no-match", "build"], {
     cwd: repo,
     env: base,
     stdio: "inherit",
   });
+}
+
+function migrate(env: Bindings) {
   cf(
     "control-plane",
     [
@@ -216,25 +257,14 @@ function deployInitial(env: Record<string, string>) {
     ],
     env,
   );
-  cf("oidc-gateway", deploy, env);
-  if (!existsSync(privatePath("worker.json")) && !existsSync(privatePath("boot"))) {
-    const boot = "tfc_boot_" + randomBytes(32).toString("base64url");
-    save("boot", boot);
-    save(
-      "worker.json",
-      JSON.stringify({
-        SIGNED_URL_HMAC_SECRET: randomBytes(32).toString("base64"),
-        BOOTSTRAP_TOKEN_HASH: hash(boot),
-        BOOTSTRAP_TOKEN_EXPIRES_AT: String(Math.floor(Date.now() / 1000) + 7200),
-      }),
-    );
-  }
+}
+
+function deployControl(env: Bindings, initial = false) {
   cf(
     "control-plane",
     [
       ...deploy,
-      "--secrets-file",
-      privatePath("worker.json"),
+      ...(initial ? ["--secrets-file", privatePath("worker.pending.json")] : []),
       "--containers-rollout",
       "gradual",
       "--durable-objects-code-update-mode",
@@ -244,66 +274,71 @@ function deployInitial(env: Record<string, string>) {
   );
 }
 
-async function revoke(token: string) {
-  const { APP_ORIGIN } = JSON.parse(read("seeded"));
+async function deployInitial(env: Bindings) {
+  const operator = cloud();
+  buildWeb();
+  await workers(env, operator.CLOUDFLARE_API_TOKEN, "absent");
+  migrate(env);
+  const boot = "tfc_boot_" + randomBytes(32).toString("base64url");
+  save(
+    "worker.pending.json",
+    JSON.stringify({
+      SIGNED_URL_HMAC_SECRET: randomBytes(32).toString("base64"),
+      BOOTSTRAP_TOKEN_HASH: hash(boot),
+      BOOTSTRAP_TOKEN_EXPIRES_AT: String(Math.floor(Date.now() / 1000) + 7200),
+    }),
+  );
+  save("boot", boot);
+  cf("oidc-gateway", deploy, env);
+  deployControl(env, true);
+  await workers(env, operator.CLOUDFLARE_API_TOKEN, "unrouted");
+  renameSync(privatePath("worker.pending.json"), privatePath("worker.json"));
+}
+
+async function revoke({ APP_ORIGIN }: Bindings, token: string) {
   const response = await request(APP_ORIGIN + "/api/v1/admin/bootstrap/revoke", token, {});
   if (response.status !== 204)
-    throw new Error(
+    throw new Halt(
       "Revocation not confirmed. Inspect the grant and recover with an owner login. HTTP " +
         response.status,
     );
-  if (!existsSync(privatePath("revoked"))) save("revoked", "true");
-  if (existsSync(privatePath("boot"))) unlinkSync(privatePath("boot"));
+  if (!has("revoked")) save("revoked", "true");
+  if (has("boot")) unlinkSync(privatePath("boot"));
 }
 
-// Never renew the day-zero credential. An owner can repeat the authenticated
-// revoke even if the bearer expired or the original acknowledgement was lost.
-async function revokeAsOwner(env: Record<string, string>): Promise<string> {
-  if (existsSync(privatePath("before.tfstate")) || backendType() !== "local")
-    throw new Error("Migration already started. Inspect both heads before resuming.");
-  if (env.APP_ORIGIN !== JSON.parse(read("seeded")).APP_ORIGIN)
-    throw new Error("Unexpected bootstrap host.");
-  const auth = ownerToken(env);
-  await revoke(auth);
-  return auth;
-}
-
-function ownerToken(env: Record<string, string>): string {
+function ownerToken(env: Bindings): string {
   const hostname = new URL(env.APP_ORIGIN).hostname;
   const path = ".terraform.d/credentials.tfrc.json";
-  if (!existsSync(privatePath(path))) terraform(["login", hostname]);
+  if (!has(path)) terraform(["login", hostname]);
   const auth = JSON.parse(read(path)).credentials?.[hostname]?.token;
   if (typeof auth !== "string" || !auth.startsWith("tfc_u_"))
-    throw new Error("Missing owner login for this host.");
+    throw new Halt("Missing owner login for this host.");
   return auth;
 }
 
-function backendType() {
-  return JSON.parse(readFileSync(join(root, ".terraform", "terraform.tfstate"), "utf8")).backend
-    ?.type;
+function backendType(): Evidence["backend"] {
+  if (!installed(".terraform/terraform.tfstate")) return "uninitialized";
+  const value = JSON.parse(readFileSync(join(root, ".terraform", "terraform.tfstate"), "utf8"))
+    .backend?.type;
+  return value === "cloud" || value === "local" ? value : "unknown";
 }
 
-async function cutover(env: Record<string, string>) {
+async function cutover(env: Bindings) {
+  const raw = readFileSync(join(root, "terraform.tfstate"), "utf8");
+  if (hash(raw) !== read("org.sha256"))
+    throw new Halt("Local state changed after the organization apply. Keep writers fenced.");
   const workspace = capture(["output", "-json", "workspace_ids"])["platform-bootstrap"];
   if (typeof workspace !== "string" || !/^ws-[a-zA-Z0-9_-]+$/.test(workspace))
-    throw new Error("Complete the organization apply before migrating.");
+    throw new Halt("Complete the organization apply before migrating.");
   const hostname = new URL(env.APP_ORIGIN).hostname;
-  const auth = await revokeAsOwner(env);
-  const url = env.APP_ORIGIN + "/api/v2/workspaces/" + encodeURIComponent(workspace);
-  const response = await request(url, auth);
-  if (!response.ok) throw new Error("Owner cannot access bootstrap workspace.");
-  const { data } = (await response.json()) as {
-    data: { id: string; attributes: { name: string } };
-  };
-  if (
-    data.id !== workspace ||
-    data.attributes.name !== "platform-bootstrap" ||
-    (await request(url + "/current-state-version", auth)).status !== 404
-  )
-    throw new Error(
-      "Expected the original, empty platform-bootstrap workspace. Inspect before migration.",
-    );
-  save("before.tfstate", readFileSync(join(root, "terraform.tfstate"), "utf8"));
+  await probe(env);
+  const auth = ownerToken(env);
+  await emptyWorkspace(env, auth, workspace);
+  // Repeat even if an earlier acknowledgement or the local receipt was lost.
+  await revoke(env, auth);
+  if (hash(readFileSync(join(root, "terraform.tfstate"))) !== hash(raw))
+    throw new Halt("Local state changed during preflight. Keep writers fenced.");
+  save("before.tfstate", raw);
   renameSync(join(root, "backend.tf"), privatePath("backend.tf"));
   writeFileSync(
     join(root, "backend.tf"),
@@ -354,9 +389,9 @@ async function verify() {
   try {
     before = snapshot(raw);
   } catch {
-    throw new Error("Invalid bootstrap backup. Keep writers fenced.");
+    throw new Halt("Invalid bootstrap backup. Keep writers fenced.");
   }
-  if (backendType() !== "cloud") throw new Error("Expected an active cloud backend.");
+  if (backendType() !== "cloud") throw new Halt("Expected an active cloud backend.");
   const env = before.outputs.bindings.value;
   const workspace = before.outputs.workspace_ids.value["platform-bootstrap"];
   const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -366,13 +401,13 @@ async function verify() {
     !uuid.test(before.lineage) ||
     !Number.isSafeInteger(before.serial)
   )
-    throw new Error("Unexpected bootstrap backup.");
+    throw new Halt("Unexpected bootstrap backup.");
   const after = capture(["state", "pull"]);
   const response = await request(
     env.APP_ORIGIN + "/api/v2/workspaces/" + workspace + "/state-versions",
     ownerToken(env),
   );
-  if (!response.ok) throw new Error("Unable to verify bootstrap history.");
+  if (!response.ok) throw new Halt("Unable to verify bootstrap history.");
   const { meta, data } = (await response.json()) as {
     meta: { pagination: { "total-count": number } };
     data: { id: string; attributes: Record<string, unknown> }[];
@@ -392,7 +427,7 @@ async function verify() {
     after.lineage === before.lineage ||
     !isDeepStrictEqual({ ...before, serial: 1, lineage: after.lineage }, after)
   )
-    throw new Error(
+    throw new Halt(
       "Expected the first committed copy of the protected backup. Keep writers fenced.",
     );
   const receipt = {
@@ -405,77 +440,239 @@ async function verify() {
       version: data[0].id,
     },
   };
-  if (!existsSync(privatePath("migration.json"))) save("migration.json", JSON.stringify(receipt));
+  if (!has("migration.json")) save("migration.json", JSON.stringify(receipt));
   else if (!isDeepStrictEqual(receipt, JSON.parse(read("migration.json"))))
-    throw new Error("State identity changed since cutover. Keep writers fenced.");
+    throw new Halt("State identity changed since cutover. Keep writers fenced.");
   console.log(
     "Verified initial cloud state and saved both identities in the private migration receipt.",
   );
 }
 
-if (step === "init") init();
-else {
+type Resource = {
+  module?: string;
+  type: string;
+  name: string;
+  instances: { attributes: Record<string, string> }[];
+};
+function observe() {
   const stat = lstatSync(vault);
   if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0)
-    throw new Error("Expected a private operator directory.");
+    throw new Halt("Expected a private operator directory.");
+  const source = installed("backend.tf") ? readFileSync(join(root, "backend.tf"), "utf8") : "";
+  const backend = backendType();
+  const state =
+    backend !== "cloud" && installed("terraform.tfstate")
+      ? JSON.parse(readFileSync(join(root, "terraform.tfstate"), "utf8"))
+      : {};
+  if (backend !== "cloud" && ["org.tf", "domain.tf"].some((file) => installed(file) === has(file)))
+    throw new Halt(
+      "Reconcile missing or duplicate domain and organization files before continuing.",
+    );
+  const resources: Resource[] = state.resources ?? [];
+  const env = state.outputs?.bindings?.value;
+  const domain = resources.find(
+    (r) => r.type === "cloudflare_workers_custom_domain" && r.name === "platform",
+  )?.instances[0]?.attributes;
+  const workspace = resources.find(
+    (r) => r.module === "module.org" && r.type === "tfe_workspace" && r.name === "bootstrap",
+  )?.instances[0]?.attributes.id;
+  const secrets = has("boot") && has("worker.json") ? JSON.parse(read("worker.json")) : {};
+  const expiry = Number(secrets.BOOTSTRAP_TOKEN_EXPIRES_AT);
+  const phase = lifecycle({
+    config:
+      source === readFileSync(join(template, "backend.tf"), "utf8")
+        ? "local"
+        : /\bcloud\s*\{/.test(source)
+          ? "cloud"
+          : "unknown",
+    backend,
+    archived: has("backend.tf"),
+    backup: has("before.tfstate"),
+    migrated: has("migration.json"),
+    bindings: !!env,
+    seeding: has("seed.pending"),
+    seeded: has("seeded"),
+    deploying: has("worker.pending.json") || (has("boot") && !has("worker.json")),
+    deployed: has("worker.json"),
+    domain:
+      !!domain &&
+      installed("domain.tf") &&
+      domain.service === env?.WORKER_NAME &&
+      "https://" + domain.hostname === env?.APP_ORIGIN,
+    organization: installed("org.tf") || !!workspace,
+    applied: has("org.sha256"),
+    revoked: has("revoked"),
+    usableBoot:
+      Number.isSafeInteger(expiry) &&
+      expiry > Date.now() / 1000 + 300 &&
+      secrets.BOOTSTRAP_TOKEN_HASH === hash(read("boot")),
+  });
+  const next = commands(phase);
+  return {
+    phase,
+    workspace,
+    next,
+    summary:
+      phase +
+      (next.length
+        ? ". Available commands include " + next.join(", ")
+        : ". Stop and reconcile before continuing."),
+  };
+}
+
+async function release(env: Bindings) {
+  const auth = ownerToken(env);
+  const receipt = JSON.parse(read("migration.json"));
+  const before = read("before.tfstate");
+  const workspace = capture(["output", "-json", "workspace_ids"])["platform-bootstrap"];
   if (
-    existsSync(privatePath("revoked")) &&
-    !["org-owner", "cutover", "verify", "gateway"].includes(step)
+    hash(before) !== receipt.local.sha256 ||
+    workspace !== receipt.workspace ||
+    !/^ws-[\w-]+$/.test(workspace) ||
+    receipt.cloud.serial !== 1 ||
+    !/^sv-[\w-]+$/.test(receipt.cloud.version)
   )
-    throw new Error("Day-zero access has ended.");
-  if (["infra", "seed", "deploy", "domain"].includes(step) && existsSync(join(root, "org.tf")))
-    throw new Error("Organization configuration is already active.");
+    throw new Halt("Inspect the migration receipt before deploying.");
+  const versions = [
+    "/state-versions/" + receipt.cloud.version,
+    "/workspaces/" + workspace + "/current-state-version",
+  ];
+  for (const [index, path] of versions.entries()) {
+    const response = await request(env.APP_ORIGIN + "/api/v2" + path, auth);
+    const state =
+      response.ok &&
+      (
+        await response.json<{
+          data: {
+            id: string;
+            attributes: Record<string, unknown>;
+            relationships: { workspace: { data: { id: string } } };
+          };
+        }>()
+      ).data;
+    if (
+      !state ||
+      state.attributes.status !== "finalized" ||
+      state.relationships.workspace.data.id !== workspace ||
+      state.attributes["marker-pending"] !== false ||
+      state.attributes.lineage !== receipt.cloud.lineage ||
+      (index === 0 &&
+        (state.id !== receipt.cloud.version ||
+          state.attributes.serial !== 1 ||
+          state.attributes.sha256 !== receipt.cloud.sha256))
+    )
+      throw new Halt(
+        "Check the migration receipt, current cloud head and recovery marker before deploying.",
+      );
+  }
+  const operator = cloud();
+  const revision = await drained(env, auth);
+  await workers(env, operator.CLOUDFLARE_API_TOKEN, "attached");
+  if (step === "gateway") {
+    const path = privatePath("gateway.json");
+    writeFileSync(path, JSON.stringify(capture(["output", "-json", "gateway_manifest"])));
+    const { digest } = deployment(path);
+    await gateway(env, auth);
+    await drained(env, auth, revision);
+    cf("oidc-gateway", deploy, { ...env, TERROIR_GATEWAY_MANIFEST: path });
+    await gateway(env, auth, digest);
+    console.log("Verified deployed gateway SHA-256", digest);
+  } else {
+    buildWeb();
+    await drained(env, auth, revision);
+    migrate(env);
+    await drained(env, auth, revision);
+    deployControl(env);
+  }
+  await workers(env, operator.CLOUDFLARE_API_TOKEN, "attached");
+  await probe(env);
+  await drained(env, auth, revision);
+  console.log("Check the rollout and bindings before ending maintenance.");
+}
+
+async function main() {
+  if (step === "init") {
+    init();
+    console.log("Fill in installation.auto.tfvars, then run infra.");
+    return;
+  }
+  const { phase, workspace, next, summary } = observe();
+  if (step === "status") return console.log("Local evidence indicates", summary);
+  if (!next.includes(step)) {
+    if (step === "org" && phase === "recovery")
+      throw new Halt("Use org-owner to recover after inspecting the local apply.");
+    if (step === "cutover" && ["managed", "verifying", "inspect migration"].includes(phase))
+      throw new Halt("Migration already started. Inspect both heads before resuming.");
+    throw new Halt("Command unavailable. Local evidence indicates " + summary);
+  }
   switch (step) {
     case "infra":
+      if (phase === "provisioned")
+        await workers(bindings(), cloud().CLOUDFLARE_API_TOKEN, "absent");
       apply();
       break;
     case "seed":
       await seed(bindings());
       break;
     case "deploy":
-      deployInitial(bindings());
+      await deployInitial(checkedBindings());
       break;
-    case "domain":
-      read("worker.json");
+    case "domain": {
+      const env = checkedBindings();
+      await workers(env, cloud().CLOUDFLARE_API_TOKEN, "unrouted");
       apply("domain.tf");
+      checkedBindings();
+      await workers(env, cloud().CLOUDFLARE_API_TOKEN, "attached");
+      await probe(env);
+      break;
+    }
+    case "probe":
+      await probe(checkedBindings(phase === "managed"));
+      console.log("Verified discovery, ping, invalid bearer denial and Access redirects.");
       break;
     case "org-owner":
     case "org": {
-      if (!existsSync(join(root, "domain.tf")))
-        throw new Error("Configure the Worker domain first.");
-      const env = bindings();
-      if (env.APP_ORIGIN !== JSON.parse(read("seeded")).APP_ORIGIN)
-        throw new Error("Unexpected bootstrap host.");
-      if (step === "org-owner") {
-        apply("org.tf", await revokeAsOwner(env));
-        break;
-      }
-      const expiry = Number(JSON.parse(read("worker.json")).BOOTSTRAP_TOKEN_EXPIRES_AT);
-      if (!Number.isSafeInteger(expiry) || expiry <= Date.now() / 1000 + 300)
-        throw new Error(
-          "Less than five minutes of bootstrap access left. Use org-owner to recover.",
-        );
-      const token = read("boot");
+      const env = checkedBindings();
+      cloud();
+      await probe(env);
+      const owner = step === "org-owner";
+      const token = owner ? ownerToken(env) : read("boot");
+      await emptyWorkspace(env, token, workspace);
+      if (owner) await revoke(env, token);
       apply("org.tf", token);
-      await revoke(token);
+      checkedBindings();
+      save("org.sha256", hash(readFileSync(join(root, "terraform.tfstate"))));
+      if (!owner) await revoke(env, token);
       break;
     }
-    case "revoke":
-      await revoke(read("boot"));
+    case "revoke": {
+      const env = checkedBindings();
+      await revoke(env, ownerToken(env));
       break;
+    }
     case "cutover":
-      await cutover(bindings());
+      await cutover(checkedBindings());
       break;
     case "verify":
       await verify();
       break;
-    case "gateway": {
-      const path = privatePath("gateway.json");
-      writeFileSync(path, JSON.stringify(capture(["output", "-json", "gateway_manifest"])));
-      cf("oidc-gateway", deploy, { ...bindings(), TERROIR_GATEWAY_MANIFEST: path });
+    case "gateway":
+    case "release":
+      await release(checkedBindings(true));
       break;
-    }
     default:
-      throw new Error("Unknown bootstrap command.");
+      throw new Halt("Unknown bootstrap command.");
   }
+  console.log("Local evidence indicates", observe().summary);
+}
+
+try {
+  await main();
+} catch (error) {
+  console.error(
+    error instanceof Halt
+      ? error.message
+      : "Step failed. Inspect the last operation and run status before continuing.",
+  );
+  process.exitCode = 1;
 }

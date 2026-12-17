@@ -8,6 +8,10 @@ installation = {
   team_domain  = "acme.cloudflareaccess.com"
   idp_id       = "REPLACE_ACCESS_IDP_ID"
   # Default access is owner only with MFA.
+  # max_apply_minutes = 120
+  # approval_timeout_days = 7
+  # require_approval_comment = false
+  # run_retention_days = 30
   # email_domain = "example.org"
   # existing_store_id = "..." # reuse an existing Secrets Store
 }
