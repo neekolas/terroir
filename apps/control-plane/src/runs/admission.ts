@@ -184,7 +184,7 @@ export async function defaultConfiguration(
     if (!committedOnly && destroyRequester && destroyRequester.kind !== "ci") {
       await authorize(env, destroyRequester, "queue", ws);
       const info = await remoteWorkspace(env, ws);
-      if (!info.bootstrap && info.allowDestroyPlan && (await store.canSkipEmptyDestroy()))
+      if (!info.bootstrap && info.allowDestroyPlan && (await store.canSkipEmptyDestroy(ws)))
         fail(422, "Configuration version is missing");
     }
     fail(422, "No configuration is available for this workspace");
