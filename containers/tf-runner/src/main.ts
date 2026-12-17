@@ -1,7 +1,11 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { isAbsolute } from "node:path";
-import type { PhaseCommand, PhaseResult } from "../../../packages/runner-port/src/index.ts";
+import {
+  phaseTimeoutMs,
+  type PhaseCommand,
+  type PhaseResult,
+} from "../../../packages/runner-port/src/index.ts";
 import { phase } from "./phase.ts";
 
 const {
@@ -24,13 +28,27 @@ if (
 )
   throw new Error("Unsafe local daemon configuration");
 
-interface Attempt {
-  controller: AbortController;
-  done?: Promise<void>;
-  result?: PhaseResult;
-  canceled?: boolean;
-}
+type Attempt =
+  | { status: "running"; controller: AbortController; done: Promise<void> }
+  | { status: "stopping"; done: Promise<void> }
+  | { status: "stopped" }
+  | { status: "finished"; result: PhaseResult };
+
 const attempts = new Map<string, Attempt>();
+
+async function stop(id: string, reason: "cancel" | "force" | "deadline") {
+  const current = attempts.get(id);
+  if (!current) {
+    // A delayed execute must not start after cancel has acknowledged a stop.
+    attempts.set(id, { status: "stopped" });
+    return;
+  }
+  if (current.status === "running") {
+    attempts.set(id, { status: "stopping", done: current.done });
+    current.controller.abort(reason);
+  }
+  if (current.status === "running" || current.status === "stopping") await current.done;
+}
 
 async function handle(req: IncomingMessage, res: ServerResponse) {
   if (req.method === "GET" && req.url === "/health") return res.writeHead(204).end();
@@ -44,7 +62,8 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   if (id && req.method === "GET" && req.url === "/result/" + id) {
     const attempt = attempts.get(id);
     if (!attempt) return res.writeHead(404).end();
-    if (!attempt.result) return res.writeHead(202).end();
+    if (attempt.status === "stopped") return res.writeHead(410).end();
+    if (attempt.status !== "finished") return res.writeHead(202).end();
     return res
       .writeHead(200, { "content-type": "application/json" })
       .end(JSON.stringify(attempt.result));
@@ -59,11 +78,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   }
   const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
   if (id && req.url === "/cancel/" + id) {
-    const attempt: Attempt = attempts.get(id) ?? { controller: new AbortController() };
-    attempts.set(id, attempt);
-    attempt.canceled = true;
-    attempt.controller.abort(body.force ? "force" : "cancel");
-    await attempt.done;
+    await stop(id, body.force ? "force" : "cancel");
     return res.writeHead(204).end();
   }
   if (req.url !== "/execute") return res.writeHead(404).end();
@@ -77,22 +92,27 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   )
     return res.writeHead(400).end();
   const existing = attempts.get(receiptId);
-  if (existing) return res.writeHead(existing.canceled ? 409 : 202).end();
+  if (existing)
+    return res
+      .writeHead(existing.status === "stopping" || existing.status === "stopped" ? 409 : 202)
+      .end();
   // A production VM is disposable. It cannot run a second command even if
   // Terraform code itself reaches this private port.
   if (!local && attempts.size) return res.writeHead(409).end();
-  const attempt: Attempt = { controller: new AbortController() };
-  attempts.set(receiptId, attempt);
+  const duration = phaseTimeoutMs(command);
+  const controller = new AbortController();
   const timeout = setTimeout(
-    () => attempt.controller.abort("deadline"),
-    (command.phase === "plan" ? 60 : 120) * 60_000,
+    () => void stop(receiptId, "deadline").catch(() => process.exit(1)),
+    duration,
   );
-  attempt.done = phase(command, attempt.controller.signal)
+  const done = phase(command, controller.signal)
     .then((result) => {
-      attempt.result = result;
+      const canceled = controller.signal.aborted && controller.signal.reason !== "deadline";
+      attempts.set(receiptId, canceled ? { status: "stopped" } : { status: "finished", result });
     })
     .finally(() => clearTimeout(timeout));
-  attempt.done.catch(() => process.exit(1));
+  attempts.set(receiptId, { status: "running", controller, done });
+  done.catch(() => process.exit(1));
   return res.writeHead(202).end();
 }
 
@@ -104,7 +124,6 @@ for (const signal of ["SIGTERM", "SIGINT"])
   process.on(signal, async () => {
     server.close();
     server.closeAllConnections();
-    for (const attempt of attempts.values()) attempt.controller.abort("force");
-    await Promise.allSettled(Array.from(attempts.values(), (attempt) => attempt.done));
+    await Promise.allSettled(Array.from(attempts.keys(), (id) => stop(id, "force")));
     process.exit(0);
   });

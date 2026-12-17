@@ -26,6 +26,7 @@ export interface PhaseSpec {
   workspaceId: string;
   receiptId: string;
   phase: Phase;
+  timeoutMinutes?: number;
   terraformVersion: string;
   workingDirectory: string;
   instance?: "standard-1" | "standard-2" | "standard-3" | "standard-4";
@@ -45,6 +46,16 @@ export interface PhaseSpec {
   savedPlan?: SavedPlan;
 }
 
+export function phaseTimeoutMs({
+  timeoutMinutes,
+  phase,
+}: Pick<PhaseSpec, "timeoutMinutes" | "phase">) {
+  const minutes = timeoutMinutes ?? (phase === "plan" ? 60 : 120);
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440)
+    throw new Error("Invalid phase timeout");
+  return minutes * 60_000;
+}
+
 export interface PhaseResult {
   timing?: { startup?: number; verify?: number; init?: number; execution?: number };
   started: boolean;
@@ -56,6 +67,8 @@ export interface PhaseResult {
   resourceDestructions: number;
   resourceReplacements: number;
   resourceImports: number;
+  driftedResourceCount?: number;
+  driftedResources?: { address: string; type: string; actions: string[] }[];
   savedPlan?: SavedPlan;
   error?: string;
 }
@@ -66,3 +79,5 @@ export interface PhaseCommand extends PhaseSpec {
   imageDigest: string;
   providers: { epoch: string; aws: boolean; gcp?: { serviceAccount: string } };
 }
+
+export { advanceAttempt, type Attempt, type AttemptEvent } from "./attempt.ts";
