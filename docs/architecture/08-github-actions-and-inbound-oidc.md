@@ -100,7 +100,8 @@ stateDiagram-v2
     Upload --> Follow : digest accepted, one run submitted
     Follow --> Report : speculative result or no changes
     Follow --> Report : manual handoff, even if already approved
-    Follow --> Applying : automatic job requests approval once
+    Follow --> Applying : automatic job requests approval
+    Applying --> Follow : maintenance refused dispatch, recheck run
     Follow --> Applying : automatic job observes existing approval
     Applying --> Applying : stale plan observation
     Applying --> Report : applied or failed
@@ -113,11 +114,17 @@ stateDiagram-v2
 
 * **Prepare and upload.** Validate the event before exchanging credentials. Read the authorized remote workspace. Package only committed blobs from the checked-out `GITHUB_SHA`, using the [archive rules](../../actions/README.md#configuration-contents). Both plan modes request speculative configurations. Disable automatic queueing. PUT the archive to the same-origin signed upload path without a bearer or redirects. Poll for `uploaded` before creating a run. An in-flight upload still depends on its original grant.
 * **Enqueue once.** Submit one `POST /api/v2/runs` with the configuration and workspace references, idempotency key, commit link and explicit `auto-apply=false`. Publish the ID and link immediately. If creation loses its response, inspect the workspace runs before another attempt. The job cannot supply an ID it never received.
-* **Observe and hand off.** Manual mode returns success after a finished plan and a confirmable decision. If a reviewer already approved, publish the observed status and leave execution in Terroir. A speculative job can only succeed with a completed plan. Automatic mode requires `apply` and posts one approval for a confirmable plan. Once approval is sent or observed, stale plan reads cannot authorize another request. Destroy requires `apply` even with a manual handoff.
-* **End reliably.** A canceled, force-canceled, discarded or errored run fails the job. A deadline, lost approval response, incompatible transition or failed refresh reports `incomplete` and exits unsuccessfully. Keep the run link whenever known. The cancellation hook receives a reference only for speculative runs. It re-exchanges as the same subject and attempts cancellation only while the plan remains cancelable. Loss of the job or its credentials can leave the plan running.
+* **Observe and hand off.** Manual mode returns success after a finished plan and a confirmable decision. If a reviewer already approved, publish the observed status and leave execution in Terroir. A speculative job can only succeed with a completed plan. Automatic mode requires `apply`. Only one approval may reach the run handler. Once approval is accepted or observed, stale plan reads cannot authorize another request. Destroy requires `apply` even with a manual handoff.
+* **End reliably.** A canceled, force-canceled, discarded or errored run fails the job. A deadline, lost approval response, incompatible transition or exhausted refresh reports `incomplete` and exits unsuccessfully. Keep the run link whenever known. Only a speculative job saves a run reference and subject in `GITHUB_STATE`. On cancellation the [post hook](../../actions/terroir-run/src/post.ts) reads that state, obtains a new grant for the same subject and cancels only a still-cancelable speculative plan. A manual handoff leaves the hook nothing to do.
 * **Publish.** Report status and available counts to the step outputs and optional summary. For an applied run with `apply` permission, fetch one complete snapshot of the current workspace outputs. Expose sensitive values as null. A failed output export leaves the run status `applied` and fails the job. Inspect the run before any retry. Another writer may advance the head between apply and this read.
 
 The [manifest](../../actions/terroir-run/action.yml) lists inputs and outputs. The action starts a single deadline before exchange. Git, upload, polling, confirmation and output reads all draw on this budget. Set a larger timeout on the GitHub job to allow for checkout and reporting.
+
+The [run client](../../actions/shared/src/client.ts) retries an interrupted read or exchange up to three times for transport errors, HTTP 408, 429 and 5xx. Delays start at 500 ms and double. Honor a longer `Retry-After` in seconds or as an HTTP date. Stop if the next attempt cannot fit before the deadline. Each exchange attempt obtains a fresh GitHub proof. A changed subject or workspace ends the job.
+
+An approval can return to observation **only** when its POST returns HTTP 503 with `X-Terroir-Admission: paused`. The [maintenance gate](../../apps/control-plane/src/index.ts) sends this pair before dispatch. Wait for `Retry-After` and back off between refusals up to 30 seconds, respecting longer server delays. Read the run again. Confirm only if the original plan is still awaiting approval. Follow any existing approval.
+
+Any other confirmation error ends the job as incomplete. An unmarked 503 or lost reply can leave the outcome uncertain. Never replay the confirmation. Inspect the linked run and approve or discard it in Terroir if still pending. A new GitHub attempt has a different subject.
 
 Optional PR comments and checks use the job's GitHub token. Grant only the write permissions in the [caller example](../../actions/README.md#example-caller). Both share a separate 15-second budget. A publication failure produces a warning. Keep raw server diagnostics and Terraform logs out of Markdown and command streams.
 

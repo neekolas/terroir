@@ -98,12 +98,13 @@ The [Action observer](../../actions/terroir-run/src/lifecycle.ts) can miss inter
 | --- | --- | --- |
 | Speculative | Finished without an apply | Success. A confirmable or applied result is inconsistent and ends incomplete |
 | Manual | Reviewable plan, approval in progress or applied | Publish the result and link. The job can finish without an apply |
-| Automatic | Reviewable plan with confirmation available | Enter `applying` before sending one approval. Follow the existing run |
+| Automatic | Reviewable plan with confirmation available | Enter `applying` before sending the approval. Follow the existing run |
+| Applying | Approval POST returns 503 with `X-Terroir-Admission: paused` before dispatch | Return to automatic observation. Wait and re-read the same run and plan before another decision |
 | Applying | Stale approval prompt | Continue polling. Do not approve again |
 | Any | Error, cancellation or discard | Fail with the terminal outcome |
 | Any | Deadline, unrecognized status, lost confirmation reply or inconsistent result | Mark incomplete. Keep the known run link and inspect it before another job |
 
-Renew a bearer only from a fresh proof matching the original identity and permission. A completed manual handoff leaves no cancellation for the post hook. A changed trust rule can still invalidate a later confirmation. See [the workflow guide](../../actions/README.md#read-the-result).
+Transient reads and exchanges have a [bounded retry budget](08-github-actions-and-inbound-oidc.md#3-run-action-lifecycle) inside the job deadline. Every exchange requires a fresh proof. Renewal must preserve the original subject and workspace. Only an explicit maintenance refusal can reopen an approval decision. An unmarked 503 or lost reply ends the job as incomplete. The cancellation hook uses saved state only for an active speculative plan. A completed manual handoff survives the job. A changed trust rule can still invalidate a later confirmation. See [the workflow guide](../../actions/README.md#read-the-result).
 
 ## State writes and archive publication
 

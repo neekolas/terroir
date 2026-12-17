@@ -85,6 +85,21 @@ function settings(permission, cleanup = false) {
 		ttl: cleanup ? 60 : integer("token-ttl", 60, 900, 900)
 	};
 }
+var Transient = class extends Diagnostic {
+	response;
+	constructor(message, response) {
+		super(message);
+		this.response = response;
+	}
+};
+async function json(response) {
+	try {
+		return await response.json();
+	} catch (error) {
+		if (error instanceof SyntaxError) throw new Diagnostic("Invalid JSON response");
+		throw new Transient("Could not finish reading the response");
+	}
+}
 async function request(label, url, options, timeout = 3e4) {
 	const signal = options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout);
 	try {
@@ -93,12 +108,18 @@ async function request(label, url, options, timeout = 3e4) {
 			redirect: "error",
 			signal
 		});
-		requireThat(response.ok, `${label} failed with HTTP ${response.status}`);
+		if (!response.ok) {
+			const { status } = response;
+			response.body?.cancel().catch(() => {});
+			const message = `${label} failed with HTTP ${status}`;
+			if (status === 408 || status === 429 || status >= 500) throw new Transient(message, response);
+			throw new Diagnostic(message);
+		}
 		return response;
 	} catch (error) {
 		if (error instanceof Diagnostic) throw error;
-		if (signal.aborted) throw new Diagnostic(label + " timed out");
-		throw new Diagnostic(label + " failed. Check connectivity, TLS and the configured origin.");
+		if (signal.aborted) throw new Transient(label + " timed out");
+		throw new Transient(label + " failed. Check connectivity, TLS and the configured origin.");
 	}
 }
 async function exchange(config, signal) {
@@ -106,10 +127,10 @@ async function exchange(config, signal) {
 	const url = new URL(env("ACTIONS_ID_TOKEN_REQUEST_URL"));
 	requireThat(url.protocol === "https:", "GitHub OIDC requires HTTPS");
 	url.searchParams.set("audience", origin);
-	const { value: jwt } = await (await request("GitHub OIDC", url, {
+	const { value: jwt } = await json(await request("GitHub OIDC", url, {
 		signal,
 		headers: { authorization: "Bearer " + env("ACTIONS_ID_TOKEN_REQUEST_TOKEN") }
-	})).json();
+	}));
 	mask(jwt);
 	const response = await request("Terroir token exchange", origin + "/api/v1/ci/token-exchange", {
 		method: "POST",
@@ -123,7 +144,7 @@ async function exchange(config, signal) {
 			ttl_seconds: ttl
 		})
 	});
-	const grant = await response.json();
+	const grant = await json(response);
 	mask(grant.token);
 	const expires = Date.parse(grant.expires_at);
 	requireThat(/^tfc_ci_[\w.-]+$/.test(grant.token) && /^ci-[a-f0-9]{64}$/.test(grant.subject_id) && grant.granted_permission === permission && grant.scope.organization === organization && /^ws-[\w-]+$/.test(grant.scope.workspace_id) && Number.isInteger(grant.ttl_seconds) && grant.ttl_seconds >= 60 && grant.ttl_seconds <= ttl && expires > Date.now(), "Invalid or mismatched CI grant");

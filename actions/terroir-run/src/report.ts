@@ -152,8 +152,10 @@ export async function report(
 async function outputs(client: Client) {
   // Without a page size Terroir returns the complete output projection from a
   // single head. Never stitch pages across two commits or export a prefix.
-  const result = await client.api(`workspaces/${client.workspaceId}/current-state-version-outputs`);
-  const { data, meta } = (await result.json()) as {
+  const result = await client.read(
+    `workspaces/${client.workspaceId}/current-state-version-outputs`,
+  );
+  const { data, meta } = result.payload as {
     data: Resource[];
     meta: { pagination: { "next-page": number | null; "total-count": number } };
   };
