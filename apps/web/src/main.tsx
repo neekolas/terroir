@@ -5,6 +5,7 @@ import {
   createRoute,
   createRouter,
   RouterProvider,
+  Navigate,
   Link,
   useLocation,
   useNavigate,
@@ -192,6 +193,31 @@ function Page({
       );
   }
 }
+// The provider links to /app/:org/workspaces/:name. Terraform prints
+// /app/:org/:name/runs/:id. Resolve names through the authenticated API;
+// a directory snapshot may be absent, stale or only partially visible.
+function WorkspaceAlias({ pathname }: { pathname: string }) {
+  const { session } = useOrg();
+  const prefix = "/app/" + encodeURIComponent(session.organization) + "/";
+  const suffix = pathname.startsWith(prefix) ? pathname.slice(prefix.length) : "";
+  const match =
+    /^workspaces\/([\w-]+)(\/(?:runs(?:\/run-[\w-]+)?|state|variables|settings))?\/?$/.exec(
+      suffix,
+    ) ?? /^([\w-]+)(\/runs\/run-[\w-]+)\/?$/.exec(suffix);
+  const target = useRead(match ? org(session) + "/workspaces/" + match[1] : "");
+  if (!match || target.status === 403 || target.status === 404)
+    return (
+      <Empty title="Page unavailable">
+        <Link to="/workspaces">Back to workspaces</Link>
+      </Empty>
+    );
+  return (
+    <Data result={target}>
+      {({ data }) => <Navigate replace to={"/workspaces/" + data.id + (match[2] ?? "")} />}
+    </Data>
+  );
+}
+
 function Shell({ session, status }: { session: Session; status: string }) {
   const directory = useDirectory(session);
   const { workspaces, projects } = directory;
@@ -201,7 +227,7 @@ function Shell({ session, status }: { session: Session; status: string }) {
   const [palette, show] = useState(false);
   const pathname = useLocation({ select: (l) => l.pathname });
   const [path = "workspaces", id, tab, child] = pathname.split("/").filter(Boolean);
-  const page = path === "projects" ? "workspaces" : path;
+  const page = path === "projects" || path === "app" ? "workspaces" : path;
   const title = navigation.find(([key]) => key === page)?.[1] ?? "Page unavailable";
   const detail =
     path === "workspaces"
@@ -332,8 +358,10 @@ function Shell({ session, status }: { session: Session; status: string }) {
           </div>
         </div>
         <main id="main" key={pathname}>
-          {items.some(([key]) => key === page) &&
-          [id, tab, child].every((part) => !part || /^[\w-]+$/.test(part)) ? (
+          {path === "app" ? (
+            <WorkspaceAlias pathname={pathname} />
+          ) : items.some(([key]) => key === page) &&
+            [id, tab, child].every((part) => !part || /^[\w-]+$/.test(part)) ? (
             <Page path={path} id={id} tab={tab} child={child} />
           ) : (
             <Empty title="Page unavailable" />

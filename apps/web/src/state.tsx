@@ -247,31 +247,44 @@ function Tools({
           </p>
         </Action>
       )}
-      {edit && version.id !== head?.id && (
-        <Action
-          danger
-          label={action}
-          title={action + " serial #" + version.attributes.serial + "?"}
-          confirm={item.attributes.name}
-          submit={(f) =>
-            api(
-              "/v2/" +
-                (staged ? "staged-states/" : "state-versions/") +
-                version.id +
-                "/actions/" +
-                (staged ? "adopt" : "rollback"),
-              "POST",
-              { reason: text(f, "reason"), expectedHeadId: head?.id ?? null },
-            )
-          }
-        >
-          <p>
-            This creates a new state version. Real resources will stay unchanged. Reconcile
-            differences and review a fresh plan before applying.
-          </p>
-          <code>Current checkpoint {head?.id ?? "None"}</code>
-          <Reason />
-        </Action>
+      {staged && version.attributes.adoptable === false ? (
+        <p>
+          Adoption is unavailable. Check the interrupted run and verify its executor has stopped.
+        </p>
+      ) : (
+        edit &&
+        version.id !== head?.id && (
+          <Action
+            danger
+            label={action}
+            title={action + " serial #" + version.attributes.serial + "?"}
+            confirm={item.attributes.name}
+            submit={(f) =>
+              api(
+                "/v2/" +
+                  (staged ? "staged-states/" : "state-versions/") +
+                  version.id +
+                  "/actions/" +
+                  (staged ? "adopt" : "rollback"),
+                "POST",
+                { reason: text(f, "reason"), expectedHeadId: head?.id ?? null },
+              )
+            }
+          >
+            {staged && (
+              <p className="warning">
+                Adopting a checkpoint for an interrupted apply unblocks the run queue. Verify the
+                checkpoint against the actual resources before proceeding.
+              </p>
+            )}
+            <p>
+              This creates a new state version. Real resources will stay unchanged. Reconcile
+              differences and review a fresh plan before applying.
+            </p>
+            <code>Current checkpoint {head?.id ?? "None"}</code>
+            <Reason />
+          </Action>
+        )
       )}
     </div>
   );

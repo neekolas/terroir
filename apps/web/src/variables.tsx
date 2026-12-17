@@ -20,7 +20,7 @@ function VariableFields({ item }: { item?: Resource }) {
   const a = item?.attributes;
   const [sensitive, set] = useState(a?.sensitive ?? false);
   const [category, select] = useState(a?.category ?? "terraform");
-  const [value, change] = useState(a?.sensitive ? "" : String(a?.value ?? ""));
+
   return (
     <>
       <Field name="key" label="Key" defaultValue={a?.key} />
@@ -42,17 +42,15 @@ function VariableFields({ item }: { item?: Resource }) {
       </label>
       <label>
         Value
-        {sensitive ? (
-          <input
-            name="value"
-            type="password"
-            autoComplete="new-password"
-            value={value}
-            onChange={(e) => change(e.target.value)}
-          />
-        ) : (
-          <textarea name="value" rows={4} value={value} onChange={(e) => change(e.target.value)} />
-        )}
+        <textarea
+          name="value"
+          rows={4}
+          className={sensitive ? "masked" : undefined}
+          autoComplete="off"
+          autoCapitalize="off"
+          spellCheck={false}
+          defaultValue={a?.sensitive ? "" : String(a?.value ?? "")}
+        />
       </label>
       {a?.sensitive && <p>Leave the value blank to keep the existing secret.</p>}
       {category === "terraform" && (

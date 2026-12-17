@@ -123,19 +123,47 @@ function Members({ team }: { team: Resource }) {
       }
     >
       <GroupMapping team={team} />
-      <Data result={members} empty="No direct members">
+      <Data result={members} empty="No members">
         {(rows) =>
-          rows.map((user) => (
-            <div key={user.id} className="line spread">
-              {user.attributes?.email ?? user.id}
-              <Remove
-                name={user.attributes?.email ?? user.id}
-                path={path}
-                label="Remove"
-                payload={payload(user.id)}
-              />
-            </div>
-          ))
+          rows.map((user) => {
+            const source = user.attributes["membership-source"];
+            const name = user.attributes.email ?? user.id;
+            const direct = source === "direct" || source === "both";
+            const inherited = source === "group" || source === "both";
+            return (
+              <div key={user.id} className="line spread">
+                <div>
+                  <strong>{name}</strong>
+                  <p>
+                    {inherited
+                      ? direct
+                        ? "Direct and group access"
+                        : "Inherited from an Access group"
+                      : direct
+                        ? "Direct member"
+                        : "Membership source unavailable"}
+                  </p>
+                </div>
+                {direct && (
+                  <Action
+                    label={inherited ? "Remove direct membership" : "Remove"}
+                    danger
+                    title={"Remove " + name + " from " + team.attributes.name + "?"}
+                    submit={() => api(path, "DELETE", payload(user.id))}
+                  >
+                    {inherited ? (
+                      <p className="warning">
+                        Removing direct membership leaves group access in place. To revoke that
+                        access, update the group mapping or group membership.
+                      </p>
+                    ) : (
+                      <p>This removes the member’s direct access through this team.</p>
+                    )}
+                  </Action>
+                )}
+              </div>
+            );
+          })
         }
       </Data>
     </Panel>
@@ -400,6 +428,13 @@ export function Permissions({ tab = "" }: { tab?: string }) {
   );
 }
 
+function localDate(daysFromNow: number) {
+  const day = new Date();
+  day.setDate(day.getDate() + daysFromNow);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return [day.getFullYear(), pad(day.getMonth() + 1), pad(day.getDate())].join("-");
+}
+
 export function Tokens() {
   const { session } = useOrg();
   const base = org(session);
@@ -447,7 +482,7 @@ export function Tokens() {
                   "POST",
                   body("authentication-tokens", {
                     description: text(form, "description"),
-                    "expired-at": new Date(text(form, "expires")).toISOString(),
+                    "expired-at": new Date(text(form, "expires") + "T00:00:00").toISOString(),
                     "manage-tokens": form.has("manage"),
                   }),
                 );
@@ -463,7 +498,9 @@ export function Tokens() {
                 type="date"
                 name="expires"
                 label="Expires at local midnight"
-                defaultValue={new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10)}
+                min={localDate(1)}
+                max={subject === "user" ? localDate(90) : undefined}
+                defaultValue={localDate(30)}
               />
               {session.principal.owner && subject === "user" && (
                 <CheckBox name="manage" label="Allow management of team and organization tokens" />

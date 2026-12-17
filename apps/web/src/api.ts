@@ -36,6 +36,8 @@ export type Resource = {
     "default-execution-mode"?: string;
     "failure-reason"?: string;
     "receipt-id"?: string;
+    adoptable?: boolean;
+    "logs-incomplete"?: boolean;
     serial?: number;
     lineage?: string;
     size?: number;
@@ -49,6 +51,7 @@ export type Resource = {
       receiptId: string;
       headId: string | null;
       stopped: boolean;
+      reconciled?: boolean;
       retryId?: string;
       expiresAt?: number;
     };
