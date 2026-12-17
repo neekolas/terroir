@@ -16,6 +16,7 @@ const tooLarge = (): never =>
 
 const formatVersion = "1.2";
 const maxDisplay = 4 * 1024 * 1024;
+const maxPackedLength = 8192;
 const sections = new Set([
   "resource_changes",
   "resource_drift",
@@ -177,7 +178,7 @@ async function readChanges(
     packStrings: false,
     streamNumbers: false,
     maxDepth: 128,
-    maxPackedLength: 8192,
+    maxPackedLength,
   }) as (text: string | typeof none) => ReturnType<ReturnType<typeof jsonParser>>;
   const decoder = new TextDecoder("utf-8", { fatal: true });
   let depth = 0,
@@ -190,6 +191,10 @@ async function readChanges(
   // and release it as soon as its closing brace returns us to depth two.
   let entry: { stringify: ReturnType<typeof stringer>; json: string; tokens: number } | undefined;
   function token(t: Token) {
+    // The parser bounds partial tokens at chunk boundaries. Also check
+    // completed tokens that crossed the limit within the final chunk.
+    if ((t.name === "keyValue" || t.name === "numberValue") && t.value.length > maxPackedLength)
+      unsupported();
     const level = depth;
     if (t.name === "startObject" || t.name === "startArray") depth++;
     if (t.name === "endObject" || t.name === "endArray") depth--;
