@@ -19,6 +19,8 @@ export type Capability =
   | "variable-sets:read"
   | "variable-sets:write"
   | "manage-access"
+  | "manage-teams"
+  | "audit:read"
   | "create-workspaces"
   | "owner"
   | "tokens";

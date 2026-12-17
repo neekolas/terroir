@@ -115,22 +115,30 @@ function effective(
       "variable-sets:read",
       "variable-sets:write",
       "manage-access",
+      "manage-teams",
       "admin",
       "create-workspaces",
     ]);
   }
   if (p.kind === "boot") {
-    const permitted = new Set<Capability>([...admin, "owner"]);
+    const permitted = new Set<Capability>([...admin, "owner", "manage-teams"]);
     for (const action of ["apply", "queue", "plan"] as const) permitted.delete(action);
     return permitted;
   }
   if (p.kind === "user" && p.owner) {
-    const permitted = new Set<Capability>([...admin, "owner"]);
+    const permitted = new Set<Capability>([...admin, "owner", "manage-teams", "audit:read"]);
     if (!p.tokenId || p.scope === "tokens") permitted.add("tokens");
     return permitted;
   }
   if (w?.bootstrap) return new Set();
-  if (p.kind === "organization") return new Set(admin);
+  if (p.kind === "organization" || (p.kind === "user" && p.orgRole === "admin")) {
+    const permitted = new Set(admin);
+    if (org) {
+      permitted.add("manage-teams");
+      if (p.kind === "user") permitted.add("audit:read");
+    }
+    return permitted;
+  }
   if (org) return new Set(["read"]);
   return resolve(teams, workspaceId, w?.project_id ?? projectId);
 }

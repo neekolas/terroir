@@ -28,6 +28,7 @@ type User = {
   subject: string | null;
   disabled: number;
   assertion_iat: number;
+  org_role: "member" | "admin";
 };
 type ExtendedEnv = Env & { BOOTSTRAP_TOKEN_EXPIRES_AT?: string };
 export interface Admission {
@@ -68,12 +69,20 @@ export async function newToken(
     .bind(...values);
   return { tokenId, token, insert };
 }
+// The directory is authoritative for delegated roles. Access authenticates
+// the subject and email, but a JWT claim or token scope cannot assign a role.
+export function orgRole(env: Env, user: Pick<User, "email" | "org_role">) {
+  return user.email === env.OWNER_EMAIL.toLowerCase() ? "owner" : user.org_role;
+}
+
 function userPrincipal(env: Env, user: User): Principal {
+  const role = orgRole(env, user);
   return {
     id: user.id,
     email: user.email,
     name: user.email,
-    owner: user.email === env.OWNER_EMAIL.toLowerCase(),
+    owner: role === "owner",
+    orgRole: role,
     kind: "user",
   };
 }
