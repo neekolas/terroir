@@ -53,7 +53,12 @@ function TeamForm({ item }: { item?: Resource }) {
         api(
           item ? "/v2/teams/" + item.id : org(session) + "/teams",
           item ? "PATCH" : "POST",
-          body("teams", { name: text(f, "name") }, undefined, item?.id),
+          body(
+            "teams",
+            { name: text(f, "name"), "expected-name": item?.attributes.name },
+            undefined,
+            item?.id,
+          ),
         )
       }
     >

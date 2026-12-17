@@ -131,7 +131,12 @@ export function resolve(teams: Team[], workspace?: string, project?: string): Se
     if (flags?.["manage-" + scope] === true) add({ access: "admin" });
     else if (flags?.["read-" + scope] === true) add({ access: "read" });
     const local = workspace ? team.workspaces.get(workspace) : undefined;
-    if (project && local?.["override-project"] !== true) add(team.projects.get(project), true);
+    if (project && local?.["override-project"] !== true) {
+      add(team.projects.get(project), true);
+      // An organization-wide manager of both resources also manages the source project.
+      if (workspace && flags?.["manage-projects"] === true && flags["manage-workspaces"] === true)
+        permitted.add("move-workspaces");
+    }
     add(local);
   }
   return permitted;
