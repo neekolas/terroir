@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { routePath } from "hono/route";
-import { ApiError, fail, type AppEnv, type Env } from "./platform";
+import { ApiError, fail, requestLimit, type AppEnv, type Env } from "./platform";
 import { registerIdentity, authenticate, bootstrapStatus } from "./identity";
 import { registerDirectory } from "./directory";
 import { registerState } from "./state";
@@ -146,8 +146,7 @@ function stateUpload(method: string, path: string) {
   );
 }
 function limit(req: Request, env: Env) {
-  const maximum = Number(env.MAX_BODY_BYTES ?? 95 * 1024 * 1024);
-  if (!Number.isSafeInteger(maximum) || maximum <= 0) throw Error("Invalid request limit");
+  const maximum = requestLimit(env);
   const path = new URL(req.url).pathname;
   if (/^\/(signed|internal)\//.test(path) || stateUpload(req.method, path)) return maximum;
   return Math.min(1024 * 1024, maximum);

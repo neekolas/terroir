@@ -1,20 +1,29 @@
 import { streamingHash } from "@terroir/crypto";
 import { getObject, putObject, putStreamedObject, openStreamedObject } from "../artifacts";
-import { ApiError, fail, workspace, type Env } from "../platform";
+import { ApiError, fail, requestLimit, workspace, type Env } from "../platform";
 import { StateScan, type ScanPurpose } from "./scan";
 import { type Evidence, type StateHead, encoder, outputKey, saveJson } from "./snapshot";
 
-const MAX_RAW = 95 * 1024 * 1024;
 const BLOCK = 2 * 1024 * 1024;
 type Purpose = Exclude<ScanPurpose, "diff">;
-export type Source = Request | Uint8Array | AsyncIterable<Uint8Array>;
+export type Source =
+  | Request
+  | Uint8Array
+  | { originalSize: number; rewrite: AsyncIterable<Uint8Array> };
 
 export async function discardScratch(env: Env, prefix: string) {
-  const keys = Array.from({ length: Math.ceil(MAX_RAW / BLOCK) }, (_, i) => [
-    prefix + i,
-    prefix + i + ".pqkey.json",
-  ]).flat();
-  await env.STATE_BUCKET.delete(keys);
+  // The current request ceiling might be lower than the one that produced
+  // this spill. Enumerate only this upload's private prefix, including keys
+  // whose object write did not finish.
+  if (!/^state\/ws-[\w-]+\/scratch\/[0-9a-f-]{36}\/$/.test(prefix))
+    throw Error("Invalid scratch prefix");
+  for (;;) {
+    const page = await env.STATE_BUCKET.list({ prefix, limit: 1000 });
+    const keys = page.objects.map((object) => object.key);
+    if (keys.length) await env.STATE_BUCKET.delete(keys);
+    if (!page.truncated) break;
+    if (!keys.length) throw Error("Incomplete scratch listing");
+  }
 }
 
 async function* bodyChunks(stream: ReadableStream<Uint8Array>) {
@@ -30,17 +39,17 @@ async function* bodyChunks(stream: ReadableStream<Uint8Array>) {
   }
 }
 
-async function* chunks(source: Source) {
+async function* chunks(source: Source, max: number) {
   if (source instanceof Uint8Array) {
     yield source;
     return;
   }
   if (!(source instanceof Request)) {
-    yield* source;
+    yield* source.rewrite;
     return;
   }
   const length = source.headers.get("content-length");
-  if (length !== null && Number(length) > MAX_RAW) fail(413, "State request too large");
+  if (length !== null && Number(length) > max) fail(413, "State request too large");
   let total = 0;
   if (source.body)
     for await (const value of bodyChunks(source.body)) {
@@ -58,6 +67,7 @@ export class Upload {
   private used = 0;
   private blocks = 0;
   private prefix = "";
+  private writeUntil = 0;
   private size = 0;
   private sha256 = "";
   private md5 = "";
@@ -72,7 +82,12 @@ export class Upload {
   private async append(data: Uint8Array) {
     while (data.length) {
       if (this.used === BLOCK) {
-        if (!this.prefix) this.prefix = await workspace(this.env, this.ws).scratch(this.ws);
+        if (!this.prefix) {
+          // Stop writing well before the actor may reap this prefix at 30 min.
+          this.writeUntil = Date.now() + 15 * 60_000;
+          this.prefix = await workspace(this.env, this.ws).scratch(this.ws);
+        }
+        if (Date.now() >= this.writeUntil) fail(408, "State upload timed out");
         await putObject(this.env, this.env.STATE_BUCKET, this.prefix + this.blocks++, this.buffer);
         this.used = 0;
       }
@@ -109,12 +124,15 @@ export class Upload {
     }
   }
   async receive(source: Source) {
-    // A rollback can add decimal digits to the serial of a file already at
-    // the HTTP ceiling. Only the internal serial rewriter uses an iterable.
-    const max = source instanceof Request || source instanceof Uint8Array ? MAX_RAW : MAX_RAW + 16;
+    // A rollback reads a verified historical file. Its serial can grow by
+    // up to 16 digits even after an operator has lowered the ingress limit.
+    const max =
+      source instanceof Request || source instanceof Uint8Array
+        ? requestLimit(this.env)
+        : source.originalSize + 16;
     const sha = streamingHash(),
       md5 = streamingHash("md5");
-    for await (const data of chunks(source)) {
+    for await (const data of chunks(source, max)) {
       this.size += data.length;
       if (this.size > max) fail(413, "State request too large");
       this.inspect(data);

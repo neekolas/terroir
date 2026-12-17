@@ -59,6 +59,13 @@ export type AppEnv = {
 export type App = Hono<AppEnv>;
 export type Ctx = Context<AppEnv>;
 export type Row = Record<string, unknown>;
+
+export function requestLimit(env: Pick<Env, "MAX_BODY_BYTES">) {
+  const maximum = Number(env.MAX_BODY_BYTES ?? 95 * 1024 * 1024);
+  if (!Number.isSafeInteger(maximum) || maximum <= 0) throw Error("Invalid request limit");
+  return maximum;
+}
+
 export function id(prefix: string) {
   // The stock provider validates a 16-character base58 suffix. Reject
   // the last 24 byte values so every character has the same probability.

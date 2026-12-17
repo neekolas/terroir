@@ -287,7 +287,8 @@ async function restore(c: Ctx, id: string, staged: boolean) {
   async function* restored() {
     yield* advance(await readRaw(c.env, source), nextSerial);
   }
-  return versionResponse(c, await commit(c.env, ticket, restored()), 201);
+  const rewritten = { originalSize: source.size, rewrite: restored() };
+  return versionResponse(c, await commit(c.env, ticket, rewritten), 201);
 }
 
 export function registerState(app: App) {
