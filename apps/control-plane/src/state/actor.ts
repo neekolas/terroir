@@ -89,6 +89,15 @@ export class WorkspaceDO extends Admission {
     this.kv.put("configurations", heads);
     return heads.reserved;
   }
+  // A lost RPC response must leave the list and workspace relationship in sync.
+  indexConfiguration(expected: number, page: Page, ordinaryOrdinal: number | null) {
+    return this.tx(() => {
+      if (!this.compareAndSet("index:configurations", expected, page)) return false;
+      if (ordinaryOrdinal !== null)
+        this.recordConfiguration({ type: "created", id: page.ids[0], ordinal: ordinaryOrdinal });
+      return true;
+    });
+  }
   recordConfiguration(change: ConfigurationChange) {
     const heads = this.configurationHeads();
     const { id, ordinal } = change;

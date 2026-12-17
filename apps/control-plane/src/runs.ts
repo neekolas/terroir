@@ -119,8 +119,8 @@ export function registerRuns(app: App) {
     )
       fail(422, "Workspace and configuration IDs required");
     await requirePermission(c, "runs:read", ws);
-    // The browser promises the last committed configuration. The public TFC
-    // endpoint defaults to the latest non-speculative, non-provisional upload.
+    // The browser uses the last successful apply. The public API also
+    // considers ordinary uploads, ordered by creation.
     const browser = new URL(c.req.url).pathname.startsWith("/api/internal/");
     const config =
       cv !== undefined

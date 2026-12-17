@@ -5,7 +5,8 @@ import { test, vi } from "vitest";
 import type { PhaseResult, PhaseSpec, SavedPlan } from "../../packages/runner-port/src/index";
 import { planArtifacts } from "../../apps/control-plane/src/runner";
 import { RunDO } from "../../apps/control-plane/src/runs/actor";
-import { prepareRun } from "../../apps/control-plane/src/runs/admission";
+import { defaultConfiguration, prepareRun } from "../../apps/control-plane/src/runs/admission";
+import { writeConfiguration } from "../../apps/control-plane/src/runs/configuration-store";
 import { sha256, systemRunId } from "../../apps/control-plane/src/runs/model";
 import { indexReference, references } from "../../apps/control-plane/src/runs/references";
 import type { Phase } from "../../apps/control-plane/src/state/admission";
@@ -333,16 +334,14 @@ test("an unacknowledged first grant expires across maintenance and eviction", as
   }
 });
 
-// Owner: history. Run 200 commits, its reply is lost, and the next writer
-// archives the page before the first run wakes up to reconcile.
-test("a lost append reply cannot duplicate a run across history pages", async () => {
-  using db = new DatabaseSync(":memory:");
+function artifactBindings() {
   const blobs = new Map<string, Blob>();
-  const { ctx, q, run, env } = await runHost(db, {
+  return {
     LOCAL_R2_EMULATION: "1",
     APP_ORIGIN: "https://127.0.0.1",
     PQ_KEK_PRIV_V1: btoa("\0".repeat(32)),
     ARTIFACTS_BUCKET: {
+      head: (key: string) => blobs.get(key) ?? null,
       put(key: string, bytes: BlobPart) {
         if (blobs.has(key)) return null;
         const blob = new Blob([bytes]);
@@ -354,9 +353,16 @@ test("a lost append reply cannot duplicate a run across history pages", async ()
         return blob ? Object.assign(new Response(blob), { size: blob.size }) : null;
       },
     },
-  });
+  };
+}
+
+// Owner: history. Run 200 commits, its reply is lost, and the next writer
+// archives the page before the first run wakes up to reconcile.
+test("a lost append reply cannot duplicate a run across history pages", async () => {
+  using db = new DatabaseSync(":memory:");
+  const { ctx, q, run, env } = await runHost(db, artifactBindings());
   const append = (ref: string) =>
-    indexReference(env, run.workspaceId, "runs", ref, { position: 0 });
+    indexReference(env, run.workspaceId, { collection: "runs", id: ref, cursor: { position: 0 } });
   const earlier = Array.from({ length: 199 }, (_, i) => "run-" + i);
   for (const ref of earlier) await append(ref);
   const commit = q.compareAndSet.bind(q);
@@ -382,6 +388,19 @@ test("a lost append reply cannot duplicate a run across history pages", async ()
 // Owner: execution. Upload and apply replies can arrive in a different order
 // from version creation. Only the writer chooses the drift baseline.
 test("configuration selection survives reordered uploads and older saved plans", async () => {
+  // Share immutable manifests. Reopen a fresh workspace for each history.
+  using seed = new DatabaseSync(":memory:");
+  const bindings = artifactBindings();
+  const { env: store, run: fixture } = await runHost(seed, bindings);
+  const ws = fixture.workspaceId;
+  const version = (n: number) => "cv-" + String(n).padStart(16, "0") + "-" + ws;
+  for (let n = 1; n <= 5; n++)
+    await writeConfiguration(store, {
+      ...fixture.config,
+      ordinal: n,
+      id: version(n),
+      configKey: "config/" + ws + "/" + version(n) + ".tar.gz",
+    });
   await fc.assert(
     fc.asyncProperty(
       fc.array(
@@ -390,14 +409,15 @@ test("configuration selection survives reordered uploads and older saved plans",
       ),
       async (events) => {
         using db = new DatabaseSync(":memory:");
-        const { open } = workspaceHost(db);
+        const { open, env } = workspaceHost(db);
+        Object.assign(env, bindings, { WORKSPACES: { getByName: open } });
         for (let n = 1; n <= 5; n++) assert.equal(open().reserveConfiguration(), n);
         let available = 0,
           current = 0,
           applied = 0;
         for (const [type, ordinal] of events) {
           const q = open();
-          const ref = { id: "cv-" + ordinal, ordinal };
+          const ref = { id: version(ordinal), ordinal };
           if (type === "applied") {
             const { run, apply } = job();
             const commit = () =>
@@ -408,13 +428,24 @@ test("configuration selection survives reordered uploads and older saved plans",
             q.release(run, "apply", apply, false);
             assert.throws(commit, /active apply/);
             applied = ordinal;
+          } else if (type === "created") {
+            await indexReference(env, ws, {
+              collection: "configurations",
+              id: ref.id,
+              ordinaryOrdinal: ordinal,
+            });
           } else q.recordConfiguration({ type, ...ref });
           current = Math.max(current, ordinal);
           if (type !== "created") available = Math.max(available, ordinal);
-          const heads = open().configurationHeads();
-          assert.equal(open().overview(true).activity?.configurationId, "cv-" + current);
-          assert.equal(heads.available?.ordinal ?? 0, available);
-          assert.equal(heads.applied?.ordinal ?? 0, applied);
+          assert.equal(open().overview(true).activity?.configurationId, version(current));
+          for (const [committed, expected] of [
+            [false, available],
+            [true, applied],
+          ] as const) {
+            const choice = defaultConfiguration(env, ws, committed);
+            if (expected) assert.equal((await choice).id, version(expected));
+            else await assert.rejects(choice, /No configuration is available/);
+          }
         }
       },
     ),

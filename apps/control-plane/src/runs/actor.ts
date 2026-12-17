@@ -144,7 +144,7 @@ export class RunDO extends DurableObject<Env> {
       },
     };
     if (cursor.position === "done") return;
-    await indexReference(this.env, r.workspaceId, "runs", r.id, cursor);
+    await indexReference(this.env, r.workspaceId, { collection: "runs", id: r.id, cursor });
     kv.put("index-attempt", "done");
   }
   async confirm(actor: Principal, reason?: string, manageTokens = false) {

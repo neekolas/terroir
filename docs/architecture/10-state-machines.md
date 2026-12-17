@@ -179,7 +179,7 @@ Log protection is an independent, monotonic decision. The [workspace](../../apps
 
 ### Which configuration a run uses
 
-The [workspace actor](../../apps/control-plane/src/state/actor.ts) orders reservations before writing their manifests. A retry or a slower upload cannot replace a newer eligible version. Speculative work changes none of these references.
+Validate all request flags before reserving a configuration. The [workspace actor](../../apps/control-plane/src/state/actor.ts) assigns creation order before the first manifest write. Once the manifest is readable, a single transaction publishes the history entry and any change to the current version. A lost reply leaves them in sync. A retry or a slower upload cannot replace a newer eligible version. Speculative work changes none of these references.
 
 | Reference | Advances when | Read by |
 | --- | --- | --- |
