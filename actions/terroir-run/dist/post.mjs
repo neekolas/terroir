@@ -75,16 +75,18 @@ function settings(permission, cleanup = false) {
 	};
 }
 async function request(label, url, options, timeout = 3e4) {
+	const signal = options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout);
 	try {
 		const response = await fetch(url, {
 			...options,
 			redirect: "error",
-			signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout)
+			signal
 		});
 		requireThat(response.ok, `${label} failed with HTTP ${response.status}`);
 		return response;
 	} catch (error) {
 		if (error instanceof Diagnostic) throw error;
+		if (signal.aborted) throw new Diagnostic(label + " timed out");
 		throw new Diagnostic(label + " failed. Check connectivity, TLS and the configured origin.");
 	}
 }
@@ -113,7 +115,7 @@ async function exchange(config, signal) {
 	const grant = await response.json();
 	mask(grant.token);
 	const expires = Date.parse(grant.expires_at);
-	requireThat(/^tfc_ci_[\w.-]+$/.test(grant.token) && grant.granted_permission === permission && grant.scope.organization === organization && /^ws-[\w-]+$/.test(grant.scope.workspace_id) && Number.isInteger(grant.ttl_seconds) && grant.ttl_seconds >= 60 && grant.ttl_seconds <= ttl && expires > Date.now(), "Invalid or mismatched CI grant");
+	requireThat(/^tfc_ci_[\w.-]+$/.test(grant.token) && /^ci-[a-f0-9]{64}$/.test(grant.subject_id) && grant.granted_permission === permission && grant.scope.organization === organization && /^ws-[\w-]+$/.test(grant.scope.workspace_id) && Number.isInteger(grant.ttl_seconds) && grant.ttl_seconds >= 60 && grant.ttl_seconds <= ttl && expires > Date.now(), "Invalid or mismatched CI grant");
 	return {
 		...grant,
 		expires,
@@ -123,11 +125,13 @@ async function exchange(config, signal) {
 async function connect(config, signal) {
 	let grant = await exchange(config, signal);
 	const workspaceId = grant.scope.workspace_id;
+	const subjectId = grant.subject_id;
 	const { origin } = config;
 	async function api(path, body) {
 		if (Date.now() >= grant.expires - 3e4) {
-			grant = await exchange(config, signal);
-			requireThat(grant.scope.workspace_id === workspaceId, "Workspace changed during the run");
+			const fresh = await exchange(config, signal);
+			requireThat(fresh.scope.workspace_id === workspaceId && fresh.subject_id === subjectId, "The workspace, GitHub identity or trust rule changed during the run");
+			grant = fresh;
 		}
 		const headers = {
 			authorization: "Bearer " + grant.token,
@@ -152,7 +156,8 @@ async function connect(config, signal) {
 	return {
 		api,
 		resource,
-		workspaceId
+		workspaceId,
+		subjectId
 	};
 }
 // terroir-run/src/post.ts
@@ -161,8 +166,9 @@ execute(async () => {
 	if (!id) return;
 	requireThat(/^run-[\w-]+$/.test(id), "Invalid cleanup reference");
 	const client = await connect(settings("plan", true));
+	requireThat(client.subjectId === process.env.STATE_subject_id, "The GitHub grant changed");
 	const run = await client.resource("runs/" + id);
-	if (run.id === id && run.attributes["plan-only"] === true && [
+	if (run.id === id && run.attributes["plan-only"] === true && run.attributes.actions?.["is-cancelable"] === true && [
 		"pending",
 		"plan_queued",
 		"planning"

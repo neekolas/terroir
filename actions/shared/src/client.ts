@@ -4,6 +4,7 @@ export type Permission = "read" | "plan" | "queue" | "apply";
 interface Grant {
   token: string;
   token_id: string;
+  subject_id: string;
   ttl_seconds: number;
   expires_at: string;
   granted_permission: Permission;
@@ -45,18 +46,20 @@ export async function request(
   options: RequestInit,
   timeout = 30_000,
 ) {
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, AbortSignal.timeout(timeout)])
+    : AbortSignal.timeout(timeout);
   try {
     const response = await fetch(url, {
       ...options,
       redirect: "error",
-      signal: options.signal
-        ? AbortSignal.any([options.signal, AbortSignal.timeout(timeout)])
-        : AbortSignal.timeout(timeout),
+      signal,
     });
     requireThat(response.ok, `${label} failed with HTTP ${response.status}`);
     return response;
   } catch (error) {
     if (error instanceof Diagnostic) throw error;
+    if (signal.aborted) throw new Diagnostic(label + " timed out");
     throw new Diagnostic(label + " failed. Check connectivity, TLS and the configured origin.");
   }
 }
@@ -83,6 +86,7 @@ export async function exchange(config: Settings, signal?: AbortSignal) {
   const expires = Date.parse(grant.expires_at);
   requireThat(
     /^tfc_ci_[\w.-]+$/.test(grant.token) &&
+      /^ci-[a-f0-9]{64}$/.test(grant.subject_id) &&
       grant.granted_permission === permission &&
       grant.scope.organization === organization &&
       /^ws-[\w-]+$/.test(grant.scope.workspace_id) &&
@@ -97,18 +101,23 @@ export async function exchange(config: Settings, signal?: AbortSignal) {
 
 export type Resource = {
   id: string;
-  attributes: Record<string, unknown>;
+  attributes: Record<string, unknown> & { actions?: Record<string, unknown> };
   relationships?: Record<string, { data: { id: string } | null }>;
 };
 
 export async function connect(config: Settings, signal?: AbortSignal) {
   let grant = await exchange(config, signal);
   const workspaceId = grant.scope.workspace_id;
+  const subjectId = grant.subject_id;
   const { origin } = config;
   async function api(path: string, body?: unknown) {
     if (Date.now() >= grant.expires - 30_000) {
-      grant = await exchange(config, signal);
-      requireThat(grant.scope.workspace_id === workspaceId, "Workspace changed during the run");
+      const fresh = await exchange(config, signal);
+      requireThat(
+        fresh.scope.workspace_id === workspaceId && fresh.subject_id === subjectId,
+        "The workspace, GitHub identity or trust rule changed during the run",
+      );
+      grant = fresh;
     }
     const headers: Record<string, string> = {
       authorization: "Bearer " + grant.token,
@@ -135,6 +144,6 @@ export async function connect(config: Settings, signal?: AbortSignal) {
     requireThat(typeof data.id === "string" && /^[\w-]+$/.test(data.id), "Invalid resource ID");
     return data;
   }
-  return { api, resource, workspaceId };
+  return { api, resource, workspaceId, subjectId };
 }
 export type Client = Awaited<ReturnType<typeof connect>>;

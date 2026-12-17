@@ -5,8 +5,34 @@ import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
+import * as fc from "fast-check";
 import { expect, test } from "vitest";
 import { parse } from "yaml";
+import { observe, type Watching } from "../terroir-run/src/lifecycle.ts";
+
+// Actions owner. An operator can confirm between polls. A later stale plan
+// snapshot must never authorize a second attempt, even from an automatic job.
+test("only the first approval opportunity can request an apply", async () => {
+  await fc.assert(
+    fc.property(
+      fc.constantFrom("manual" as const, "speculative" as const, "automatic" as const),
+      fc.array(fc.constantFrom("planning", "planned", "confirmed", "applying", "errored")),
+      (mode, history) => {
+        let watching: Watching = mode;
+        let requests = 0;
+        for (const status of history) {
+          const step = observe(watching, status, true);
+          if (step.kind === "approve") requests++;
+          if (!("next" in step)) break;
+          watching = step.next;
+        }
+        const first = history.find((status) => status !== "planning");
+        expect(requests).toBe(Number(mode === "automatic" && first === "planned"));
+      },
+    ),
+    { seed: 51709, numRuns: 500 },
+  );
+});
 
 // Actions owner. Exercise the shipped entrypoints and runner files. The API
 // suite cannot detect a manifest pointing to stale or missing client logic.
@@ -83,6 +109,7 @@ test("installed actions keep plan-only and owner handoff distinct", async () => 
         return reply({
           token,
           token_id: "at-id",
+          subject_id: "ci-" + "a".repeat(64),
           ttl_seconds: 900,
           expires_at: new Date(Date.now() + 900_000).toISOString(),
           granted_permission: JSON.parse(bodies[path]).permission,
@@ -92,18 +119,20 @@ test("installed actions keep plan-only and owner handoff distinct", async () => 
         archive = bytes;
         return res.end();
       }
-      if (req.method === "GET" && path === "runs/run-a")
+      if (req.method === "GET" && path === "runs/run-a") {
+        const planOnly = JSON.parse(bodies.runs).data.attributes["plan-only"];
         return reply({
           data: {
             id: "run-a",
             attributes: {
-              status: JSON.parse(bodies.runs).data.attributes["plan-only"]
-                ? "planned_and_finished"
-                : "planned",
+              "plan-only": planOnly,
+              actions: { "is-confirmable": !planOnly },
+              status: planOnly ? "planned_and_finished" : "planned",
             },
             relationships: { plan: { data: { id: "plan-a" } } },
           },
         });
+      }
       const resources: Record<string, [string, unknown]> = {
         "organizations/org/workspaces/app": ["ws-a", { "execution-mode": "remote" }],
         "workspaces/ws-a/configuration-versions": ["cv-a", { "upload-url": origin + upload }],
@@ -114,7 +143,12 @@ test("installed actions keep plan-only and owner handoff distinct", async () => 
         runs: ["run-a", {}],
         "plans/plan-a": [
           "plan-a",
-          { "resource-additions": 2, "has-changes": true, log: "::error::unsafe" },
+          {
+            status: "finished",
+            "resource-additions": 2,
+            "has-changes": true,
+            log: "::error::unsafe",
+          },
         ],
       };
       if (!resources[path]) {

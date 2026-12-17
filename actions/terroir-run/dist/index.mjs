@@ -136,16 +136,18 @@ function settings(permission, cleanup = false) {
 	};
 }
 async function request(label, url, options, timeout = 3e4) {
+	const signal = options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout);
 	try {
 		const response = await fetch(url, {
 			...options,
 			redirect: "error",
-			signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout)
+			signal
 		});
 		requireThat(response.ok, `${label} failed with HTTP ${response.status}`);
 		return response;
 	} catch (error) {
 		if (error instanceof Diagnostic) throw error;
+		if (signal.aborted) throw new Diagnostic(label + " timed out");
 		throw new Diagnostic(label + " failed. Check connectivity, TLS and the configured origin.");
 	}
 }
@@ -174,7 +176,7 @@ async function exchange(config, signal) {
 	const grant = await response.json();
 	mask(grant.token);
 	const expires = Date.parse(grant.expires_at);
-	requireThat(/^tfc_ci_[\w.-]+$/.test(grant.token) && grant.granted_permission === permission && grant.scope.organization === organization && /^ws-[\w-]+$/.test(grant.scope.workspace_id) && Number.isInteger(grant.ttl_seconds) && grant.ttl_seconds >= 60 && grant.ttl_seconds <= ttl && expires > Date.now(), "Invalid or mismatched CI grant");
+	requireThat(/^tfc_ci_[\w.-]+$/.test(grant.token) && /^ci-[a-f0-9]{64}$/.test(grant.subject_id) && grant.granted_permission === permission && grant.scope.organization === organization && /^ws-[\w-]+$/.test(grant.scope.workspace_id) && Number.isInteger(grant.ttl_seconds) && grant.ttl_seconds >= 60 && grant.ttl_seconds <= ttl && expires > Date.now(), "Invalid or mismatched CI grant");
 	return {
 		...grant,
 		expires,
@@ -184,11 +186,13 @@ async function exchange(config, signal) {
 async function connect(config, signal) {
 	let grant = await exchange(config, signal);
 	const workspaceId = grant.scope.workspace_id;
+	const subjectId = grant.subject_id;
 	const { origin } = config;
 	async function api(path, body) {
 		if (Date.now() >= grant.expires - 3e4) {
-			grant = await exchange(config, signal);
-			requireThat(grant.scope.workspace_id === workspaceId, "Workspace changed during the run");
+			const fresh = await exchange(config, signal);
+			requireThat(fresh.scope.workspace_id === workspaceId && fresh.subject_id === subjectId, "The workspace, GitHub identity or trust rule changed during the run");
+			grant = fresh;
 		}
 		const headers = {
 			authorization: "Bearer " + grant.token,
@@ -213,7 +217,8 @@ async function connect(config, signal) {
 	return {
 		api,
 		resource,
-		workspaceId
+		workspaceId,
+		subjectId
 	};
 }
 // shared/src/tarball.ts
@@ -728,19 +733,6 @@ var import_ignore = __toESM(__commonJSMin(((exports, module) => {
 const maxUpload = 33554432;
 const maxExpanded = 50331648;
 const excluded = /(^|\/)(?:\.git|\.terraform|[^/]*\.tfstate(?:\.[^/]*)?|crash(?:\.[^/]*)?\.log|[^/]*\.tfplan|\.env(?:\.[^/]*)?)(?:\/|$)/i;
-function git(args, maxBuffer = 16777216, input) {
-	return execFileSync("git", ["--no-replace-objects", ...args], {
-		cwd: env("GITHUB_WORKSPACE"),
-		maxBuffer,
-		input,
-		stdio: [
-			"pipe",
-			"pipe",
-			"pipe"
-		],
-		timeout: 6e4
-	});
-}
 function relative(path) {
 	const name = path.replace(/^\.\//, "").replace(/\/$/, "");
 	requireThat(name && !/[\p{Cc}\\:]/u.test(name) && !name.split("/").some((p) => !p || p === "." || p === ".."), "Expected a relative POSIX path inside the configuration");
@@ -769,7 +761,27 @@ function header(name, size, executable) {
 	entry.write(sum.toString(8).padStart(6, "0") + "\0 ", 148);
 	return entry;
 }
-function archive(sha, directory, workingDirectory, variableFiles) {
+function archive(sha, directory, workingDirectory, variableFiles, deadline) {
+	const cwd = env("GITHUB_WORKSPACE");
+	function git(args, maxBuffer = 16777216, input) {
+		const timeout = Math.min(6e4, deadline - Date.now());
+		requireThat(timeout > 0, "Deadline expired before upload");
+		try {
+			return execFileSync("git", ["--no-replace-objects", ...args], {
+				cwd,
+				maxBuffer,
+				input,
+				stdio: [
+					"pipe",
+					"pipe",
+					"pipe"
+				],
+				timeout
+			});
+		} catch {
+			throw new Diagnostic("Could not read the Git checkout before upload. Check the checkout and timeout.");
+		}
+	}
 	requireThat(git(["rev-parse", "HEAD"]).toString().trim() === sha, "Checkout must match GITHUB_SHA");
 	const prefix = directory === "." ? "" : relative(directory) + "/";
 	const root = !workingDirectory || workingDirectory === "." ? "" : relative(workingDirectory) + "/";
@@ -833,6 +845,62 @@ function archive(sha, directory, workingDirectory, variableFiles) {
 	requireThat(compressed.length <= maxUpload, "Compressed configuration exceeds 32 MiB");
 	return compressed;
 }
+// terroir-run/src/lifecycle.ts
+const incomplete = {
+	kind: "incomplete",
+	status: "incomplete"
+};
+function observe(watching, status, confirmable) {
+	switch (status) {
+		case "pending":
+		case "plan_queued":
+		case "planning": return {
+			kind: "poll",
+			next: watching
+		};
+		case "planned":
+		case "planned_and_saved":
+			if (watching === "applying") return {
+				kind: "poll",
+				next: watching
+			};
+			if (watching === "speculative" || !confirmable) return incomplete;
+			return watching === "manual" ? {
+				kind: "success",
+				status
+			} : {
+				kind: "approve",
+				next: "applying"
+			};
+		case "confirmed":
+		case "apply_queued":
+		case "applying":
+			if (watching === "speculative") return incomplete;
+			return watching === "manual" ? {
+				kind: "success",
+				status
+			} : {
+				kind: "poll",
+				next: "applying"
+			};
+		case "planned_and_finished": return watching === "applying" ? incomplete : {
+			kind: "success",
+			status
+		};
+		case "applied": return watching === "speculative" ? incomplete : {
+			kind: "success",
+			status
+		};
+		case "canceled":
+		case "discarded":
+		case "force_canceled":
+		case "errored": return {
+			kind: "failure",
+			status
+		};
+		default: return incomplete;
+	}
+}
 // terroir-run/src/report.ts
 const counts = {
 	"add-count": "resource-additions",
@@ -848,9 +916,11 @@ async function publish(config, ref, status, markdown, success) {
 	if (!comment && !check) return;
 	const base = new URL(env("GITHUB_API_URL"));
 	requireThat(base.protocol === "https:", "GitHub API requires HTTPS");
+	const signal = AbortSignal.timeout(15e3);
 	const api = async (path, method = "GET", body) => {
 		return (await request("GitHub API", base.href.replace(/\/$/, "") + "/repos/" + repo + "/" + path, {
 			method,
+			signal,
 			headers: {
 				authorization: "Bearer " + input("github-token"),
 				"content-type": "application/json",
@@ -891,14 +961,9 @@ async function publish(config, ref, status, markdown, success) {
 		console.log("::warning::Could not publish check. Check checks write access.");
 	}
 }
-async function report(config, ref, status, plan) {
+async function report(client, config, ref, outcome, plan) {
+	const { status } = outcome;
 	output("status", status);
-	const success = [
-		"applied",
-		"planned_and_finished",
-		"planned",
-		"planned_and_saved"
-	].includes(status);
 	const { repo, sha } = config.context;
 	const lines = [
 		`### Terroir · \`${config.organization}/${config.workspace}\``,
@@ -918,24 +983,29 @@ async function report(config, ref, status, plan) {
 		if (typeof changes === "boolean") output("has-changes", String(changes));
 		lines.push("", "| Add | Change | Replace | Destroy |", "| ---: | ---: | ---: | ---: |", "| " + cells.join(" | ") + " |");
 	}
-	if (status === "incomplete") lines.push("", "Job ended before completion. Inspect the pending run before taking any further action.");
+	if (status === "incomplete") lines.push("", "Job ended without a verified outcome. Inspect the run before taking any further action.");
 	if (status === "planned" || status === "planned_and_saved") lines.push("", "Waiting for review and confirmation in Terroir.");
+	if (status === "confirmed" || status === "apply_queued" || status === "applying") lines.push("", "Already approved. Follow the apply in Terroir.");
+	let missing = false;
+	if (status === "applied" && config.permission === "apply") try {
+		await outputs(client);
+	} catch {
+		missing = true;
+		lines.push("", "Apply succeeded, but the job could not export outputs. Do not repeat the apply.");
+	}
 	const markdown = lines.join("\n") + "\n";
 	output("plan-summary-markdown", markdown);
 	if (flag("step-summary", true)) appendFileSync(env("GITHUB_STEP_SUMMARY"), markdown);
-	await publish(config, ref, status, markdown, success);
-	requireThat(success, "Terroir run " + status + ". Inspect the run link.");
+	await publish(config, ref, status, markdown, outcome.kind === "success" && !missing);
+	requireThat(!missing, "Apply succeeded but outputs are unavailable. Inspect the run link.");
 }
 async function outputs(client) {
+	const { data, meta } = await (await client.api(`workspaces/${client.workspaceId}/current-state-version-outputs`)).json();
+	requireThat(meta.pagination["next-page"] === null && meta.pagination["total-count"] === data.length, "Incomplete output projection");
 	const values = Object.create(null);
-	for (let page = 1;; page++) {
-		const { data, meta } = await (await client.api(`workspaces/${client.workspaceId}/current-state-version-outputs?page[number]=${page}&page[size]=100`)).json();
-		for (const { attributes } of data) {
-			requireThat(typeof attributes.name === "string", "Invalid output name");
-			values[attributes.name] = attributes.sensitive === false ? attributes.value : null;
-		}
-		if (!meta?.pagination?.["next-page"]) break;
-		requireThat(page < 100, "Too many output pages");
+	for (const { attributes } of data) {
+		requireThat(typeof attributes.name === "string", "Invalid output name");
+		values[attributes.name] = attributes.sensitive === false ? attributes.value : null;
 	}
 	const json = JSON.stringify(values);
 	requireThat(json.length < 4e5, "Outputs exceed the step output limit");
@@ -991,12 +1061,13 @@ function options() {
 		deadline: Date.now() + integer("timeout-seconds", 1, 21e3, 1200) * 1e3
 	};
 }
-async function upload(client, config, speculative, deadline) {
+async function upload(client, config, speculative, deadline, signal) {
 	const workspace = await client.resource(`organizations/${config.organization}/workspaces/${config.workspace}`);
 	requireThat(workspace.id === client.workspaceId && workspace.attributes["execution-mode"] === "remote", "Select a remote workspace matching the CI grant");
 	const root = workspace.attributes["working-directory"] ?? "";
 	requireThat(typeof root === "string", "Invalid workspace working directory");
-	const bytes = archive(config.context.sha, input("working-directory", "."), root, lines("var-file"));
+	const bytes = archive(config.context.sha, input("working-directory", "."), root, lines("var-file"), deadline);
+	requireThat(Date.now() < deadline, "Deadline expired before upload");
 	const cv = await client.resource(`workspaces/${workspace.id}/configuration-versions`, { data: {
 		type: "configuration-versions",
 		attributes: {
@@ -1009,6 +1080,7 @@ async function upload(client, config, speculative, deadline) {
 	requireThat(url.origin === config.origin && !url.username && !url.password && /^\/signed\/[^/]+\//.test(url.pathname) && url.pathname.endsWith(`/configuration-versions/${cv.id}/upload`), "Unexpected upload destination");
 	await request("Configuration upload", url, {
 		method: "PUT",
+		signal,
 		headers: { "content-type": "application/octet-stream" },
 		body: bytes
 	}, 12e4);
@@ -1020,93 +1092,92 @@ async function upload(client, config, speculative, deadline) {
 			"uploading",
 			"fetching"
 		].includes(String(uploaded.attributes.status)), "Configuration upload rejected");
-		await setTimeout(1e3);
+		await setTimeout(Math.min(1e3, Math.max(0, deadline - Date.now())));
 	}
-	throw new Error("Upload deadline");
+	throw new Diagnostic("Deadline expired before the configuration was ready");
 }
-async function follow(client, id, auto, speculative, deadline) {
+async function follow(client, config, ref, watching, deadline) {
+	const { id } = ref;
 	let last;
-	let confirmed = false;
+	let outcome = incomplete;
 	let plan;
 	let delay = 500;
-	while (Date.now() < deadline) {
-		const response = await client.api("runs/" + id);
-		const { data: run } = await response.json();
-		const status = run.attributes.status;
-		const ready = status === "planned" || status === "planned_and_saved";
-		const finished = status === "planned_and_finished" || status === "applied";
-		const failed = status === "canceled" || status === "force_canceled" || status === "errored" || status === "discarded";
-		requireThat(run.id === id && typeof status === "string" && (ready || finished || failed || [
-			"pending",
-			"plan_queued",
-			"planning",
-			"confirmed",
-			"apply_queued",
-			"applying"
-		].includes(status)), "Unexpected run response");
-		if (last !== status) {
-			console.log("Terroir " + id + " · " + status);
-			last = status;
-			delay = 500;
-		}
-		if (failed) return {
-			status,
-			plan
-		};
-		if ((ready || finished) && !plan) {
-			const planId = run.relationships?.plan?.data?.id;
-			requireThat(planId && /^plan-[\w-]+$/.test(planId), "Missing plan reference");
-			plan = await client.resource("plans/" + planId);
-		}
-		if (finished) return {
-			status,
-			plan
-		};
-		if (ready) {
-			requireThat(!speculative, "Unexpected approval gate for a speculative plan");
-			if (!auto) return {
-				status,
-				plan
-			};
-			if (!confirmed && Date.now() < deadline) {
-				confirmed = true;
-				await client.api("runs/" + id + "/actions/apply", { comment: "Explicitly approved by the protected GitHub Actions job" });
+	try {
+		while (Date.now() < deadline) {
+			const response = await client.api("runs/" + id);
+			const { data: run } = await response.json();
+			const { status, actions } = run.attributes;
+			requireThat(run.id === id && run.attributes["plan-only"] === (watching === "speculative"), "Unexpected run response");
+			const step = observe(watching, status, actions?.["is-confirmable"] === true);
+			if (step.kind === "incomplete") break;
+			if (last !== status) {
+				console.log("Terroir " + id + " · " + status);
+				last = status;
+				delay = 500;
 			}
+			if ((step.kind === "approve" || step.kind === "success") && !plan) {
+				const planId = run.relationships?.plan?.data?.id;
+				requireThat(planId && /^plan-[\w-]+$/.test(planId), "Missing plan reference");
+				const details = await client.resource("plans/" + planId);
+				requireThat(details.id === planId && details.attributes.status === "finished", "Expected a finished plan");
+				plan = details;
+			}
+			if (step.kind === "success" || step.kind === "failure") {
+				outcome = step;
+				break;
+			}
+			watching = step.next;
+			if (step.kind === "approve" && Date.now() < deadline) await client.api("runs/" + id + "/actions/apply", { comment: "Explicitly approved by the protected GitHub Actions job" });
+			const retry = Number(response.headers.get("retry-after")) * 1e3;
+			await setTimeout(Math.min(Math.max(retry || 0, delay), Math.max(0, deadline - Date.now())));
+			delay = Math.min(delay * 2, 2e3);
 		}
-		const retry = Number(response.headers.get("retry-after")) * 1e3;
-		await setTimeout(Math.min(Math.max(retry || 0, delay), Math.max(0, deadline - Date.now())));
-		delay = Math.min(delay * 2, 2e3);
+	} finally {
+		await report(client, config, ref, outcome, plan);
 	}
-	return {
-		status: "incomplete",
-		plan
-	};
+	requireThat(outcome.kind === "success", "Terroir run " + outcome.status + ". Inspect the run link.");
 }
-execute(async () => {
-	const { config, auto, speculative, attributes, deadline } = options();
+async function enqueue({ config, speculative, attributes, deadline }) {
 	const signal = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
 	const client = await connect(config, signal);
-	const cv = await upload(client, config, speculative, deadline);
+	const cv = await upload(client, config, speculative, deadline, signal);
 	requireThat(Date.now() < deadline, "Deadline expired before enqueue");
-	const run = await client.resource("runs", { data: {
-		type: "runs",
-		attributes,
-		relationships: {
-			workspace: { data: {
-				type: "workspaces",
-				id: client.workspaceId
-			} },
-			"configuration-version": { data: {
-				type: "configuration-versions",
-				id: cv
-			} }
-		}
-	} });
-	requireThat(/^run-[\w-]+$/.test(run.id), "Invalid run ID");
-	const ref = {
-		id: run.id,
-		url: `${config.origin}/workspaces/${client.workspaceId}/runs/${run.id}`
-	};
+	const url = `${config.origin}/workspaces/${client.workspaceId}/runs`;
+	try {
+		const run = await client.resource("runs", { data: {
+			type: "runs",
+			attributes,
+			relationships: {
+				workspace: { data: {
+					type: "workspaces",
+					id: client.workspaceId
+				} },
+				"configuration-version": { data: {
+					type: "configuration-versions",
+					id: cv
+				} }
+			}
+		} });
+		requireThat(/^run-[\w-]+$/.test(run.id), "Invalid run ID");
+		return {
+			client,
+			ref: {
+				id: run.id,
+				url: url + "/" + run.id
+			}
+		};
+	} catch (error) {
+		console.log("::warning::Could not verify run creation. Inspect " + url + " before retrying.");
+		throw error;
+	}
+}
+execute(async () => {
+	const job = options();
+	const { config, auto, speculative, deadline } = job;
+	const { client, ref } = await enqueue(job).catch((error) => {
+		output("status", "incomplete");
+		throw error;
+	});
 	console.log("Terroir run " + ref.url);
 	output("run-id", ref.id);
 	output("run-url", ref.url);
@@ -1114,20 +1185,9 @@ execute(async () => {
 		hostname: config.hostname,
 		organization: config.organization,
 		workspace: config.workspace,
-		run_id: ref.id
+		run_id: ref.id,
+		subject_id: client.subjectId
 	})) output(key, value, "GITHUB_STATE");
-	const result = await follow(client, ref.id, auto, speculative, deadline).catch((error) => {
-		if (signal.aborted) return {
-			status: "incomplete",
-			plan: void 0
-		};
-		output("status", "incomplete");
-		throw error;
-	});
-	try {
-		if (result.status === "applied" && config.permission === "apply") await outputs(client);
-	} finally {
-		await report(config, ref, result.status, result.plan);
-	}
+	await follow(client, config, ref, speculative ? "speculative" : auto ? "automatic" : "manual", deadline);
 });
 export {};
