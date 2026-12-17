@@ -37,3 +37,10 @@ output "token" {
   value     = cloudflare_account_token.this.value
   sensitive = true
 }
+
+# Only the selected token must be usable. A disabled token can stay tracked
+# while an operator provisions and verifies its replacement.
+output "active_with_value" {
+  value     = cloudflare_account_token.this.status == "active" && try(length(cloudflare_account_token.this.value) > 0, false)
+  sensitive = true
+}
