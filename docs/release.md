@@ -23,13 +23,17 @@ The [manual workflow](../.github/workflows/release.yml) publishes the version al
    pnpm release:setup
    ```
 
-5. Check the printed username, membership and package names. If membership is empty, switch accounts or join the npm organization. Set `user` below to the expected personal username. The next two commands **make public changes**. npm requires the package to exist before it can trust a workflow. The first command publishes only a package manifest at `0.0.0-bootstrap` under the `bootstrap` tag for each missing name. It skips existing names and leaves `0.0.1` for the first release.
+5. Check the printed username, membership and package names. If membership is empty, switch accounts or join the npm organization. Use the personal username printed by `npm whoami`. Check it before continuing. The commands without `--dry-run` **make public changes**. npm requires the package to exist before it can trust a workflow. The reserve step publishes only a package manifest at `0.0.0-bootstrap` under the `bootstrap` tag for each missing name. It skips existing names and leaves `0.0.1` for the first release.
 
    ```sh
-   user=YOUR_NPM_USERNAME
+   user="$(npm whoami --registry=https://registry.npmjs.org/)"
+   pnpm release:setup reserve "$user" --dry-run
    pnpm release:setup reserve "$user"
+   pnpm release:setup trust "$user" --dry-run
    pnpm release:setup trust "$user"
    ```
+
+   If the organization already owns the names, skip reservation. Check `npm access list packages terroir-infra` for the authenticated inventory. Newly reserved packages can return 404 on public metadata requests. The setup script recognizes the bootstrap tag and [npm’s staging placeholder](https://docs.npmjs.com/staged-publishing/). It skips packages with existing publishers. Review those settings separately.
 
    Check each [trusted publisher](https://docs.npmjs.com/trusted-publishers/) prompt for `neekolas/terroir`, workflow `release.yml`, environment `release` and direct publish permission. To finish an interrupted setup, append one package name to either command, for example `pnpm release:setup trust "$user" @terroir-infra/cli`. Inspect existing settings with `npm trust list @terroir-infra/cli`. Keep npm tokens and customer cloud credentials out of GitHub.
 
