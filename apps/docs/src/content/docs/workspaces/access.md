@@ -3,7 +3,7 @@ title: Projects and permissions
 description: Set workspace defaults, give a team access, and check which rights follow a member or a workspace.
 ---
 
-In the [small organization example](https://github.com/neekolas/terroir/blob/main/infra/examples/small-org.tf.example), `acme` has two projects for application and network infrastructure. Its `developers` team starts empty.
+In the [small organization example](/start/organization/), `acme` has two projects for application and network infrastructure. Its `developers` team starts empty.
 
 | Project | Workspace | Developers |
 | --- | --- | --- |

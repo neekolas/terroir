@@ -3,7 +3,7 @@ title: Variables and outputs
 description: Share defaults across workspaces, resolve variable conflicts and grant a consumer access to current outputs.
 ---
 
-In the [small organization example](https://github.com/neekolas/terroir/blob/main/infra/examples/small-org.tf.example), `api-dev` and `api-prod` both inherit `AWS_REGION=us-west-2` from the `region` set. The `network` project receives nothing from this set. Configure [cloud credentials](/runs/credentials/) separately.
+In the [small organization example](/start/organization/), `api-dev` and `api-prod` both inherit `AWS_REGION=us-west-2` from the `region` set. The `network` project receives nothing from this set. Configure [cloud credentials](/runs/credentials/) separately.
 
 ## Set a default and override it
 

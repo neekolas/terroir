@@ -9,7 +9,7 @@ Start with a remote workspace that has an applied configuration. An uploaded spe
 
 ## Investigate drift
 
-The [small organization example](https://github.com/neekolas/terroir/blob/main/infra/examples/small-org.tf.example) checks `api-prod` daily at 06:00 UTC. Its `cron` setting schedules a refresh-only plan.
+The [small organization example](/start/organization/) checks `api-prod` daily at 06:00 UTC. Its `drift_cron` setting schedules a refresh-only plan.
 
 1. Open **Drift & schedules** and find `api-prod`. Choose **Check now** with plan permission. If the workspace is busy, wait for its [current run](/runs/lifecycle/) to finish.
 2. A clean check reports `healthy`. For `drifted`, expand **Drifted resources** and follow **Inspect drift plan**. Compare the resource addresses and actions with any intentional changes outside Terraform.
@@ -37,13 +37,12 @@ Fix the failure and use **Check now** to verify. Manual checks can update the dr
 
 ## Run api-dev after core-network changes
 
-With read access on `core-network` and settings access on `api-dev`, open **api-dev → Settings → Run triggers → Add trigger**. Select `core-network` as **Source workspace**. For a Terraform-managed installation, edit the `api-dev` entry in the module's `workspaces` map instead.
+With read access on `core-network` and settings access on `api-dev`, open **api-dev → Settings → Run triggers → Add trigger**. Select `core-network` as **Source workspace**. For a Terraform-managed installation, declare the edge with the two workspace IDs.
 
 ```hcl
-api-dev = {
-  project       = "apps"
-  directory     = "api/dev"
-  triggers_from = ["core-network"]
+resource "tfe_run_trigger" "network_to_dev" {
+  sourceable_id = module.core_network.id
+  workspace_id  = module.api_dev.id
 }
 ```
 
