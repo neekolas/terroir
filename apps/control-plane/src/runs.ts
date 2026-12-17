@@ -229,6 +229,8 @@ export function registerRuns(app: App) {
       await requirePermission(c, r.bootstrap ? "owner" : "apply", r.workspaceId);
       if (r.bootstrap && p.kind !== "user") fail(403, "Owner approval required");
       if (action === "apply") {
+        if (c.env.REQUIRE_APPROVAL_COMMENT === "true" && !reason)
+          fail(422, "An approval comment is required.");
         if (!waiting(r) || !(await checkPins(c.env, { ...r, confirmedBy: p }, "apply")))
           fail(409, "Plan is stale or unavailable. Queue a fresh plan.");
         ok = await actor.confirm(p, reason);

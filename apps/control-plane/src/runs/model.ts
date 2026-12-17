@@ -1,3 +1,5 @@
+import { nextRun, terminal, type RunEvent, type RunState } from "@terroir/domain";
+export { waiting, terminal } from "@terroir/domain";
 import type { Versioned } from "../records";
 import type { Phase, PhaseOptions, PhaseResult } from "@terroir/runner-port";
 import { fail, id, run, workspace, type Env, type Principal, type Row } from "../platform";
@@ -25,33 +27,21 @@ export interface Pins {
   head: { id: string; serial: number; lineage: string } | null;
 }
 
-export type Status =
-  | "pending"
-  | "planning"
-  | "planned"
-  | "planned_and_saved"
-  | "planned_and_finished"
-  | "confirmed"
-  | "applying"
-  | "applied"
-  | "errored"
-  | "canceled"
-  | "force_canceled"
-  | "discarded";
-
 export interface Receipt {
   id: string;
   started?: number;
   grantedAt?: number;
   dispatched?: boolean;
   sent?: boolean;
-  detached?: boolean;
+  dispatchedAt?: number;
+  timeoutMinutes?: number;
+  timedOut?: boolean;
   result?: PhaseResult;
   expiresAt?: number;
   finishedAt?: string;
 }
 
-export interface RunRecord {
+export interface RunRecord extends RunState {
   id: string;
   workspaceId: string;
   config: Configuration;
@@ -68,53 +58,34 @@ export interface RunRecord {
   automation?: "drift" | "scheduled" | "trigger";
   bootstrap: boolean;
   message: string;
-  planOnly: boolean;
-  savePlan: boolean;
-  autoApply: boolean;
   options: PhaseOptions;
   workingDirectory: string;
   terraformVersion: string;
   sealedVariables?: string;
   pins?: Pins;
-  status: Status;
   timestamps: Record<string, string>;
-  phase: Phase;
   plan: Receipt;
   apply: Receipt;
-  decisionDeadline?: number;
-  stop?: "canceled" | "force_canceled" | "discarded" | "errored";
+  approvalDays?: number;
   error?: string;
-  recovery?: {
-    receiptId: string;
-    headId: string | null;
-    stopped: boolean;
-    retryId?: string;
-    expiresAt?: number;
-  };
   stateChanged?: boolean;
   published?: boolean;
   expired?: boolean;
 }
 
-export function waiting(r: RunRecord) {
-  return r.status === "planned" || r.status === "planned_and_saved";
-}
-export function terminal(r: RunRecord) {
-  return [
-    "planned_and_finished",
-    "applied",
-    "errored",
-    "discarded",
-    "canceled",
-    "force_canceled",
-  ].includes(r.status);
-}
 export function phaseDone(r: RunRecord, phase: Phase) {
   return terminal(r) || !!r[phase].finishedAt;
 }
-export function transition(r: RunRecord, status: Status) {
-  r.status = status;
-  r.timestamps[status.replaceAll("_", "-") + "-at"] = new Date().toISOString();
+export function tryTransition(r: RunRecord, event: RunEvent) {
+  const next = nextRun(r, event);
+  if (!next) return false;
+  if (r.status !== next.status)
+    r.timestamps[next.status.replaceAll("_", "-") + "-at"] = new Date().toISOString();
+  Object.assign(r, next);
+  return true;
+}
+export function transition(r: RunRecord, event: RunEvent) {
+  if (!tryTransition(r, event)) throw new Error("Invalid run transition: " + event.type);
 }
 
 export async function sha256(bytes: Uint8Array<ArrayBuffer> | string) {

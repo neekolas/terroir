@@ -27,7 +27,7 @@ export async function resource(
     rights.has(r.bootstrap ? "owner" : "apply") && (!r.bootstrap || p.kind === "user");
   const canCancel =
     rights.has(r.planOnly ? "plan" : "queue") && (p.kind !== "ci" || p.id === r.creator.id);
-  const pending = waiting(r) && !r.stop;
+  const pending = waiting(r) && !r.stop && Date.now() < (r.decisionDeadline ?? 0);
   const current =
     pending && r.pins?.generation === (await workspace(env, r.workspaceId).generation());
   const recovery =
@@ -39,6 +39,11 @@ export async function resource(
     attributes: {
       "auto-apply": r.autoApply,
       "allow-empty-apply": r.options.allowEmptyApply,
+      "approval-required-comment": env.REQUIRE_APPROVAL_COMMENT === "true",
+      "decision-deadline": pending ? new Date(r.decisionDeadline!).toISOString() : undefined,
+      "drifted-resource-count": r.plan.result?.driftedResourceCount ?? 0,
+      "drifted-resources":
+        rights.has("state:read") && p.kind !== "ci" ? r.plan.result?.driftedResources : undefined,
       "created-at": r.createdAt,
       "has-changes": !!r.plan.result?.hasChanges,
       "logs-incomplete": !!(r.plan.result?.logsIncomplete || r.apply.result?.logsIncomplete),
@@ -54,6 +59,8 @@ export async function resource(
       "terraform-version": r.terraformVersion,
       source: "tfe-api",
       status: r.status,
+      "cancellation-kind":
+        r.status === "canceled" || r.status === "force_canceled" ? r.status : undefined,
       "status-timestamps": r.timestamps,
       "trigger-reason": r.automation ?? "manual",
       error: r.error,
@@ -65,6 +72,8 @@ export async function resource(
             : null,
       permissions: {
         "can-apply": canApprove,
+        "can-recover":
+          rights.has(r.bootstrap ? "owner" : "admin") && (!r.bootstrap || p.kind === "user"),
         "can-cancel": canCancel,
         "can-discard": canApprove,
         "can-force-cancel": rights.has("admin"),
@@ -165,6 +174,14 @@ export async function present(
       if (!allowed.has(r.workspaceId))
         allowed.set(r.workspaceId, permissions(c.env, p, r.workspaceId));
       const root = await resource(c.env, r, p, await allowed.get(r.workspaceId));
+      // Terraform 1.17 cloud_run.go only treats "canceled" as a failed
+      // cancellation. Preserve the precise outcome in cancellation-kind.
+      if (
+        r.status === "force_canceled" &&
+        c.req.header("x-terraform-integration") === "cloud" &&
+        c.req.header("terraform-version")
+      )
+        root.attributes.status = "canceled";
       if (wants("created-by") && r.creator.kind === "user")
         included.set(r.creator.id, {
           type: "users",

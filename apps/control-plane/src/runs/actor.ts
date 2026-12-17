@@ -1,3 +1,4 @@
+import { needsApply } from "@terroir/domain";
 import {
   DurableObject,
   WorkflowEntrypoint,
@@ -21,12 +22,20 @@ import {
   sha256,
   terminal,
   transition,
+  tryTransition,
   waiting,
   type RunRecord,
 } from "./model";
 
 const day = 86_400_000;
-const executionLimit = 2 * 60 * 60_000;
+const workflowStartLimit = 2 * 60 * 60_000;
+
+function executionDeadline(r: RunRecord) {
+  const receipt = r[r.phase];
+  const start = receipt.dispatchedAt ?? receipt.started ?? 0;
+  return start + (receipt.timeoutMinutes ?? (r.phase === "plan" ? 60 : 120)) * 60_000;
+}
+
 interface Retry {
   next: RunRecord;
   receiptId: string;
@@ -103,10 +112,17 @@ export class RunDO extends DurableObject<Env> {
   }
   async confirm(actor: Principal, reason?: string) {
     const r = this.current();
-    if (!waiting(r) || r.stop || Date.now() >= (r.decisionDeadline ?? 0)) return false;
+    if (
+      !tryTransition(r, {
+        type: "approve",
+        now: Date.now(),
+        commentRequired: this.env.REQUIRE_APPROVAL_COMMENT === "true",
+        comment: reason,
+      })
+    )
+      return false;
     r.confirmedBy = actor;
     (r.decisions ??= []).push({ actor, action: "confirmed", reason });
-    transition(r, "confirmed");
     this.save(r);
     await this.wake(30_000);
     if (r.savePlan) await workspace(this.env, r.workspaceId).admit(r.id, "apply", r.apply.id);
@@ -119,19 +135,12 @@ export class RunDO extends DurableObject<Env> {
     reason?: string,
   ) {
     const r = this.current();
-    if (
-      terminal(r) ||
-      !!r[r.phase].result ||
-      (kind === "discarded" && !waiting(r)) ||
-      (r.stop && !(kind === "force_canceled" && r.stop === "canceled"))
-    )
-      return false;
+    if (r[r.phase].result || !tryTransition(r, { type: "stop", reason: kind })) return false;
     (r.decisions ??= []).push({
       actor,
       reason,
       action: kind === "discarded" ? "discard" : kind === "canceled" ? "cancel" : "force-cancel",
     });
-    r.stop = kind;
     this.save(r);
     await this.wake();
     return true;
@@ -178,10 +187,10 @@ export class RunDO extends DurableObject<Env> {
     if (r.expired) throw new Error("Log expired");
     return this.logs.read(r, phase, offset, limit);
   }
-  private fail(message: string) {
+  private fail(message: string, timedOut = false) {
     const r = this.current();
-    if (!terminal(r) && !r.stop) {
-      r.stop = "errored";
+    if (tryTransition(r, { type: "stop", reason: "errored" })) {
+      if (timedOut) r[r.phase].timedOut = true;
       r.error = message;
       this.save(r);
     }
@@ -219,8 +228,8 @@ export class RunDO extends DurableObject<Env> {
       await this.wake();
       return;
     }
+    if (!tryTransition(r, { type: "begin", phase })) return;
     r[phase].started = Date.now();
-    transition(r, phase === "plan" ? "planning" : "applying");
     this.save(r);
     await this.wake(30_000);
     try {
@@ -245,6 +254,7 @@ export class RunDO extends DurableObject<Env> {
         crypto.randomUUID().replaceAll("-", "") +
         crypto.randomUUID().replaceAll("-", "");
       const store = workspace(this.env, r.workspaceId);
+      const timeoutMinutes = r[phase].timeoutMinutes ?? (phase === "plan" ? 60 : 120);
       if (this.current().stop) return;
       if (
         !(await store.dispatch(
@@ -254,6 +264,7 @@ export class RunDO extends DurableObject<Env> {
           pins.head?.id ?? null,
           await sha256(token),
           pins.generation,
+          timeoutMinutes,
         ))
       ) {
         this.fail("Workspace lease or state has changed. Queue a fresh plan.");
@@ -264,9 +275,10 @@ export class RunDO extends DurableObject<Env> {
       active.pins = pins;
       active[phase].dispatched = true;
       active[phase].sent = false;
+      active[phase].dispatchedAt = Date.now();
       this.save(active);
       const managementToken = r.bootstrap
-        ? await issueManagement(this.env, r.workspaceId, runId, phase, receiptId)
+        ? await issueManagement(this.env, r.workspaceId, runId, phase, receiptId, timeoutMinutes)
         : undefined;
       if (!(await store.livePhase(runId, phase, receiptId)) || this.current().stop) {
         this.fail("Workspace lease expired.");
@@ -277,6 +289,7 @@ export class RunDO extends DurableObject<Env> {
       this.save(dispatch);
       const result = await runner(this.env, runId, phase).execute({
         gatewayRevision: pins.gateway,
+        timeoutMinutes,
         runId,
         phase,
         receiptId,
@@ -291,17 +304,14 @@ export class RunDO extends DurableObject<Env> {
         configDigest: r.config.digest!,
         savedPlan: phase === "apply" ? r.plan.result?.savedPlan : undefined,
       });
-      this.saveResult(job, result);
+      // A null result means the runner accepted the job. Reconcile the
+      // receipt by alarm, without holding the Workflow RPC open for hours.
+      if (result) this.saveResult(job, result);
     } catch {
       // A lost RPC can leave Terraform running. The alarm inspects this exact
       // receipt until it has a result or the execution deadline expires.
       const latest = this.current();
-      if (!terminal(latest) && latest.phase === phase && !latest.stop && !latest[phase].result) {
-        if (latest[phase].sent) {
-          latest[phase].detached = true;
-          this.save(latest);
-        } else this.fail("The runner could not start.");
-      }
+      if (latest.phase === phase && !latest[phase].sent) this.fail("The runner could not start.");
     } finally {
       await this.wake();
     }
@@ -348,7 +358,7 @@ export class RunDO extends DurableObject<Env> {
           if (!waiting(this.current()) || this.current().stop) await this.wake();
           return;
         }
-        r.stop = "discarded";
+        transition(r, { type: "expire", now: Date.now() });
         this.save(r);
         await this.finishStopped(r);
         return;
@@ -378,11 +388,14 @@ export class RunDO extends DurableObject<Env> {
           await this.wake();
           return;
         }
-        if (Date.now() - receipt.started >= executionLimit) {
-          this.fail("Execution deadline exceeded.");
+        const remaining = executionDeadline(r) - Date.now();
+        if (remaining <= 0) {
+          this.fail("Execution deadline exceeded.", true);
           await this.finishStopped(this.current());
-        } else if (receipt.detached) {
-          await this.wake(3_000);
+        } else if (receipt.sent) {
+          const elapsed = Date.now() - receipt.started;
+          const interval = elapsed < 10_000 ? 750 : elapsed < 60_000 ? 3_000 : 10_000;
+          await this.wake(this.current().stop ? 1 : Math.min(interval, remaining));
         }
         return;
       }
@@ -416,7 +429,7 @@ export class RunDO extends DurableObject<Env> {
       if (!receipt.grantedAt) {
         granted[phase].grantedAt = Date.now();
         this.save(granted);
-      } else if (Date.now() - receipt.grantedAt >= executionLimit) {
+      } else if (Date.now() - receipt.grantedAt >= workflowStartLimit) {
         this.fail("The execution workflow did not start before its deadline.");
         await this.wake();
         return;
@@ -444,18 +457,16 @@ export class RunDO extends DurableObject<Env> {
     const phase = r.phase,
       receipt = r[phase];
     const store = workspace(this.env, r.workspaceId);
-    const needsApply =
-      phase === "plan" &&
-      !r.planOnly &&
-      (r.plan.result!.hasChanges || r.options.allowEmptyApply || r.savePlan);
-    if (needsApply && !r.plan.result!.savedPlan) {
+    const applyNext =
+      phase === "plan" && needsApply(r, r.plan.result!.hasChanges, !!r.options.allowEmptyApply);
+    if (applyNext && !r.plan.result!.savedPlan) {
       this.fail("Runner did not return a saved plan.");
       await this.wake();
       return;
     }
     if (r.bootstrap) await revokeManagement(this.env, receipt.id);
-    if (needsApply && !r.savePlan) {
-      if (!(await store.transfer(r.id, r.plan.id, r.apply.id))) {
+    if (applyNext && !r.savePlan) {
+      if (!(await store.transfer(r.id, r.plan.id, r.apply.id, r.approvalDays ?? 7))) {
         this.fail("Plan lease expired.");
         await this.wake();
         return;
@@ -486,14 +497,15 @@ export class RunDO extends DurableObject<Env> {
       return;
     }
     fresh[phase].finishedAt = new Date().toISOString();
-    if (needsApply) {
-      fresh.phase = "apply";
-      fresh.decisionDeadline = Date.now() + 7 * day;
-      if (fresh.autoApply) {
-        fresh.confirmedBy = fresh.creator;
-        transition(fresh, "confirmed");
-      } else transition(fresh, fresh.savePlan ? "planned_and_saved" : "planned");
-    } else transition(fresh, phase === "plan" ? "planned_and_finished" : "applied");
+    if (phase === "plan") {
+      transition(fresh, {
+        type: "plan-completed",
+        hasChanges: fresh.plan.result!.hasChanges,
+        allowEmptyApply: !!fresh.options.allowEmptyApply,
+        deadline: Date.now() + (fresh.approvalDays ?? 7) * day,
+      });
+      if (fresh.status === "confirmed") fresh.confirmedBy = fresh.creator;
+    } else transition(fresh, { type: "applied" });
     this.save(fresh);
     await this.wake();
     if (waiting(fresh))
@@ -511,15 +523,15 @@ export class RunDO extends DurableObject<Env> {
     if (r.bootstrap) await revokeManagement(this.env, receipt.id);
     let stopped = true;
     if (receipt.dispatched && receipt.sent !== false && !receipt.result) {
-      const force = this.current().stop !== "canceled";
+      // Keep the staging permit alive during a bounded interrupt on timeout.
+      const hardDeadline = executionDeadline(r) + 60_000;
+      const force =
+        (this.current().stop !== "canceled" && !receipt.timedOut) || Date.now() >= hardDeadline;
       stopped = await runner(this.env, r.id, phase)
         .cancel(receipt.id, force)
         .catch(() => false);
       if (!stopped && !force) {
-        if (
-          this.current().stop === "canceled" &&
-          Date.now() - (receipt.started ?? 0) < executionLimit
-        ) {
+        if (this.current().stop !== "force_canceled" && Date.now() < hardDeadline) {
           await this.wake(5_000);
           return;
         }
@@ -534,27 +546,28 @@ export class RunDO extends DurableObject<Env> {
       phase === "apply" &&
       !!receipt.dispatched &&
       receipt.sent !== false &&
-      (!receipt.result || (receipt.result.started && receipt.result.exitCode !== 0));
+      (!receipt.result || receipt.result.started);
     await store.release(r.id, "plan", r.plan.id, false);
     await store.release(r.id, "apply", r.apply.id, uncertain, stopped);
     const head = uncertain ? await store.head() : null;
     const fresh = this.current();
-    if (uncertain)
-      fresh.recovery = {
-        receiptId: receipt.id,
-        headId: head?.id ?? null,
-        stopped,
-        expiresAt: fresh.apply.expiresAt,
-      };
-    transition(fresh, fresh.stop!);
+    transition(fresh, {
+      type: "settled",
+      recovery: uncertain
+        ? {
+            receiptId: receipt.id,
+            headId: head?.id ?? null,
+            stopped,
+            expiresAt: fresh.apply.expiresAt,
+          }
+        : undefined,
+    });
     this.save(fresh);
     await this.wake();
   }
   async markStopped(receiptId: string) {
     const r = this.current();
-    if (r.recovery?.receiptId !== receiptId) return;
-    r.recovery.stopped = true;
-    this.save(r);
+    if (tryTransition(r, { type: "verified-stop", receiptId })) this.save(r);
   }
   async approveRetry(next: RunRecord, reason: string, headId: string | null) {
     const r = this.current();
@@ -592,8 +605,10 @@ export class RunDO extends DurableObject<Env> {
     await run(this.env, next.id).start(next);
     await audit(this.env, next.creator, "run.retry", prior.id, details);
     const old = this.current();
-    old.recovery!.retryId = next.id;
-    this.save(old);
+    if (old.recovery?.retryId !== next.id) {
+      transition(old, { type: "retried", receiptId, retryId: next.id });
+      this.save(old);
+    }
     this.ctx.storage.kv.delete("retry");
     return true;
   }
@@ -618,6 +633,7 @@ export class RunDO extends DurableObject<Env> {
         r.status,
         !!r.plan.result?.hasChanges,
         !!r.stateChanged && r.status === "applied",
+        r.timestamps["applied-at"],
       );
       r = this.current();
       r.published = true;
