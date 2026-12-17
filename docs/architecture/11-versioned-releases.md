@@ -70,8 +70,8 @@ module "workspaces" {
   cloud_grants = try(each.value.cloud_grants, {})
 }
 
-module "oidc_provider" {
-  source  = "./modules/terroir-oidc-provider"
+module "cloud_grant_gateway" {
+  source  = "./modules/terroir-cloud-grant-gateway"
   release = local.terroir_version
   grants  = flatten(values(module.workspaces)[*].gateway_grants)
 }
