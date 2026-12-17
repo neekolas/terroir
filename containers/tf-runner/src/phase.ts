@@ -11,6 +11,7 @@ import {
   type PhaseResult,
 } from "../../../packages/runner-port/src/index.ts";
 import { credentials } from "./credentials.ts";
+import { ProtectedLog } from "./protected-log.ts";
 import { digest, relay } from "./relay.ts";
 
 const execute = promisify(execFile);
@@ -109,33 +110,6 @@ async function providerCredentials(command: PhaseCommand, env: Record<string, st
   );
 }
 
-// Terraform can render maps as several lines, evaluate HCL expressions and
-// escape strings differently in warnings and diffs. A byte match on the input
-// cannot mask those values. Emit only runner-generated messages in that case.
-function sensitiveInputs(command: PhaseCommand, secrets: Set<string>) {
-  let hide = false;
-  for (const variable of command.variables) {
-    if (!variable.sensitive) continue;
-    let value = variable.value;
-    if (variable.hcl) {
-      try {
-        const literal: unknown = JSON.parse(value);
-        if (typeof literal !== "string") {
-          hide = true;
-          continue;
-        }
-        value = literal;
-      } catch {
-        hide = true;
-        continue;
-      }
-    }
-    if (/^\s*(?:\[|\{)|["\\\p{Cc}]|[$%]\{/u.test(value)) hide = true;
-    secrets.add(value);
-  }
-  return hide;
-}
-
 function count(result: PhaseResult, json: string) {
   const plan = JSON.parse(json) as {
     resource_changes?: { change: { actions: string[]; importing?: unknown } }[];
@@ -200,7 +174,12 @@ export async function phase(command: PhaseCommand, signal: AbortSignal): Promise
     command.relaySecret,
     Buffer.from("run:" + command.token).toString("base64"),
   ]);
-  const hideOutput = sensitiveInputs(command, secrets);
+  // Matching today's inputs cannot mask old values in a diff, rendered HCL,
+  // provider messages or the previous state of a deleted variable.
+  const protectedLog =
+    command.protectedLogs || command.managementToken || command.variables.some((v) => v.sensitive)
+      ? new ProtectedLog(command.phase)
+      : undefined;
   if (command.managementToken) secrets.add(command.managementToken);
   const io = relay(command, secrets, signal);
   let created = false;
@@ -260,6 +239,8 @@ export async function phase(command: PhaseCommand, signal: AbortSignal): Promise
     close = await credentials(command, env, secrets);
     const invoke = async (args: string[]) => {
       signal.throwIfAborted();
+      const events = args[0] === command.phase ? protectedLog : undefined;
+      if (events) args.splice(1, 0, "-json");
       const child = spawn(terraform, args, {
         cwd,
         env,
@@ -280,7 +261,13 @@ export async function phase(command: PhaseCommand, signal: AbortSignal): Promise
       const drain = async (stream: NodeJS.ReadableStream, name: string) => {
         stream.setEncoding("utf8");
         for await (const text of stream) {
-          if (hideOutput) continue;
+          if (protectedLog) {
+            if (events && name === "stdout" && !signal.aborted && !io.logsIncomplete) {
+              const messages = events.write(String(text));
+              if (messages) await io.log(messages, true);
+            }
+            continue;
+          }
           write = write.then(() => io.log(String(text), false, name));
           await write;
         }
@@ -303,11 +290,17 @@ export async function phase(command: PhaseCommand, signal: AbortSignal): Promise
       }
     };
 
-    if (command.phase === "apply")
+    if (protectedLog) {
+      // The stock cloud client skips the first three apply log lines.
+      await io.log(
+        (command.phase === "apply" ? "Terroir remote apply\n" : "") +
+          "Sensitive details are hidden.\nInitializing Terraform.\n",
+        true,
+      );
+    } else if (command.phase === "apply")
       await io.log(
         "Terroir remote apply\nWorkspace " + command.workspaceId + "\nRun " + command.runId + "\n",
       );
-    if (hideOutput) await io.log("Terraform output hidden to protect sensitive inputs.\n", true);
     stage = "init";
     const initializing = performance.now();
     if (
@@ -409,19 +402,7 @@ export async function phase(command: PhaseCommand, signal: AbortSignal): Promise
       };
     }
     timing.execution = Math.round(performance.now() - executing);
-    if (hideOutput)
-      await io.log(
-        command.phase === "plan"
-          ? "Plan complete. " +
-              result.resourceAdditions +
-              " to add, " +
-              result.resourceChanges +
-              " to change, " +
-              result.resourceDestructions +
-              " to destroy.\n"
-          : "Apply complete.\n",
-        true,
-      );
+    if (protectedLog) await io.log(protectedLog.success(result), true);
     result.exitCode = 0;
   } catch {
     result.error = signal.aborted ? "Runner stopped" : "Runner failed during " + stage;
