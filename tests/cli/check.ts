@@ -140,6 +140,7 @@ async function login() {
   cli.stderr.resume();
   cli.stdin.end("yes\n");
   try {
+    let label: string | undefined;
     for await (const line of createInterface({ input: cli.stdout })) {
       if (!line.trim().startsWith(origin + "/oauth/authorize?")) continue;
       const authorization = new URL(line.trim());
@@ -148,7 +149,9 @@ async function login() {
       const path = authorization.pathname + authorization.search;
       const headers = { "Cf-Access-Jwt-Assertion": jwt, Origin: origin };
       const consent = await local(path, { headers });
-      const csrf = (await consent.text()).match(/name="csrf"\s+value="([^"]+)"/)?.[1];
+      const html = await consent.text();
+      label = html.match(/\bTerraform CLI · (?:[0-9A-F]{4}-){2}[0-9A-F]{4}\b/)?.[0];
+      const csrf = html.match(/name="csrf"\s+value="([^"]+)"/)?.[1];
       assert(csrf, "Missing OAuth consent form");
       const response = await local(path, {
         method: "POST",
@@ -165,16 +168,24 @@ async function login() {
       break;
     }
     assert.equal((await exited)[0], 0, "terraform login failed");
+    assert(label, "Missing public login label on the consent page");
     const credentials = JSON.parse(
       readFileSync(join(root, ".terraform.d/credentials.tfrc.json"), "utf8"),
     );
     const token = credentials.credentials[host].token;
     assert(typeof token === "string" && token.startsWith("tfc_u_"), "Missing user credential");
-    const account = await local("/api/v2/account/details", {
-      headers: { Authorization: "Bearer " + token },
-    });
-    const { data } = (await account.json()) as { data: { type: string } };
+    const headers = { Authorization: "Bearer " + token };
+    const account = await local("/api/v2/account/details", { headers });
+    const { data } = (await account.json()) as { data: { type: string; id: string } };
     assert.equal(data.type, "users");
+    const personal = await local(`/api/v2/users/${data.id}/authentication-tokens`, { headers });
+    type Entry = { id: string; attributes: { description: string | null } };
+    const entries = ((await personal.json()) as { data: Entry[] }).data;
+    const matches = entries.filter((row) => row.attributes.description === label);
+    assert(
+      matches.length === 1 && /^at-[\w-]+$/.test(matches[0].id),
+      "Expected one personal token ID matching the consent label",
+    );
     return token;
   } finally {
     cli.kill();
