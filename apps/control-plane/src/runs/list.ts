@@ -2,7 +2,7 @@ import { visibility } from "../identity";
 import { fail, type Ctx, type Env } from "../platform";
 import { getRun, type RunRecord } from "./model";
 import { page, pagination } from "./paging";
-import { present } from "./presentation";
+import { clientStatus, present } from "./presentation";
 import { referencePages, references } from "./references";
 
 function operation(r: RunRecord) {
@@ -20,7 +20,7 @@ function filter(c: Ctx) {
   const user = c.req.query("search[user]");
   if (!statuses && !operations && !search && !commit && !user) return;
   return (r: RunRecord) => {
-    if (statuses && !statuses.includes(r.status)) return false;
+    if (statuses && !statuses.includes(clientStatus(c, r))) return false;
     if (operations && !operations.includes(operation(r))) return false;
     if (user && user !== r.creator.name) return false;
     const { admission } = r.creator as { admission?: { claims?: { sha?: string } } };
@@ -98,16 +98,31 @@ export async function listRuns(c: Ctx, ws?: string) {
     })
   ).filter((item) => item !== undefined);
   if (!matches && offset >= total) return present(c, [], 200, pagination(offset, limit, total));
-  const selected = [];
-  for (let n = 0; pending.length && n < offset + limit; n++) {
-    pending.sort(
-      (a, b) => a.key.createdAt.localeCompare(b.key.createdAt) || a.key.id.localeCompare(b.key.id),
-    );
-    const entry = pending.pop()!;
-    if (n >= offset) selected.push(entry.key);
-    if (n + 1 === offset + limit) break;
-    const next = await entry.rows.next();
-    if (!next.done) pending.push({ rows: entry.rows, key: next.value });
+  const rows: RunRecord[] = [];
+  let skip = offset;
+  while (pending.length && rows.length < limit) {
+    const selected = [];
+    const needed = limit - rows.length;
+    while (pending.length && selected.length < needed) {
+      pending.sort(
+        (a, b) =>
+          a.key.createdAt.localeCompare(b.key.createdAt) || a.key.id.localeCompare(b.key.id),
+      );
+      const entry = pending.pop()!;
+      if (skip) skip--;
+      else selected.push(entry.key);
+      if (!matches && selected.length === needed) break;
+      const next = await entry.rows.next();
+      if (!next.done) pending.push({ rows: entry.rows, key: next.value });
+    }
+    // A planning run can finish between matching its sort key and reading
+    // the full page. Count only the snapshot we will return. Resume the
+    // same streams to fill gaps, without holding every workspace's runs.
+    const values = await batches(selected, ({ workspaceId, id }) => record(c.env, workspaceId, id));
+    for (const value of values) {
+      if (matches && !matches(value)) total--;
+      else rows.push(value);
+    }
   }
 
   // Only filters require reading beyond the requested page for an exact count.
@@ -117,7 +132,6 @@ export async function listRuns(c: Ctx, ws?: string) {
         // Count remaining matches without retaining them.
       }
     });
-  const rows = await batches(selected, ({ workspaceId, id }) => record(c.env, workspaceId, id));
   // present() rechecks current rights for each workspace on the output page.
   return present(c, rows, 200, pagination(offset, limit, total));
 }

@@ -175,6 +175,17 @@ export async function phaseResource(
   return phaseData(env, r, p, phase);
 }
 
+// Terraform 1.17 cloud_run.go treats only "canceled" as a failed
+// cancellation. Filter and render the same status. Keep the precise outcome
+// in cancellation-kind.
+export function clientStatus(c: Ctx, r: RunRecord) {
+  return r.status === "force_canceled" &&
+    c.req.header("x-terraform-integration") === "cloud" &&
+    c.req.header("terraform-version")
+    ? "canceled"
+    : r.status;
+}
+
 export async function present(
   c: Ctx,
   items: RunRecord | RunRecord[],
@@ -197,14 +208,7 @@ export async function present(
       if (!allowed.has(r.workspaceId))
         allowed.set(r.workspaceId, permissions(c.env, p, r.workspaceId));
       const root = await resource(c.env, r, p, await allowed.get(r.workspaceId));
-      // Terraform 1.17 cloud_run.go only treats "canceled" as a failed
-      // cancellation. Preserve the precise outcome in cancellation-kind.
-      if (
-        r.status === "force_canceled" &&
-        c.req.header("x-terraform-integration") === "cloud" &&
-        c.req.header("terraform-version")
-      )
-        root.attributes.status = "canceled";
+      root.attributes.status = clientStatus(c, r);
       if (wants("created-by") && r.creator.kind === "user")
         included.set(r.creator.id, {
           type: "users",
