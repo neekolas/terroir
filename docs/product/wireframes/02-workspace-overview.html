@@ -1011,8 +1011,8 @@
         originLabel: 'Workspace rule',
         managedBy: 'Terraform-managed',
         repo: 'acme/infra-network',
-        workflow: '.github/workflows/terraform.yml',
-        refPattern: 'pull_request',
+        workflow: 'acme/infra-network/.github/workflows/terraform.yml@refs/heads/main',
+        refPattern: 'refs/pull/*/merge',
         environment: '',
         permission: 'plan',
         ttl: '15m',
@@ -1025,7 +1025,7 @@
         originLabel: 'Workspace rule',
         managedBy: 'Terraform-managed',
         repo: 'acme/infra-network',
-        workflow: '.github/workflows/terraform.yml',
+        workflow: 'acme/infra-network/.github/workflows/terraform.yml@refs/heads/main',
         refPattern: 'refs/heads/main',
         environment: 'production',
         permission: 'apply',
@@ -1051,13 +1051,13 @@
     const WS_OIDC_PRESETS = {
       'pr-482': {
         repo: 'acme/infra-network',
-        workflow: '.github/workflows/terraform.yml',
-        ref: 'pull_request',
+        workflow: 'acme/infra-network/.github/workflows/terraform.yml@refs/heads/main',
+        ref: 'refs/pull/482/merge',
         env: ''
       },
       'main-prod': {
         repo: 'acme/infra-network',
-        workflow: '.github/workflows/terraform.yml',
+        workflow: 'acme/infra-network/.github/workflows/terraform.yml@refs/heads/main',
         ref: 'refs/heads/main',
         env: 'production'
       },
@@ -1069,8 +1069,8 @@
       },
       'fork-pr': {
         repo: 'external-contributor/infra-network',
-        workflow: '.github/workflows/terraform.yml',
-        ref: 'pull_request',
+        workflow: 'acme/infra-network/.github/workflows/terraform.yml@refs/heads/main',
+        ref: 'refs/pull/482/merge',
         env: ''
       },
       'inherited-drift': {
@@ -1549,12 +1549,12 @@
         if (r.repo.toLowerCase() !== claims.repo.toLowerCase()) return false;
         if (!globMatch(r.workflow, claims.workflow)) return false;
         if (!globMatch(r.refPattern, claims.ref)) return false;
-        if (r.environment && r.environment.toLowerCase() !== claims.env.toLowerCase()) return false;
+        if (r.environment && r.environment !== claims.env) return false;
         return true;
       });
 
       if (matches.length > 0) {
-        matches.sort((a, b) => (a.permission === 'apply' ? -1 : 1) - (b.permission === 'apply' ? -1 : 1));
+        matches.sort((a, b) => Number(b.origin === 'workspace') - Number(a.origin === 'workspace') || Number(!!b.environment) - Number(!!a.environment) || Number(a.permission === 'apply') - Number(b.permission === 'apply'));
         return { allowed: true, rule: matches[0] };
       }
 

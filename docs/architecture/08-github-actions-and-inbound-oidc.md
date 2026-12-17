@@ -1,5 +1,7 @@
 # 08 — GitHub Actions Integration & Inbound OIDC Token Exchange
 
+> [Implementation contracts](09-implementation-contracts.md) govern v1 scope, defaults and safety checks. [Stock client behavior](../research/terraform-client-contract.md) governs the wire protocol.
+
 **Document:** `docs/architecture/08-github-actions-and-inbound-oidc.md`  
 **Status:** Engineering Design (v1.0 Implementation-Ready)  
 **Last Updated:** December 17, 2026  
@@ -139,7 +141,7 @@ sequenceDiagram
 - `organization` *(optional)*: Must match our single configured organization if supplied (`403` on mismatch).
 - `workspace` *(optional)*: Target workspace name. When provided, narrows the minted `tfc_ci_` token strictly to that single workspace (`ws-*`), even if the matched trust rule spans an entire project!
 - `permission` *(optional, `'read' | 'plan' | 'apply'`)*: Requested privilege level. Always clamped to `min(requested, rule.max_permission)` (least-privilege down-scoping — e.g., a workflow with an `'apply'` rule can request `'plan'` during dry-run checks).
-- `ttl_seconds` *(optional, integer `60..3600`)*: Requested lifetime. Clamped to `min(requested, rule.token_ttl_seconds, 3600)`.
+- `ttl_seconds` *(optional, integer `60..900`)*: Requested lifetime. Clamped to `min(requested, rule.token_ttl_seconds, 900)`.
 
 **Success Response (`200 OK`):**
 ```json
@@ -339,11 +341,12 @@ CREATE TABLE github_oidc_trust_rules (
   workflow_ref_pattern       TEXT NOT NULL,                 -- Glob on job_workflow_ref, e.g. 'acme/.github/.github/workflows/terroir-reusable.yml@refs/heads/main'
   ref_pattern                TEXT NOT NULL,                 -- Glob on ref, e.g. 'refs/heads/main' or 'refs/pull/*/merge'
   environment                TEXT,                          -- Exact GitHub Environment name (NULL = any/none; non-NULL = exact match required!)
-  project_id                 TEXT REFERENCES projects_index(id) ON DELETE CASCADE,   -- NULL only for org-wide read/plan rules
-  workspace_id               TEXT REFERENCES workspaces_index(id) ON DELETE CASCADE, -- Optional single-workspace pin (must belong to project_id if both set)
-  max_permission             TEXT NOT NULL CHECK (max_permission IN ('read', 'plan', 'apply')),
+  project_id                 TEXT REFERENCES projects_directory(project_id) ON DELETE CASCADE,   -- NULL only for org-wide read/plan rules
+  workspace_id               TEXT REFERENCES workspaces_directory(workspace_id) ON DELETE CASCADE, -- Optional single-workspace pin (must belong to project_id if both set)
+  events_json                TEXT NOT NULL CHECK (json_valid(events_json)),
+  max_permission             TEXT NOT NULL CHECK (max_permission IN ('read', 'plan', 'queue', 'apply')),
   allow_pull_request_target  INTEGER NOT NULL DEFAULT 0 CHECK (allow_pull_request_target IN (0, 1)),
-  token_ttl_seconds          INTEGER NOT NULL DEFAULT 900 CHECK (token_ttl_seconds BETWEEN 60 AND 3600),
+  token_ttl_seconds          INTEGER NOT NULL DEFAULT 900 CHECK (token_ttl_seconds BETWEEN 60 AND 900),
   enabled                    INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
   managed_by_iac             INTEGER NOT NULL DEFAULT 0 CHECK (managed_by_iac IN (0, 1)),
   created_at                 TEXT NOT NULL,
@@ -365,16 +368,12 @@ CREATE TABLE ci_oidc_jti_replay (
 
 CREATE INDEX idx_ci_oidc_jti_exp ON ci_oidc_jti_replay(expires_at);
 
--- 3. Extend api_tokens (Tier 6: 'ci' -> prefix 'tfc_ci_')
---    (Integrated directly into 0001_initial.sql on greenfield deployments, or migrated cleanly)
---    tier CHECK becomes: ('user', 'team', 'org', 'ci', 'exec', 'boot')
---    prefix CHECK includes: 'tfc_ci_'
---    Additional nullable columns on api_tokens:
+-- ci_scope_json already exists in 0001.
 ALTER TABLE api_tokens ADD COLUMN ci_trust_rule_id     TEXT REFERENCES github_oidc_trust_rules(id) ON DELETE SET NULL;
-ALTER TABLE api_tokens ADD COLUMN ci_scope_json        TEXT; -- {"projectId":"prj-...","workspaceId":"ws-...","maxPermission":"plan"}
+
 ALTER TABLE api_tokens ADD COLUMN actor_metadata_json  TEXT; -- {"github_actor":"alice","github_repo":"acme/infra","github_sha":"...","github_run_id":"...","github_workflow_ref":"...","github_event_name":"pull_request","github_ref":"refs/pull/42/merge","github_environment":null,"github_jti":"..."}
 
-CREATE INDEX idx_api_tokens_ci_exp ON api_tokens(expires_at) WHERE tier = 'ci' AND revoked_at IS NULL;
+CREATE INDEX idx_api_tokens_ci_exp ON api_tokens(expires_at) WHERE token_type = 'ci_oidc' AND revoked_at IS NULL;
 ```
 
 **Why `ci_oidc_jti_replay` stays strictly bounded (<1 MB):** GitHub OIDC tokens expire in 300 seconds. Every exchange transaction executes `DELETE FROM ci_oidc_jti_replay WHERE expires_at < ?now LIMIT 50` inside the same `first-primary` D1 batch as `INSERT INTO ci_oidc_jti_replay`, guaranteeing the table only ever holds JTIs from the last ~6 minutes.
@@ -386,251 +385,10 @@ CREATE INDEX idx_api_tokens_ci_exp ON api_tokens(expires_at) WHERE tier = 'ci' A
 All pattern matching uses our linear-time, non-RegExp glob matcher (`packages/domain/src/glob.ts`) so maliciously crafted claims or patterns can never cause ReDoS.
 
 **Key Security Rules Enforced Deterministically:**
-1. **`pull_request_target` Default Rejection:** GitHub's `pull_request_target` runs the base branch's workflow with elevated permissions while potentially checking out untrusted fork code. Any JWT with `event_name === "pull_request_target"` is **rejected unconditionally** unless the matching rule explicitly sets `allow_pull_request_target = true`, and even then is **hard-capped to `'plan'`** (never `'apply'`).
-2. **Hard Fork / Pull Request `apply` Prohibition:** GitHub Actions `pull_request` (and `pull_request_target`) events — including fork PRs (`refs/pull/*/merge`) — are **NEVER** eligible for `'apply'` permission, regardless of how broadly a rule was written. `apply` requires a trusted non-PR trigger (`push`, `merge_group`, `workflow_dispatch`, `release`, or `schedule`) matching the rule's `ref_pattern` (e.g., `refs/heads/main`) and optional `environment` (e.g., `production`).
-3. **Exact Environment Match When Required:** If `rule.environment !== null`, `claims.environment` MUST equal `rule.environment` verbatim (case-sensitive). If `rule.environment === null`, jobs both with and without an environment may match.
-4. **Deterministic Multi-Rule Resolution:** If multiple enabled rules match the JWT and cover the target `(projectId, workspaceId)`, we rank by **specificity** (exact `workspace_id` > `project_id` > org-wide; exact `environment` > wildcard; higher `max_permission` only after explicit target-scope match) and clamp the resulting permission to `min(matchedRule.maxPermission, requestedPermission, eventHardCeiling)`.
-
-```typescript
-// packages/oidc/src/github-trust-matcher.ts
-import { matchGlob } from "@terroir/domain/glob";
-import type { GitHubOidcClaims } from "./github-jwks.js";
-
-export type CiPermission = "read" | "plan" | "apply";
-
-const PERMISSION_RANK: Record<CiPermission, number> = {
-  read: 1,
-  plan: 2,
-  apply: 3,
-};
-
-export interface GitHubOidcTrustRule {
-  readonly id: string;
-  readonly name: string;
-  readonly repositoryPattern: string;     // e.g. "acme/infra-*"
-  readonly workflowRefPattern: string;    // e.g. "acme/.github/.github/workflows/terroir.yml@refs/heads/main"
-  readonly refPattern: string;            // e.g. "refs/heads/main" or "refs/pull/*/merge"
-  readonly environment: string | null;    // Exact match if non-null
-  readonly projectId: string | null;
-  readonly workspaceId: string | null;
-  readonly maxPermission: CiPermission;
-  readonly allowPullRequestTarget: boolean;
-  readonly tokenTtlSeconds: number;       // 60..3600
-  readonly enabled: boolean;
-}
-
-export interface TargetScope {
-  readonly projectId?: string;
-  readonly workspaceId?: string;
-}
-
-export interface MatchRequest {
-  readonly claims: GitHubOidcClaims;
-  readonly rules: readonly GitHubOidcTrustRule[];
-  readonly target?: TargetScope;
-  readonly requestedPermission?: CiPermission;
-  readonly requestedTtlSeconds?: number;
-}
-
-export interface MatchedCiGrant {
-  readonly ok: true;
-  readonly ruleId: string;
-  readonly ruleName: string;
-  readonly grantedPermission: CiPermission;
-  readonly effectiveScope: {
-    readonly projectId: string | null;
-    readonly workspaceId: string | null;
-  };
-  readonly ttlSeconds: number;
-  readonly actorMetadata: CiActorMetadata;
-}
-
-export interface CiActorMetadata {
-  readonly github_actor: string;
-  readonly github_repo: string;
-  readonly github_sha: string;
-  readonly github_run_id: string;
-  readonly github_workflow_ref: string;
-  readonly github_event_name: string;
-  readonly github_ref: string;
-  readonly github_environment: string | null;
-  readonly github_jti: string;
-}
-
-export type MatchResult =
-  | MatchedCiGrant
-  | { readonly ok: false; readonly reason: string };
-
-const PR_EVENTS = new Set([
-  "pull_request",
-  "pull_request_target",
-  "pull_request_review",
-  "pull_request_review_comment",
-]);
-
-function minPermission(a: CiPermission, b: CiPermission): CiPermission {
-  return PERMISSION_RANK[a] <= PERMISSION_RANK[b] ? a : b;
-}
-
-/**
- * Detects untrusted PR / fork execution contexts that MUST NEVER receive 'apply'.
- */
-function computeEventPermissionCeiling(claims: GitHubOidcClaims): CiPermission {
-  if (PR_EVENTS.has(claims.event_name)) {
-    return "plan";
-  }
-  if (claims.ref.startsWith("refs/pull/")) {
-    return "plan";
-  }
-  return "apply";
-}
-
-function ruleCoversTarget(rule: GitHubOidcTrustRule, target?: TargetScope): boolean {
-  if (!target?.workspaceId && !target?.projectId) {
-    return true;
-  }
-  if (rule.workspaceId !== null) {
-    return target.workspaceId === rule.workspaceId;
-  }
-  if (rule.projectId !== null) {
-    return target.projectId === rule.projectId;
-  }
-  // Org-wide rule (only valid for read/plan per DDL CHECK constraint)
-  return true;
-}
-
-function specificityScore(rule: GitHubOidcTrustRule): number {
-  let score = 0;
-  if (rule.workspaceId !== null) score += 100;
-  else if (rule.projectId !== null) score += 50;
-  if (rule.environment !== null) score += 20;
-  if (!rule.repositoryPattern.includes("*")) score += 10;
-  if (!rule.workflowRefPattern.includes("*")) score += 10;
-  if (!rule.refPattern.includes("*")) score += 5;
-  return score;
-}
-
-/**
- * Pure deterministic claim matcher & least-privilege ceiling evaluator.
- */
-export function evaluateGitHubOidcTrust(req: MatchRequest): MatchResult {
-  const { claims, rules, target, requestedPermission, requestedTtlSeconds } = req;
-  const eventCeiling = computeEventPermissionCeiling(claims);
-
-  // Explicit early block: caller explicitly asked for 'apply' from a PR / fork context
-  if (requestedPermission === "apply" && eventCeiling !== "apply") {
-    return { ok: false, reason: "apply_forbidden_on_pull_request_or_fork" };
-  }
-
-  const candidates: Array<{
-    rule: GitHubOidcTrustRule;
-    effectivePermission: CiPermission;
-    score: number;
-  }> = [];
-
-  for (const rule of rules) {
-    if (!rule.enabled) continue;
-
-    // 1. Explicit opt-in gate for pull_request_target footgun
-    if (claims.event_name === "pull_request_target" && !rule.allowPullRequestTarget) {
-      continue;
-    }
-
-    // 2. Repository glob match (case-insensitive per GitHub repo naming)
-    if (!matchGlob(rule.repositoryPattern.toLowerCase(), claims.repository.toLowerCase())) {
-      continue;
-    }
-
-    // 3. Executed workflow ref pinning (uses job_workflow_ref, NOT caller workflow_ref!)
-    if (!matchGlob(rule.workflowRefPattern, claims.job_workflow_ref)) {
-      continue;
-    }
-
-    // 4. Git ref glob match (e.g. refs/heads/main, refs/pull/*/merge, refs/tags/v*)
-    if (!matchGlob(rule.refPattern, claims.ref)) {
-      continue;
-    }
-
-    // 5. Exact GitHub Environment match when configured on the rule
-    if (rule.environment !== null && claims.environment !== rule.environment) {
-      continue;
-    }
-
-    // 6. Project / Workspace scope containment
-    if (!ruleCoversTarget(rule, target)) {
-      continue;
-    }
-
-    // 7. Compute least-privilege permission ceiling
-    let effectivePermission = minPermission(rule.maxPermission, eventCeiling);
-    if (requestedPermission) {
-      if (PERMISSION_RANK[effectivePermission] < PERMISSION_RANK[requestedPermission]) {
-        // This rule cannot satisfy the caller's requested permission
-        continue;
-      }
-      effectivePermission = minPermission(effectivePermission, requestedPermission);
-    }
-
-    candidates.push({
-      rule,
-      effectivePermission,
-      score: specificityScore(rule),
-    });
-  }
-
-  if (candidates.length === 0) {
-    return {
-      ok: false,
-      reason:
-        claims.event_name === "pull_request_target"
-          ? "pull_request_target_rejected"
-          : "no_matching_trust_rule",
-    };
-  }
-
-  // Deterministic tie-break: highest specificity -> highest permitted ceiling -> lexical rule.id
-  candidates.sort((a, b) => {
-    if (b.score !== a.score) return b.score - a.score;
-    const permDiff = PERMISSION_RANK[b.effectivePermission] - PERMISSION_RANK[a.effectivePermission];
-    if (permDiff !== 0) return permDiff;
-    return a.rule.id.localeCompare(b.rule.id);
-  });
-
-  const best = candidates[0]!;
-  const maxRuleTtl = Math.min(Math.max(best.rule.tokenTtlSeconds, 60), 3600);
-  const ttlSeconds =
-    requestedTtlSeconds !== undefined
-      ? Math.min(Math.max(Math.floor(requestedTtlSeconds), 60), maxRuleTtl)
-      : maxRuleTtl;
-
-  // Narrow minted token scope to the requested workspace when provided (least privilege!)
-  const effectiveWorkspaceId = target?.workspaceId ?? best.rule.workspaceId;
-  const effectiveProjectId = target?.projectId ?? best.rule.projectId;
-
-  return {
-    ok: true,
-    ruleId: best.rule.id,
-    ruleName: best.rule.name,
-    grantedPermission: best.effectivePermission,
-    effectiveScope: {
-      projectId: effectiveProjectId,
-      workspaceId: effectiveWorkspaceId,
-    },
-    ttlSeconds,
-    actorMetadata: {
-      github_actor: claims.actor,
-      github_repo: claims.repository,
-      github_sha: claims.sha,
-      github_run_id: claims.run_id,
-      github_workflow_ref: claims.job_workflow_ref,
-      github_event_name: claims.event_name,
-      github_ref: claims.ref,
-      github_environment: claims.environment ?? null,
-      github_jti: claims.jti,
-    },
-  };
-}
-```
+1. Require a verified repository/owner, subject, audience, workflow, event, ref and explicit target. Resolve workspace and project from authoritative data. Require configured events, exact environment when set, and anchored patterns. For reusable workflows check `job_workflow_ref` and caller identity. For direct calls use `workflow_ref`. Do not trust an Action input as proof of origin.
+2. Reject unknown events. PRs, PR refs and merge groups never receive apply or queue. Deny `pull_request_target` unless explicitly enabled and cap it at plan. Only explicitly allowed non-PR events can queue or apply. The default is push to protected main.
+3. Match scope and conditions without using the requested permission. Rank exact workspace before project before organization, then environment and exact workflow/ref. Deny equal-specificity conflicts. Check requested capabilities against the winning rule and event ceiling. Deny excess authority with no fallback. Treat queue and speculative grants separately.
+4. Validate integer TTL, clamp to the configured ceiling and 900 seconds. Consume JTI and issue in one primary transaction. Recheck the live rule on every use. Apply [09](09-implementation-contracts.md) for bootstrap, handoff, and repository admin responsibilities.
 
 ### 2.6 RBAC Integration for Tier 6 `tfc_ci_` Tokens (`packages/rbac`)
 
@@ -641,6 +399,7 @@ When a request arrives on `/api/v2/*` with `Authorization: Bearer tfc_ci_...`:
    - **Permission Ceiling Map:**
      - `read`: `read_workspace`, `read_runs`, `read_state_outputs` (non-sensitive), `read_variables` (metadata/non-sensitive).
      - `plan`: All `read` + create **speculative** configuration versions (`speculative: true`), create **speculative / plan-only** runs (`plan-only: true` or `speculative: true`), cancel own speculative runs, read plan logs & redacted plan JSON. **Explicitly denied:** non-speculative runs, `actions/apply`, `actions/lock`, `actions/unlock`, `actions/force-unlock`, state writes.
+     - `queue`: create one non-speculative CV and a manual, non-destroy run only. No confirmation or auto-apply.
      - `apply`: All `plan` + create non-speculative configuration versions, create mutating runs (including `is-destroy: true` if workspace allows destroy), confirm/discard/cancel runs (`actions/apply`, `actions/discard`, `actions/cancel`), read outputs after apply.
    - **Permanent Denials for ALL `tfc_ci_` Tokens (Even `apply`):**
      - Cannot create, list, or revoke API tokens (`403`).
@@ -652,9 +411,9 @@ When a request arrives on `/api/v2/*` with `Authorization: Bearer tfc_ci_...`:
 
 ## 3. First-Party GitHub Action Suite (`actions/terroir-auth/` & `actions/terroir-run/`)
 
-Both actions live directly inside our `pnpm` monorepo and are bundled with **`rolldown`** into single-file ESM entrypoints (`dist/index.mjs`, `dist/post.mjs`) targeting **Node 22 (`using: 'node22'`)**.
+Both actions live directly inside our `pnpm` monorepo and are bundled with **`rolldown`** into single-file ESM entrypoints (`dist/index.mjs`, `dist/post.mjs`) targeting **Node 24 (`using: 'node24'`)**.
 
-- **Why Node 22 bundled JS instead of Docker Actions:** Zero container pull/build latency (**<150 ms** cold start vs. 15–45s for Docker actions), runs identically on `ubuntu-latest`, `macos-latest`, `windows-latest`, and self-hosted runners without Docker-in-Docker.
+- **Why Node 24 bundled JS instead of Docker Actions:** Zero container pull/build latency (**<150 ms** cold start vs. 15–45s for Docker actions), runs identically on `ubuntu-latest`, `macos-latest`, `windows-latest`, and self-hosted runners without Docker-in-Docker.
 - **Monorepo Layout:**
   ```text
   actions/
@@ -698,7 +457,7 @@ inputs:
     required: false
     default: "plan"
   token-ttl:
-    description: "Requested token TTL in seconds (60..3600, clamped by server trust rule)"
+    description: "Requested token TTL in seconds (60..900, clamped by server trust rule)"
     required: false
     default: "900"
   export-tf-token:
@@ -723,7 +482,7 @@ outputs:
   tf-token-env-var:
     description: "Name of the exported TF_TOKEN_* environment variable (e.g. TF_TOKEN_tf_acme_internal)"
 runs:
-  using: "node22"
+  using: "node24"
   main: "dist/index.mjs"
 ```
 
@@ -732,7 +491,7 @@ runs:
 1. Calls `core.getIDToken("https://" + hostname)` (requires `permissions: { id-token: write }`).
 2. `POST https://<hostname>/api/v1/ci/token-exchange` (attaching optional `CF-Access-Client-Id` / `CF-Access-Client-Secret` if configured).
 3. Immediately masks the returned `token` via **`core.setSecret(data.token)`** before touching any output or environment variable.
-4. Sanitizes `hostname` per HashiCorp's official `TF_TOKEN_` convention (`hostname.toLowerCase().replace(/[^a-z0-9]/g, "_")` -> `TF_TOKEN_tf_acme_internal`) and calls `core.exportVariable(envVarName, data.token)` when `export-tf-token: "true"`.
+4. Sanitizes `hostname` per HashiCorp's official `TF_TOKEN_` convention (`hostname.toLowerCase().replaceAll("-", "__").replaceAll(".", "_")` -> `TF_TOKEN_tf_acme_internal`) and calls `core.exportVariable(envVarName, data.token)` when `export-tf-token: "true"`.
 
 ```yaml
 - uses: acme/terroir/actions/terroir-auth@v1
@@ -813,7 +572,7 @@ inputs:
     description: "Custom run message (auto-enriched with commit SHA, PR#, actor, and workflow run URL)"
     required: false
   token-ttl:
-    description: "Requested OIDC-exchanged token TTL in seconds (60..3600)"
+    description: "Requested OIDC-exchanged token TTL in seconds (60..900)"
     required: false
     default: "900"
   github-token:
@@ -850,7 +609,7 @@ outputs:
     description: "JSON map of non-sensitive workspace outputs after apply (sensitive values redacted to null)"
 
 runs:
-  using: "node22"
+  using: "node24"
   main: "dist/index.mjs"
   post: "dist/post.mjs"
 ```
@@ -864,7 +623,7 @@ Every HTTP call after Step 1 attaches `Authorization: Bearer <tfc_ci_token>`, `C
 ##### Step 1 — Exchange GitHub OIDC JWT
 - Derive required permission from `mode`:
   - `speculative-plan` or `plan` -> `permission: "plan"`
-  - `apply` or `destroy` -> `permission: "apply"`
+  - Manual merge handoff -> `permission: "queue"`. Explicit auto-apply or destroy requires `apply`.
 - Call `core.getIDToken("https://" + hostname)` -> `POST /api/v1/ci/token-exchange` with `{ jwt, organization, workspace, permission, ttl_seconds }`.
 - Call **`core.setSecret(token)`** immediately.
 - *(Security detail: We NEVER write the `tfc_ci_` Bearer token to `core.saveState()`! If `post.ts` needs to cancel an interrupted run, `post.ts` mints a fresh 60-second `plan`-scoped OIDC token directly via `core.getIDToken()`, keeping credentials completely off the runner filesystem.)*
@@ -876,9 +635,9 @@ Every HTTP call after Step 1 attaches `Authorization: Bearer <tfc_ci_token>`, `C
 ##### Step 3 — Deterministic `.tar.gz` Packaging & Configuration Version Upload
 1. **Deterministic Tarball Builder (`actions/shared/src/tarball.ts`):**
    - Walks `working-directory` (or repo root when `workspace.working-directory` is set so sibling `../modules` remain accessible; warns clearly if `working-directory` is outside repo root).
-   - Evaluates **`.terraformignore`** rules (matching HashiCorp's `go-slug` semantics) and unconditionally excludes `.git/`, `.terraform/`, `.terraform.lock.hcl`? *(Note: **PRESERVE `.terraform.lock.hcl`** so provider checksums are honored by Terraform `>1.17`!)* — excludes `.git/`, `.terraform/`, `*.tfstate`, `*.tfstate.*`, and `crash.log`.
+   - Evaluates **`.terraformignore`** rules (matching HashiCorp's `go-slug` semantics) and unconditionally excludes `.git/`, `.terraform/`, `.terraform.lock.hcl`? *(Note: **PRESERVE `.terraform.lock.hcl`** so provider checksums are honored by Terraform `>=1.17.3`!)* — excludes `.git/`, `.terraform/`, `*.tfstate`, `*.tfstate.*`, and `crash.log`.
    - Sorts entries lexicographically, normalizes `mtime = 0`, `uid = 0`, `gid = 0`, and compresses with gzip (`level: 6`, `mtime: 0`) for reproducible SHA-256 digests.
-   - Enforces a local pre-flight cap of **`250 MiB`** matching our server's `413` limit.
+   - Enforces a local pre-flight cap of **`95 MiB`** matching our server's `413` limit.
 2. **Create Configuration Version (`POST /api/v2/workspaces/:wsId/configuration-versions`):**
    ```json
    {
@@ -892,7 +651,7 @@ Every HTTP call after Step 1 attaches `Authorization: Bearer <tfc_ci_token>`, `C
      }
    }
    ```
-   *(Set `speculative: true` ONLY for `mode === "speculative-plan"`; set `speculative: false` for `plan`, `apply`, and `destroy` so non-speculative applies can later promote or commit `latest_committed_cv_id` for `DriftWorkflow`!)*
+   Use speculative versions for both plan modes. Manual queue, apply and destroy require non-speculative versions.
 3. **Upload Tarball (`PUT <upload-url>`):**
    - Sends raw `.tar.gz` bytes to the returned `/signed/{sig}.{exp}/configuration-versions/:cvId/upload` URL with `Content-Type: application/octet-stream` and **explicitly NO `Authorization` header** (matching `go-tfe` quirk #6 in Doc 03 §5.2).
    - Polls `GET /api/v2/configuration-versions/:cvId` until `status === "uploaded"`.
@@ -924,7 +683,7 @@ Every HTTP call after Step 1 attaches `Authorization: Bearer <tfc_ci_token>`, `C
 - Re-polls `GET /api/v2/runs/:runId?include=plan` until `run.attributes.status` reaches a post-plan state (`planned`, `planned_and_finished`, `errored`, `canceled`). *(Because `RunDO` holds `plan.status = "running"` until `is_confirmable = true`, the Confirmation Checkpoint Race Guard works seamlessly for the Action just as it does for stock Terraform CLI!)*
 
 ##### Step 6 — Structured Redacted Plan Summary Parsing
-- Fetches `GET /api/v2/plans/:planId/json-output-redacted` (falling back to `/json-output` or `plan.attributes` counts if the plan errored before generating JSON).
+- Read sanitized plan results or counts only. Never fall back to raw plan JSON for a PR.
 - Computes exact counts across `resource_changes[]`:
   - `actions = ["create"]` -> `add-count++`
   - `actions = ["update"]` -> `change-count++`
@@ -982,8 +741,7 @@ Every HTTP call after Step 1 attaches `Authorization: Bearer <tfc_ci_token>`, `C
 | :--- | :--- |
 | **`mode: speculative-plan`** or **`mode: plan`** | Run finishes at `planned_and_finished` (or `errored`). Sets all outputs, marks `run_terminal = "true"`, exits `0` (or `1` on plan error). |
 | **`mode: apply` / `destroy`** + **`auto-approve: true`** | If `!hasChanges` -> run already reached `planned_and_finished`, exits `0`. If `hasChanges` -> calls **`POST /api/v2/runs/:runId/actions/apply`** with `{ comment: "Approved via GitHub Actions (<workflow_ref>, env=<environment>, actor=<actor>)" }` -> streams apply logs (`GET /signed/.../applies/:applyId/logs?offset=&limit=`, stripping `STX`, 3-line preamble, and `ETX`) -> fetches **`GET /api/v2/workspaces/:wsId/current-state-version-outputs`** -> masks any `sensitive: true` values to `null` and exports `outputs-json`! |
-| **`mode: apply` / `destroy`** + **`auto-approve: false`** + **`wait: false`** | Run stays paused cleanly in `planned` (`step.waitForEvent("run_decision")` in `RunWorkflow` at zero compute cost). Action appends an **"Awaiting Approval in terroir"** callout + deep link to `$GITHUB_STEP_SUMMARY` & Check Run (`conclusion: "action_required"`), marks `run_terminal = "true"` (so `post.ts` does **not** cancel the parked run!), and exits `0`. |
-| **`mode: apply` / `destroy`** + **`auto-approve: false`** + **`wait: true`** | Emits the approval link in logs & Check Run, then polls `GET /api/v2/runs/:runId?include=apply` until a human approves (streams apply logs + outputs) or discards/cancels (exits `1`) — capped by the GitHub Actions job timeout and token refresh via a fresh OIDC exchange if waiting >12 minutes! |
+| Manual approval including bootstrap | Report plan and link, mark handed off, exit without cancellation. Approval and apply occur in Terroir. |
 
 ##### Step 9 — Explicit Cancellation Hook (`src/post.ts` & `SIGINT`/`SIGTERM`)
 
@@ -1074,6 +832,7 @@ module "terroir_org" {
       repository_pattern   = "acme/infra-network"
       workflow_ref_pattern = "acme/.github/.github/workflows/terroir-reusable.yml@refs/heads/main"
       ref_pattern          = "refs/pull/*/merge"
+      events               = ["pull_request"]
       environment          = null
       project              = "core-networking"
       workspace            = null # Covers all workspaces in core-networking for PR plans
@@ -1086,34 +845,24 @@ module "terroir_org" {
       repository_pattern   = "acme/infra-network"
       workflow_ref_pattern = "acme/.github/.github/workflows/terroir-reusable.yml@refs/heads/main"
       ref_pattern          = "refs/heads/main"
+      events               = ["push"]
       environment          = "production" # Requires GitHub Environment protection rules / reviewers
       project              = "core-networking"
       workspace            = "prod-us-east-1"
       max_permission       = "apply"
-      token_ttl_seconds    = 1800
-    }
-
-    # 3. Self-hosting bootstrap repo: PR plans + main apply with Web UI / Environment approval
-    "platform-bootstrap-pr-plan" = {
-      repository_pattern   = "acme/tf-platform"
-      workflow_ref_pattern = "acme/tf-platform/.github/workflows/platform.yml@refs/pull/*/merge"
-      ref_pattern          = "refs/pull/*/merge"
-      environment          = null
-      project              = "platform-bootstrap"
-      workspace            = "platform-bootstrap"
-      max_permission       = "plan"
       token_ttl_seconds    = 900
     }
 
-    "platform-bootstrap-main-apply" = {
+    # 3. Bootstrap has no speculative or automatic apply grant.
+    "platform-bootstrap-main" = {
       repository_pattern   = "acme/tf-platform"
       workflow_ref_pattern = "acme/tf-platform/.github/workflows/platform.yml@refs/heads/main"
+      events               = ["push"]
       ref_pattern          = "refs/heads/main"
-      environment          = "terroir-platform-prod"
+      events               = ["push"]
       project              = "platform-bootstrap"
       workspace            = "platform-bootstrap"
-      max_permission       = "apply"
-      token_ttl_seconds    = 1800
+      max_permission       = "queue"
     }
   }
 }
@@ -1127,6 +876,7 @@ module "terroir_org" {
 variable "github_oidc_trust_rules" {
   description = "Declarative GitHub Actions inbound OIDC trust rules synced to terroir D1."
   type = map(object({
+    events                    = set(string)
     repository_pattern        = string
     workflow_ref_pattern      = string
     ref_pattern               = string
@@ -1143,12 +893,12 @@ variable "github_oidc_trust_rules" {
   validation {
     condition = alltrue([
       for k, r in var.github_oidc_trust_rules :
-      contains(["read", "plan", "apply"], r.max_permission) &&
-      r.token_ttl_seconds >= 60 && r.token_ttl_seconds <= 3600 &&
+      contains(["read", "plan", "queue", "apply"], r.max_permission) &&
+      r.token_ttl_seconds >= 60 && r.token_ttl_seconds <= 900 &&
       (r.max_permission != "apply" || r.project != null || r.workspace != null) &&
       !(r.max_permission == "apply" && r.allow_pull_request_target)
     ])
-    error_message = "Each trust rule must use max_permission in [read, plan, apply], TTL 60..3600, scope 'apply' to a project or workspace, and never combine 'apply' with allow_pull_request_target."
+    error_message = "Each trust rule must use max_permission in [read, plan, apply], TTL 60..900, scope 'apply' to a project or workspace, and never combine 'apply' with allow_pull_request_target."
   }
 }
 
@@ -1168,6 +918,7 @@ resource "restapi_object" "github_oidc_trust_rule" {
 
   data = jsonencode({
     name                      = each.key
+    events                    = sort(tolist(each.value.events))
     repository_pattern        = each.value.repository_pattern
     workflow_ref_pattern      = each.value.workflow_ref_pattern
     ref_pattern               = each.value.ref_pattern
@@ -1195,7 +946,7 @@ While most organizations declare `github_oidc_trust_rules` in Terraform (`bootst
    - Lists all rules scoped directly to the workspace (`Scope: This workspace`) alongside inherited rules from its parent Project (`Scope: Inherited from <project>`) and Organization (`Scope: Organization-wide`, `read`/`plan` only).
    - Displays a subtle **`IaC-Managed`** badge on rules created by Terraform (`managed_by_iac = 1`) and lets admins toggle `enabled`, edit workspace-scoped rules, or remove non-IaC rules without leaving the workspace.
 2. **`+ Allow Caller` Form with Live Claim Match Preview:**
-   - Clean form inputs for **Rule Name**, **Repository Pattern** (e.g., `acme/infra-network`), **Workflow Reference** (e.g., `acme/.github/.github/workflows/terroir-reusable.yml@refs/heads/main`), **Branch / Ref Pattern** (`refs/pull/*/merge` or `refs/heads/main`), optional **GitHub Environment** (e.g., `production`), **Max Permission** (`read` | `plan` | `apply`), and **Token TTL** (`60–3600s`, default `900s`).
+   - Clean form inputs for **Rule Name**, **Repository Pattern** (e.g., `acme/infra-network`), **Workflow Reference** (e.g., `acme/.github/.github/workflows/terroir-reusable.yml@refs/heads/main`), **Branch / Ref Pattern** (`refs/pull/*/merge` or `refs/heads/main`), optional **GitHub Environment** (e.g., `production`), **Max Permission** (`read` | `plan` | `apply`), and **Token TTL** (`60–900s`, default `900s`).
    - As the operator types patterns, a client-side live preview evaluates sample PR and `main` claims using the exact same pure glob logic from `packages/oidc` and warns immediately if a configuration is overly permissive (e.g., `apply` without an `environment` or wildcard `workflow_ref_pattern`).
 3. **"Test OIDC Claims" Dry-Run Simulator (`POST /api/v1/ci/trust-rules/test`):**
    - Allows Workspace Admins and Org Admins to simulate arbitrary GitHub Actions JWT claims **before** pushing a workflow file or opening a PR.
@@ -1209,7 +960,7 @@ While most organizations declare `github_oidc_trust_rules` in Terraform (`bootst
 {
   "workspace_id": "ws-01J...",
   "requested_permission": "apply",
-  "requested_ttl_seconds": 1800,
+  "requested_ttl_seconds": 900,
   "claims": {
     "repository": "acme/infra-network",
     "job_workflow_ref": "acme/.github/.github/workflows/terroir-reusable.yml@refs/heads/main",
@@ -1224,7 +975,7 @@ While most organizations declare `github_oidc_trust_rules` in Terraform (`bootst
 {
   "matched": true,
   "granted_permission": "apply",
-  "effective_ttl_seconds": 1800,
+  "effective_ttl_seconds": 900,
   "matched_rule": {
     "id": "ghoidc-01JFK8...",
     "name": "core-networking-prod-apply",
@@ -1295,7 +1046,7 @@ jobs:
 
       - uses: hashicorp/setup-terraform@v3
         with:
-          terraform_version: "1.17.2"
+          terraform_version: "1.17.3"
           terraform_wrapper: false
 
       - name: Check Terraform formatting
@@ -1384,6 +1135,11 @@ concurrency:
 
 jobs:
   prod-us-east-1:
+    permissions:
+      contents: read
+      id-token: write
+      checks: write
+      pull-requests: write
     uses: acme/.github/.github/workflows/terroir-reusable.yml@main
     with:
       workspace: prod-us-east-1
@@ -1401,7 +1157,7 @@ jobs:
 | **2. Fork PR Secret Exfiltration or Unauthorized Apply** | External contributor opens a fork PR modifying Terraform config (e.g., `external` data source) attempting to mutate cloud state or read apply credentials. | 1. GitHub Actions denies `id-token: write` to fork PRs by default.<br>2. Even if enabled on an internal fork, `terroir` **hard-blocks `'apply'`** on all `pull_request` / `refs/pull/*` events.<br>3. `terroir`'s outbound cloud OIDC (Doc 07 §3.5) enforces split `run_phase:plan` (read-only IAM role) vs `run_phase:apply` (write IAM role), so speculative plans can never assume write cloud roles. |
 | **3. Malicious PR Workflow Edit Escalating to `apply`** | Attacker with branch write access edits `.github/workflows/deploy.yml` on a feature branch to call `mode: apply` directly. | Trust rules match **`job_workflow_ref`** (not just `repository` or `workflow_ref`), pinned to an immutable org reusable workflow (`acme/.github/.github/workflows/terroir-reusable.yml@refs/heads/main`) AND `ref_pattern = "refs/heads/main"` AND `environment = "production"` (protected by GitHub branch rules & required reviewers). |
 | **4. Leaked OIDC JWT Replay** | Attacker intercepts a 5-minute GitHub OIDC JWT from network/runner logs and replays it to mint additional `tfc_ci_` tokens. | Every successful exchange atomically inserts `claims.jti` into D1 `ci_oidc_jti_replay` (`first-primary` `PRIMARY KEY`); any replay fails immediately with **`409 Conflict` (`jti_replayed`)** and emits a high-severity `AuditSinkDO` security alert event. |
-| **5. Runner Log or `GITHUB_STATE` Token Leakage** | Exchanged `tfc_ci_` token accidentally printed in logs or read by a subsequent untrusted step from runner disk (`GITHUB_STATE`). | 1. Both actions invoke **`core.setSecret(token)`** immediately upon receipt.<br>2. `terroir-run` **never writes tokens to `GITHUB_STATE`** (`post.ts` mints a fresh 60s token only if cleanup is needed).<br>3. Default token TTL is **900s (15 min)** (hard max `3600s`) and scoped to a single workspace (`ws-*`) whenever `workspace` is passed. |
+| **5. Runner Log or `GITHUB_STATE` Token Leakage** | Exchanged `tfc_ci_` token accidentally printed in logs or read by a subsequent untrusted step from runner disk (`GITHUB_STATE`). | 1. Both actions invoke **`core.setSecret(token)`** immediately upon receipt.<br>2. `terroir-run` **never writes tokens to `GITHUB_STATE`** (`post.ts` mints a fresh 60s token only if cleanup is needed).<br>3. Default token TTL is **900s (15 min)** (hard max `900s`) and scoped to a single workspace (`ws-*`) whenever `workspace` is passed. |
 | **6. Compromised CI Token Lateral Movement** | Compromised job attempts to escalate from `tfc_ci_` to org admin, mint long-lived user/team tokens, alter RBAC, or force-unlock another workspace. | `packages/rbac` hard-forbids ALL `tfc_ci_` tokens from minting/revoking tokens, editing RBAC/trust rules/OIDC config, calling `force-unlock`/`force-cancel`, or accessing any workspace outside `ci_scope_json`. |
 | **7. JWKS `kid`-Spray DoS Against Worker** | Attacker floods `/api/v1/ci/token-exchange` with forged JWTs containing random `kid` values to force outbound fetches to GitHub JWKS. | Isolate-level single-flight refresh guard limits forced JWKS refreshes to **at most 1 per 30 seconds per isolate**; unknown `kid`s during cooldown fail immediately in <1 ms with `401 Unauthorized` without hitting GitHub or D1. |
 | **8. `alg: none` / Key-Confusion / Clock-Skew Bypass** | Attacker crafts unsigned JWT or replays an expired JWT. | Pure WebCrypto verifier strictly requires `header.alg === "RS256"`, exact `iss === "https://token.actions.githubusercontent.com"`, exact `aud === "https://<hostname>"`, and `exp`/`nbf` skew `<= 30s`. |
@@ -1423,7 +1179,7 @@ Runs in milliseconds under Vitest (pure Node/WebCrypto, verifying zero Cloudflar
   - `environment` exact-match enforcement (`null` matches any; `"production"` rejects missing or `"staging"`).
   - `pull_request_target` rejected by default; when explicitly opted in, still hard-capped to `'plan'`.
   - `pull_request` & `refs/pull/42/merge` unconditionally denied `'apply'` even if a misconfigured rule has `max_permission = 'apply'`.
-  - Multi-rule specificity tie-breaking & workspace down-scoping + TTL clamping (`min(requested, rule.ttl, 3600)`).
+  - Multi-rule specificity tie-breaking & workspace down-scoping + TTL clamping (`min(requested, rule.ttl, 900)`).
   - ReDoS resilience check against pathological glob inputs (`a*a*a*...b`).
 
 ### 6.2 Tier 1B — `workerd` Integration Tests (`apps/control-plane/test/github-oidc-exchange.test.ts`)
@@ -1442,7 +1198,7 @@ Runs inside real `workerd` via `@cloudflare/vitest-pool-workers` with D1 migrati
 
 ### 6.3 Tier 2 — Real Action End-to-End Test Harness (`tests/e2e/github-actions-e2e.test.ts`)
 
-Boots the real bundled `actions/terroir-auth/dist/index.mjs`, `actions/terroir-run/dist/index.mjs`, and `actions/terroir-run/dist/post.mjs` as child Node 22 processes against a live local `terroir` `workerd` instance:
+Boots the real bundled `actions/terroir-auth/dist/index.mjs`, `actions/terroir-run/dist/index.mjs`, and `actions/terroir-run/dist/post.mjs` as child Node 24 processes against a live local `terroir` `workerd` instance:
 
 ```mermaid
 flowchart LR

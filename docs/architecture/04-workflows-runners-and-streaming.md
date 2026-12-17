@@ -1,5 +1,7 @@
 # 04 — Workflows, Ephemeral Runners & Unified Log Streaming
 
+> [Implementation contracts](09-implementation-contracts.md) govern v1 scope, defaults and safety checks. [Stock client behavior](../research/terraform-client-contract.md) governs the wire protocol.
+
 **Status:** v1.0 Engineering Design  
 **Target Primitives:** Cloudflare Workflows (`WorkflowEntrypoint`), Cloudflare Containers (`@cloudflare/containers`), 7 SQLite Durable Objects (`ProjectDO`, `WorkspaceDO`, `RunDO`, `VariableSetDO`, `RunnerDO`, `OrgHubDO`, `AuditSinkDO`), Cloudflare R2, Secrets Store  
 **Cross-References:** [03-tfc-api-and-webhooks.md](./03-tfc-api-and-webhooks.md) · [08-github-actions-and-inbound-oidc.md](./08-github-actions-and-inbound-oidc.md) · [PRD v1.0](../product/prd-1.0.md) · [Cloudflare Primitives](../research/cloudflare-primitives.md)
@@ -106,7 +108,7 @@ export interface PhaseExecutionSpec {
   readonly projectId: string;
   readonly projectName: string;
   readonly organizationName: string;
-  readonly terraformVersion: string;     // >1.17, e.g. "1.17.2"
+  readonly terraformVersion: string;     // >1.17, e.g. "1.17.3"
   readonly instanceTier: RunnerInstanceTier;
   readonly configVersionR2Key: string;
   readonly currentStateRef: {
@@ -199,7 +201,7 @@ export interface RunnerProvider {
 
 ### 3.1 `cloudflare.config.ts` Container Declaration
 
-Using `@cloudflare/config` (`cf` CLI v1.1+) with **`schedulingPolicy: "durable-object"`**, `terroir` builds and deploys **ONE single lean runner container image** (`containers/tf-runner/Dockerfile`). Instead of maintaining a static multi-image map (`tf-1.17`, `tf-1.18`, ...) that requires Docker rebuilds and `cf deploy` for every patch release, `RunnerDO` dynamically selects the workspace's `instanceType` (`standard-1` .. `standard-4`) and passes the workspace's pinned `terraform_version` (`>1.17`, e.g., `1.17.2`, `1.18.0`) to `runner-daemon` on startup:
+Using `@cloudflare/config` (`cf` CLI v1.1+) with **`schedulingPolicy: "durable-object"`**, `terroir` builds and deploys **ONE single lean runner container image** (`containers/tf-runner/Dockerfile`). Instead of maintaining a static multi-image map (`tf-1.17`, `tf-1.18`, ...) that requires Docker rebuilds and `cf deploy` for every patch release, `RunnerDO` dynamically selects the workspace's `instanceType` (`standard-1` .. `standard-4`) and passes the workspace's pinned `terraform_version` (`>=1.17.3`, e.g., `1.17.3`, `1.18.0`) to `runner-daemon` on startup:
 
 ```typescript
 // cloudflare.config.ts (excerpt)
@@ -209,7 +211,7 @@ export const tfRunner = defineContainer({
   name: "terroir-runner",
   schedulingPolicy: "durable-object",
   observability: { enabled: true },
-  dockerfile: "./containers/tf-runner/Dockerfile",
+  images: { runner: { dockerfile: "./containers/tf-runner/Dockerfile" } },
 });
 
 // Inside worker.exports:
@@ -230,7 +232,7 @@ cf deploy --mode production \
 # syntax=docker/dockerfile:1
 # Optional: pre-bake read-only filesystem mirror for common org providers (AWS, GCP, Cloudflare, GitHub, Random)
 FROM --platform=linux/amd64 alpine:3.21 AS provider-mirror
-ARG MIRROR_TF_VERSION=1.17.2
+ARG MIRROR_TF_VERSION=1.17.3
 RUN apk add --no-cache curl unzip \
   && curl -fsSL "https://releases.hashicorp.com/terraform/${MIRROR_TF_VERSION}/terraform_${MIRROR_TF_VERSION}_linux_amd64.zip" -o /tmp/tf.zip \
   && unzip /tmp/tf.zip -d /tmp/bin && chmod 0755 /tmp/bin/terraform
@@ -267,7 +269,7 @@ ENTRYPOINT ["/usr/local/bin/runner-daemon"]
 #### Startup Terraform Installation, Integrity Verification & Cold-Start Tradeoff
 
 On every phase startup (`POST http://container/execute`), before running `terraform init`:
-1. **Strict Version Guard:** `runner-daemon` validates `spec.terraformVersion` against strict semver (`>1.17`, e.g., `1.17.2`, `1.18.0`; rejects path traversal or `<1.17` versions).
+1. **Strict Version Guard:** `runner-daemon` validates `spec.terraformVersion` against strict semver (`>=1.17.3`, e.g., `1.17.3`, `1.18.0`; rejects path traversal or `<1.17` versions).
 2. **Trusted Download (HashiCorp Releases or Optional R2 Binary Cache):**
    - By default, downloads `terraform_<ver>_linux_amd64.zip`, `terraform_<ver>_SHA256SUMS`, and `terraform_<ver>_SHA256SUMS.sig` from HashiCorp's trusted release repository (`https://releases.hashicorp.com/terraform/<ver>/...`) or a configured trusted mirror URL.
    - **Optional R2 Binary Cache (`ARTIFACTS_BUCKET`):** When enabled, `RunnerDO` passes a short-lived signed Worker relay URL pointing to `ARTIFACTS_BUCKET` (`tf-binaries/<ver>/terraform_<ver>_linux_amd64.zip`, populated lazily on first fetch by the control plane) so the container pulls from Cloudflare's edge network with zero R2 credentials inside the microVM.
@@ -275,7 +277,7 @@ On every phase startup (`POST http://container/execute`), before running `terraf
    - The detached GPG signature (`terraform_<ver>_SHA256SUMS.sig`) against the read-only baked HashiCorp release signing keyring (`/opt/tf/hashicorp.gpg`), AND
    - The SHA-256 digest of `terraform_<ver>_linux_amd64.zip` against the verified `terraform_<ver>_SHA256SUMS` manifest.
    - Any checksum or signature mismatch aborts the phase immediately (`infra_error`) without unpacking or executing the binary.
-4. **Explicit Tradeoff:** Installing Terraform on startup adds **~1–3 seconds** to phase cold start (mitigated to sub-second when the optional R2 binary cache in `ARTIFACTS_BUCKET` is enabled), in exchange for **maximum version flexibility**: workspaces can pin or upgrade to any Terraform `>1.17` release immediately with **zero container image rebuilds and zero `cf deploy` rollouts**.
+4. **Explicit Tradeoff:** Installing Terraform on startup adds **~1–3 seconds** to phase cold start (mitigated to sub-second when the optional R2 binary cache in `ARTIFACTS_BUCKET` is enabled), in exchange for **maximum version flexibility**: workspaces can pin or upgrade to any Terraform `>=1.17.3` release immediately with **zero container image rebuilds and zero `cf deploy` rollouts**.
 - **Baseline Sizing:** Default `instanceType` is **`standard-1`** (`0.5 vCPU`, **`4 GiB RAM`**, `8 GB` ephemeral disk) — sufficient for large providers (`hashicorp/aws` alone exceeds 300 MiB RSS). Workspaces can override up to `standard-4` (`4 vCPU`, `12 GiB RAM`, `20 GB` disk).
 - **Provider Mirror (`terraform.tfrc`):** Configures `filesystem_mirror { path = "/opt/tf/provider-mirror" }` with `direct {}` fallback, cutting `terraform init` cold start from ~15s to `<2s`.
 
@@ -305,11 +307,11 @@ The container executes untrusted user Terraform HCL, `external` data sources, an
        }
      }
      ```
-   - Requests authenticate to our Worker -> `WorkspaceDO` using the scoped per-phase `EXECUTOR_SERVICE` token (`Authorization: Bearer <tfc_exec_token>`).
-   - **Stock `terraform` natively handles:** state reads (`GET`), **mid-apply incremental state checkpoints (`POST` after resource mutations!)**, HTTP backoff retries, and `LOCK`/`UNLOCK` (`POST`/`DELETE`).
+   - Set `TF_HTTP_USERNAME=run` and `TF_HTTP_PASSWORD` to the per-phase token. Stock Terraform sends Basic over HTTPS. Never store the password in configuration or plan files.
+   - **Stock `terraform` natively handles:** state reads (`GET`), periodic checkpoints (no guarantee after each mutation), HTTP backoff retries, and `LOCK`/`UNLOCK` (`POST`/`DELETE`).
    - `_terroir_backend_override.tf.json` is strictly excluded from the plan->apply workdir carry archive so the token is never written to R2.
 2. **Zero Ambient Cloud, R2, or Encryption Credentials Inside Container:**
-   - **Zero R2 credentials and zero SSE-C / Secrets Store encryption keys ever enter the container.** The container NEVER receives Cloudflare API tokens, R2 S3 keys, D1 credentials, Secrets Store bindings, or org/user Bearer tokens.
+   - **Zero R2 credentials and zero SSE-C / Secrets Store encryption keys ever enter the container.** Only approved bootstrap execution may have Cloudflare provider credentials and its run-scoped management token. Ordinary runs never receive platform credentials, R2 S3 keys, D1 credentials, Secrets Store bindings, or org/user Bearer tokens.
    - Never pass secrets in Dockerfile `ENV`, `buildArgs`, or `Container.envVars` class defaults.
 3. **Scoped Per-Phase `EXECUTOR_SERVICE` Token (`<tfc_exec_token>`):**
    - Minted by `RunnerDO` right before starting a phase: HMAC-SHA256-signed compact token containing `{ sub: "executor_service", runId, workspaceId, phase, runnerDoId, nonce, exp: now + deadlineMs }`.
@@ -319,7 +321,7 @@ The container executes untrusted user Terraform HCL, `external` data sources, an
      - **Always Forbidden (`403`):** Approving/confirming runs, reading any other workspace/run, mutating variables, minting API tokens, or calling `/api/v2/*` management routes.
    - Revoked immediately when `RunnerDO` finishes or cancels the phase.
 4. **R2 Native SSE-C (`ssecKey`) Zero-Copy Streaming — NO Custom `TFC1` Chunked AEAD Framing:**
-   - All R2 state, config, plan, and workdir objects are encrypted at rest by **Cloudflare R2 native SSE-C** using a 256-bit `ssecKey` sourced from Cloudflare Secrets Store.
+   - All R2 state, config, plan, and workdir objects are encrypted at rest by **Cloudflare R2 native SSE-C** using a 256-bit `ssecKey` generated per object and wrapped under the active public key.
    - State blobs are stored as **raw `.tfstate` JSON** directly in R2 — **no custom binary envelope or chunked AEAD framing**.
    - Reads and writes stream **zero-copy** through `workerd` via `env.STATE_BUCKET.get(key, { ssecKey })` (`return new Response(obj.body)`) and `env.STATE_BUCKET.put(key, boundedStream, { ssecKey, onlyIf: { etagDoesNotMatch: "*" } })`.
 5. **Loopback HTTP POST Secret & Gateway-Exchanged STS Credential Delivery (Zero Raw OIDC JWTs in Container):**
@@ -330,8 +332,7 @@ The container executes untrusted user Terraform HCL, `external` data sources, an
      - **Zero Raw Cloudflare OIDC JWTs Enter the Container:** Neither `TFC_WORKLOAD_IDENTITY_TOKEN` nor any raw Cloudflare OIDC JWT is ever written to `/dev/shm` or environment variables.
      - **Automatic Credential Refresh for Arbitrarily Long Applies (Solving Cloudflare's 5-Min JWT TTL):** Rather than pushing OIDC JWTs into the container, `runner-daemon` configures standard cloud SDK loopback credential refresh authenticated with the run-scoped `<tfc_exec_token>`:
        - **AWS:** Sets `AWS_CONTAINER_CREDENTIALS_FULL_URI=https://tf.<org>.internal/internal/tf-credentials/v1/workspaces/<wsId>/runs/<runId>/aws` and `AWS_CONTAINER_AUTHORIZATION_TOKEN=Bearer <tfc_exec_token>` (standard AWS SDK container credentials provider, auto-refreshing seamlessly across multi-hour applies via `env.OIDC_GATEWAY.mintRunCredentials()`).
-       - **GCP:** Writes a GCP `executable` credential source JSON to `/dev/shm/tfc_gcp_creds_<tag>.json` (RAM-backed tmpfs, mode `0600`) pointing `GOOGLE_APPLICATION_CREDENTIALS` to a tiny helper invoking `/internal/tf-credentials/v1/workspaces/<wsId>/runs/<runId>/gcp` with `Bearer <tfc_exec_token>`.
-       - **Anthropic / OpenAI / Custom RFC 8693:** Injects the gateway-exchanged short-lived bearer token (or loopback refresh URI) strictly into the spawned `terraform` child process environment.
+       - **GCP.** Use the metadata adapter described in [09](09-implementation-contracts.md). Prove token refresh with the real provider before claiming support.
      - Terraform variables (`category: "terraform"`) are written to `zz_terroir.auto.tfvars` using a strict zero-dependency HCL expression scanner (preventing HCL comment/heredoc/interpolation breakout).
      - **Dual-Layer Redaction:** Both `runner-daemon` and `RunnerDO` scrub all sensitive variable values (exact + base64/URL-encoded variants), short-lived STS session tokens/access keys, and `<tfc_exec_token>` before any chunk reaches `RunDO` or R2.
 6. **Live Structured Progress via `terraform plan/apply -json`:**
@@ -339,12 +340,12 @@ The container executes untrusted user Terraform HCL, `external` data sources, an
      - Emits typed structured events (`apply_start`, `apply_progress`, `apply_complete`, `apply_errored`, `planned_change`, `change_summary`, `diagnostic`, `outputs`) straight into `RunDO` -> Hibernated WebSockets -> Web UI live resource cards.
      - Simultaneously formats human-readable ANSI console lines from the NDJSON UI messages so both the Web UI console and Terraform CLI `STX`/`ETX` `log-read-url` stay byte-identical and rich.
 7. **Hard Bounded Stream Caps at Worker / `RunnerDO` Relays:**
-   - Never trust `Content-Length` from the container. Every artifact/state stream enforces hard non-raisable byte ceilings via streaming counters (`413` on overflow) so a runaway container cannot OOM a 128 MB isolate:
-     - Config tarball: `250 MiB` (zero-copy SSE-C stream to R2)
+   - Never trust `Content-Length` from the container. Every artifact/state stream enforces the lower of endpoint and deployment limits via streaming counters (`413` on overflow) so a runaway container cannot OOM a 128 MB isolate:
+     - Config tarball: `95 MiB` (zero-copy SSE-C stream to R2)
      - State file: `32 MiB` (zero-copy SSE-C stream to R2)
      - Binary `tfplan`: `64 MiB`
      - Redacted `plan.json`: `8 MiB`
-     - Workdir carry archive (`tar.zst`): `100 MiB`
+     - Workdir carry archive (`tar.zst`): `95 MiB`
 
 ### 3.4 `RunnerDO` Implementation (`@cloudflare/containers` Subclass)
 
@@ -371,16 +372,18 @@ export class RunnerDO extends Container<Env> {
 
   async executePhase(spec: PhaseExecutionSpec): Promise<PhaseResult> {
     this.ensureSchema();
-    this.upsertReceipt(spec.runId, spec.phase, "preparing");
+    const claim = this.claimAttemptOnce(spec); // transactionSync, durable before dispatch
+    if (!claim.fresh) return this.inspectOrRecover(claim.receipt);
 
-    const runStub = this.ctx.exports.RunDO.getByName(spec.runId);
+    const runStub = this.ctx.exports.RunDO.getByName("run:" + spec.runId);
 
     // 1. Boot isolated microVM using the single lean tf-runner image & workspace instance tier
     //    (runner-daemon downloads & SHA-256/signature verifies spec.terraformVersion on startup)
     await this.startAndWaitForPorts({
       ports: 8080,
       startOptions: {
-        instanceType: spec.instanceTier, // baseline "standard-1" (4 GiB)
+        image: "runner",
+        instance: spec.instanceTier, // baseline "standard-1" (4 GiB)
         enableInternet: true,
         envVars: { ...this.envVars, RUNNER_PHASE: spec.phase },
       },
@@ -515,11 +518,11 @@ export interface RunDecisionEvent {
 export class RunWorkflow extends WorkflowEntrypoint<Env, RunWorkflowParams> {
   async run(event: WorkflowEvent<RunWorkflowParams>, step: WorkflowStep): Promise<void> {
     const p = event.payload;
-    const wsStub = this.ctx.exports.WorkspaceDO.getByName(p.workspaceId);
-    const runStub = this.ctx.exports.RunDO.getByName(p.runId);
+    const wsStub = this.ctx.exports.WorkspaceDO.getByName("workspace:" + p.workspaceId);
+    const runStub = this.ctx.exports.RunDO.getByName("run:" + p.runId);
 
     // STEP 1: FIFO Workspace Queue / Speculative Concurrency Bypass
-    if (!p.isSpeculative && !p.planOnly) {
+    if (!p.isSpeculative && !p.planOnly && !p.savePlan) {
       const queueRes = await step.do("acquire-workspace-queue", async () => {
         return wsStub.enqueueOrAcquireRun({
           runId: p.runId,
@@ -528,11 +531,8 @@ export class RunWorkflow extends WorkflowEntrypoint<Env, RunWorkflowParams> {
       });
 
       if (!queueRes.granted) {
-        // Strictly [a-zA-Z0-9_-] event type — NO dots!
-        const turn = await step.waitForEvent<{ action: "start" | "cancel" }>(
-          "wait-for-queue-turn",
-          { type: "queue_turn_granted", timeout: "24 hours" },
-        );
+        // Recheck durable grant on timeout. Retire abandoned rows on terminal exit.
+        const turn = await waitForLiveTurnOrCancel(step, wsStub, p);
         if (turn.payload.action === "cancel") {
           await this.finalizeAll(step, wsStub, runStub, p, "canceled");
           return;
@@ -548,7 +548,7 @@ export class RunWorkflow extends WorkflowEntrypoint<Env, RunWorkflowParams> {
         // (Variable sets with `priority: true` override non-priority workspace variables per TFC rules)
         const varSetIds = wsSnapshot.orderedVariableSetIds;
         const setVarLists = await Promise.all(
-          varSetIds.map((id) => this.ctx.exports.VariableSetDO.getByName(id).listVariableRefs()),
+          varSetIds.map((id) => this.ctx.exports.VariableSetDO.getByName("varset:" + id).listVariableRefs()),
         );
         const mergedVariableRefs = mergeVariablesWithPrecedence(
           setVarLists,
@@ -573,7 +573,8 @@ export class RunWorkflow extends WorkflowEntrypoint<Env, RunWorkflowParams> {
         async () => {
           const runner = createRunnerProvider(this.ctx, this.env);
           const res = await runner.startPhase(buildPlanSpec(p, resolvedContext));
-          if (res.terminationReason === "tf_error") {
+          if (res.terminationReason === "canceled") return res;
+          if (!res.succeeded && !provenPrestartFailure(res)) {
             throw new NonRetryableError(`Terraform plan failed (exit ${res.exitCode})`);
           }
           if (!res.succeeded) {
@@ -582,6 +583,8 @@ export class RunWorkflow extends WorkflowEntrypoint<Env, RunWorkflowParams> {
           return res;
         },
       );
+
+      if (planResult.terminationReason === "canceled") return this.finalizeAll(step, wsStub, runStub, p, "canceled", { planResult });
 
       // STEP 4: Persist Plan Summary + Archive Confirmation
       await step.do("record-plan-outcome", async () => {
@@ -614,7 +617,7 @@ export class RunWorkflow extends WorkflowEntrypoint<Env, RunWorkflowParams> {
       }
 
       // STEP 5: Human Approval Gate (skipped only when autoApply === true)
-      if (!p.autoApply) {
+      if (p.savePlan || !p.autoApply) {
         // Arm approval checkpoint BEFORE releasing plan.status="finished" to CLI (prevents race!)
         await step.do("arm-approval-checkpoint", async () => {
           await runStub.armApprovalCheckpoint();
@@ -641,9 +644,10 @@ export class RunWorkflow extends WorkflowEntrypoint<Env, RunWorkflowParams> {
       }
 
       // STEP 6: Apply Phase — STRICT retries: { limit: 0 } (NEVER auto-retry infrastructure mutations!)
+      if (p.savePlan) await requeueAndWaitForLiveTurn(step, wsStub, p);
       await step.do("prepare-apply", async () => {
         // Verify saved plan is not stale against current WorkspaceDO state lineage/serial
-        await wsStub.assertSavedPlanFresh(p.runId);
+        await wsStub.assertCurrentGrantAndPins(p.runId);
         await runStub.transitionStatus("applying");
       });
 
@@ -656,12 +660,15 @@ export class RunWorkflow extends WorkflowEntrypoint<Env, RunWorkflowParams> {
         async () => {
           const runner = createRunnerProvider(this.ctx, this.env);
           const res = await runner.startPhase(buildApplySpec(p, resolvedContext, planResult));
+          if (res.terminationReason === "canceled") return res;
           if (!res.succeeded) {
             throw new NonRetryableError(`Terraform apply failed (exit ${res.exitCode})`);
           }
           return res;
         },
       );
+
+      if (applyResult.terminationReason === "canceled") return this.finalizeAll(step, wsStub, runStub, p, "canceled", { applyResult });
 
       // STEP 7: Post-Apply Finalization, Unlock, Downstream Run Triggers (state-delta guarded) & Audit
       // (Zero RepoDO/GitHub callbacks — GitHub Actions reads /api/v2/plans/:id/json-output & posts PR comments/Checks natively using GITHUB_TOKEN)
@@ -689,7 +696,7 @@ export class RunWorkflow extends WorkflowEntrypoint<Env, RunWorkflowParams> {
       // 1. Finalize RunDO state & close any open streams with ETX
       await runStub.finalize(finalStatus, details);
 
-      // 2. Release WorkspaceDO lock & wake next queued RunWorkflow via sendEvent("queue_turn_granted")
+      // 2. Pause on uncertain mutation (09). Otherwise release WorkspaceDO lock & wake next queued RunWorkflow via sendEvent("queue_turn_granted")
       const releaseResult = await wsStub.releaseLockAndAdvanceQueue(p.runId, finalStatus, details);
 
       // 3. Downstream Run Triggers: fire ONLY on successful apply WITH actual state delta (serial/md5 change)
@@ -700,7 +707,7 @@ export class RunWorkflow extends WorkflowEntrypoint<Env, RunWorkflowParams> {
       ) {
         await Promise.all(
           releaseResult.downstreamWorkspaceIds.map((targetWsId) =>
-            this.ctx.exports.WorkspaceDO.getByName(targetWsId).enqueueTriggeredRun({
+            this.ctx.exports.WorkspaceDO.getByName("workspace:" + targetWsId).enqueueTriggeredRun({
               sourceWorkspaceId: p.workspaceId,
               sourceRunId: p.runId,
             }),
@@ -709,7 +716,7 @@ export class RunWorkflow extends WorkflowEntrypoint<Env, RunWorkflowParams> {
       }
 
       // 4. Append immutable audit event to AuditSinkDO (flushed to R2 JSONL — NEVER D1)
-      await this.ctx.exports.AuditSinkDO.getByName("audit-sink").append({
+      await this.ctx.exports.AuditSinkDO.getByName("audit-sink:shard-0").append({
         eventType: `run.${finalStatus}`,
         runId: p.runId,
         workspaceId: p.workspaceId,
@@ -725,15 +732,15 @@ export class RunWorkflow extends WorkflowEntrypoint<Env, RunWorkflowParams> {
 
 Because stock `terraform apply` inside the container talks directly to our Worker -> `WorkspaceDO` via its native **`backend "http"`** (`POST /internal/tf-http-backend/v1/workspaces/:wsId/state?ID=<lockId>`), **every mid-apply incremental state checkpoint AND the final apply state write** follow the same strongly consistent, zero-copy path:
 
-1. **Scoped Phase Guard:** Worker verifies `Authorization: Bearer <tfc_exec_token>` (`sub === "executor_service"`, `phase === "apply"`, matching `workspaceId` & `runId`). Any `POST` from a `plan` or `drift` token is rejected `403`.
+1. **Scoped Phase Guard.** Validate HTTP Basic credentials against the live executor receipt, workspace, fence, phase and expiration.
 2. **Zero-Copy Immutable R2 Write (Native SSE-C):** Worker tees the incoming raw `.tfstate` JSON stream (bounded `<= 32 MiB`) to compute MD5/SHA-256 + extract `(lineage, serial, outputs)` while streaming **zero-copy** to an immutable write-once R2 key using **R2 native SSE-C** (`env.STATE_BUCKET.put(key, stream, { ssecKey, onlyIf: { etagDoesNotMatch: "*" } })` with `ssecKey` from Cloudflare Secrets Store — raw `.tfstate` JSON, zero custom `TFC1` framing).
 3. **Synchronous `WorkspaceDO.transactionSync()` Commit:**
    - **Idempotency:** Deduplicates retries by `(runId, lineage, serial, md5)` so a Terraform HTTP retry after a transient 5xx never double-commits or errors out.
    - **Lock & Monotonicity Fence:** Verifies `workspace.locked_by_run_id === runId`, `lineage === current_lineage` (or empty workspace), and `serial > current_serial`.
    - **Real-Time Progress & Audit:** Advances `workspace.current_serial` and `workspace.current_state_version_id`, pushes real-time serial & lock progress immediately to **`OrgHubDO` -> TanStack DB**, and appends an immutable `state.checkpoint_committed` audit event to **`AuditSinkDO` -> R2**.
 4. **Crash / Interruption Resilience & Refused-State Staging:**
-   - Because stock Terraform checkpoints state incrementally via `backend "http"` `POST` after resource creations/updates, an apply interrupted at resource 47 of 100 already has resources 1–46 durably committed in R2 + `WorkspaceDO` — eliminating lost partial state!
-   - If a state `POST` is ever refused (e.g., lock mismatch or serial regression during manual/local recovery), the Worker still preserves the raw `.tfstate` JSON under an isolated SSE-C R2 key and records it in `WorkspaceDO`'s `staged_recovery_states` table for operator inspection & reconciliation (Wireframe #04).
+   - A hard kill may leave mutations newer than the last durable state. Mark this outcome uncertain and follow [09](09-implementation-contracts.md) before advancing the queue.
+   - If a state `POST` is ever refused (e.g., lock mismatch or serial regression during manual/local recovery), the Worker still preserves the raw `.tfstate` JSON under an isolated SSE-C R2 key and records it in `WorkspaceDO`'s `refused_state_staging` table for operator inspection & reconciliation (Wireframe #04).
 5. **Exact State-Delta Qualification for Run Triggers:** When `WorkspaceDO.releaseLockAndAdvanceQueue(runId, "applied")` runs in Step 7, it compares `run_initial_serial / run_initial_md5` against `current_serial / current_md5` to compute `stateDelta: boolean` authoritatively — firing downstream Run Triggers ONLY when state actually changed.
 
 ---
@@ -805,7 +812,7 @@ DriftCheckWorkflow: exports.workflow({
 ```
 
 1. Every 15 minutes, `DriftSchedulerWorkflow` queries D1 via `env.DB.withSession("first-unconstrained")` for workspaces where `assessments_enabled = 1 AND drift_auto_paused = 0 AND next_drift_check_at <= now` (plus any workspaces with due non-drift cron schedules).
-2. For each due workspace, it advances `next_drift_check_at` (cron next tick) and fans out via `ctx.exports.DriftCheckWorkflow.createBatch(...)`.
+2. For each due workspace, it asks WorkspaceDO to claim the due slot once and project the next tick and fans out via `ctx.exports.DriftCheckWorkflow.createBatch(...)`.
 3. **Non-Blocking Check Execution:** `DriftCheckWorkflow` checks `WorkspaceDO.canStartDriftCheck()`.
    - If a mutating run currently holds the workspace lock, the drift check **defers** cleanly (never competing for the write lock and never computing false-positive drift against an in-progress apply!).
    - Otherwise, it runs **`terraform plan -refresh-only -json`** inside an ephemeral `RunnerDO("drift:<runId>")` against the workspace's latest committed state and the **latest committed Configuration Version tarball already saved in R2 (`ARTIFACTS_BUCKET`)** — requiring **zero GitHub credentials, zero GitHub App tokens, and zero git clones**, and without acquiring a destructive write lock.

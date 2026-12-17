@@ -1,7 +1,9 @@
 # 03 — Terraform Cloud API (`tfe.v2`) & CI Integration
 
+> [Implementation contracts](09-implementation-contracts.md) govern v1 scope, defaults and safety checks. [Stock client behavior](../research/terraform-client-contract.md) governs the wire protocol.
+
 **Status:** v1.0 Engineering Design  
-**Target Compatibility:** Stock HashiCorp Terraform `>1.17` (`cloud {}`), `hashicorp/go-tfe`, `hashicorp/terraform-provider-tfe`  
+**Target Compatibility:** Stock HashiCorp Terraform `>=1.17.3` (`cloud {}`), `hashicorp/go-tfe`, `hashicorp/terraform-provider-tfe`
 **Cross-References:** [04-workflows-runners-and-streaming.md](./04-workflows-runners-and-streaming.md) · [08-github-actions-and-inbound-oidc.md](./08-github-actions-and-inbound-oidc.md) · [PRD v1.0](../product/prd-1.0.md) · [Compatibility Test Suites](../other-implementations/integration-test-suites.md) · [Cloudflare Primitives](../research/cloudflare-primitives.md)
 
 ---
@@ -77,15 +79,15 @@ flowchart TB
 
 ### 2.1 Edge Path & Cloudflare Access Topology
 
-All endpoints share one single-org hostname (`https://tf.<org>.internal`), with `cloudflare.config.ts` configuring `assets.runWorkerFirst` for `["/.well-known/*", "/api/*", "/oauth/*", "/signed/*", "/ws/*", "/internal/*"]` (note: `/api/v1/ci/token-exchange` is already covered by `/api/*`; `/webhooks/*` is removed in v1.0):
+All endpoints share one single-org hostname (`https://tf.<org>.internal`), with `cloudflare.config.ts` configuring `assets.runWorkerFirst` for `["/.well-known/*", "/api/*", "/oauth/*", "/signed/*", "/ws/*", "/internal/*"]` (note: `/api/v1/ci/token-exchange` is already covered by the machine paths in chapter 09; `/webhooks/*` is removed in v1.0):
 
 | Route Prefix | Cloudflare Access Policy | Worker Authentication |
 | :--- | :--- | :--- |
 | `/.well-known/terraform.json` | **Bypass** (Public) | None (static Terraform CLI discovery JSON; note: `/.well-known/openid-configuration` and `/.well-known/jwks.json` are **not hosted** because outbound OIDC uses Cloudflare's Managed OIDC Issuer `https://oidc.cloudflare.com/accounts/<ACCOUNT_ID>` via `terroir-oidc-gateway`) |
 | `/oauth/authorize` | **Allow** (Org IdP + MFA) | Verify `Cf-Access-Jwt-Assertion` against `cdn-cgi/access/certs` JWKS |
 | `/oauth/token` | **Bypass** | Single-use PKCE `code` + S256 `code_verifier` (no Bearer required) |
-| `/api/v1/ci/token-exchange` | **Bypass** *(covered by `/api/*`; optional Access Service Token outer layer)* | Worker verifies GitHub Actions RS256 OIDC JWT against `https://token.actions.githubusercontent.com/.well-known/jwks` + D1 `github_oidc_trust_rules` -> mints 15-min `tfc_ci_` Bearer token *(Cloudflare Access does not natively verify GitHub Actions OIDC JWTs)* |
-| `/api/v2/*` | **Bypass** *(covered by `/api/*`)* | `Authorization: Bearer <token>` (User / Team / Org / `tfc_ci_` / `EXECUTOR_SERVICE`) **or** valid `Cf-Access-Jwt-Assertion` for SPA |
+| `/api/v1/ci/token-exchange` | **Bypass** *(covered by the machine paths in chapter 09; optional Access Service Token outer layer)* | Worker verifies GitHub Actions RS256 OIDC JWT against `https://token.actions.githubusercontent.com/.well-known/jwks` + D1 `github_oidc_trust_rules` -> mints 15-min `tfc_ci_` Bearer token *(Cloudflare Access does not natively verify GitHub Actions OIDC JWTs)* |
+| `/api/v2/*` | **Bypass** *(covered by the machine paths in chapter 09)* | `Authorization: Bearer <token>` (User / Team / Org / `tfc_ci_` / `EXECUTOR_SERVICE`) only. SPA uses protected `/api/internal/*` routes |
 | `/signed/{sig}.{exp}/*` | **Bypass** | Stateless path-embedded HMAC-SHA256 signature + expiry verification |
 
 *(Reminder: Because Static Assets are enabled on the Worker, `ctx.access` is `undefined`; authentication middleware ALWAYS validates `Cf-Access-Jwt-Assertion` directly against cached Access JWKS.)*
@@ -113,9 +115,7 @@ Unauthenticated `GET /.well-known/terraform.json` returns HTTP `200 OK` with `Co
 | Key | Purpose & Compatibility Requirement |
 | :--- | :--- |
 | `tfe.v2` | Baseline TFE API v2 discovery for Terraform CLI `cloud {}`, `go-tfe`, and `hashicorp/tfe`. |
-| `tfe.v2.1` | Unlocks `-refresh=false`, `-refresh-only`, `-replace=ADDRESS`, and run-scoped `-var` variables in remote runs. |
-| `tfe.v2.2` | Unlocks project-scoped `cloud.workspaces.project`, tag-based workspace selection (incl. Terraform 1.16+ uppercase key/value tags), and modern state version outputs. |
-| `state.v2` | Unlocks `state.v2` locking and two-step state version uploads (`hosted-state-upload-url` / `hosted-json-state-upload-url`). |
+| `tfe.v2.1`, `tfe.v2.2`, `state.v2` | Compatibility aliases. See the [stock client gates](../research/terraform-client-contract.md) for actual version checks. |
 | `login.v1` | Enables stock `terraform login <hostname>` via OAuth 2.0 Authorization Code + PKCE S256 loopback (`127.0.0.1:10000..10010`). |
 | `modules.v1`, `providers.v1` | **Intentionally omitted in v1.0** (post-1.0 private registry). |
 
@@ -127,9 +127,8 @@ Unauthenticated `GET /.well-known/terraform.json` returns HTTP `200 OK` with `Co
 
 ```http
 HTTP/1.1 204 No Content
-TFP-API-Version: 2.10
+TFP-API-Version: 2.7
 TFP-AppName: Terraform Enterprise
-X-TFE-Version: v202612-1
 X-RateLimit-Limit: 300
 X-RateLimit-Remaining: 300
 X-RateLimit-Reset: 1
@@ -140,9 +139,9 @@ Cache-Control: no-store
 
 | Header | Value | Why It Matters |
 | :--- | :--- | :--- |
-| `TFP-API-Version` | `2.10` (`>= 2.6`) | Parsed by `go-tfe` (`client.RemoteAPIVersion()`) and Terraform `>1.17` `cloud` backend. Versions `< 2.5` trigger legacy downgrades or errors on `-replace`/`-refresh-only`/projects. |
+| `TFP-API-Version` | `2.7` | Parsed by `go-tfe` (`client.RemoteAPIVersion()`) and Terraform `>=1.17.3` `cloud` backend. Versions `< 2.5` trigger legacy downgrades or errors on `-replace`/`-refresh-only`/projects. |
 | `TFP-AppName` | `Terraform Enterprise` *(configurable via `TFP_APP_NAME`)* | Drives `go-tfe`'s `client.IsCloud()` (`"HCP Terraform"` / `"Terraform Cloud"`) vs `client.IsEnterprise()` (`"Terraform Enterprise"`). Setting `"Terraform Enterprise"` cleanly marks self-hosted mode so `go-tfe` skips HCP-SaaS-only billing/cloud checks while keeping full enterprise feature detection. |
-| `X-TFE-Version` | `v202612-1` | Exposed by `client.RemoteTFEVersion()`; useful for provider diagnostics and integration test assertions. |
+| `X-TFE-Version` | Only a tested compatibility value | Exercise provider version checks. Never fabricate a future build. |
 | `X-RateLimit-Limit` | `300` | `go-tfe` inspects this on `/api/v2/ping` to configure its internal client-side token bucket (defaulting to `30 req/s` when absent). Returning `300` avoids artificial client-side throttling during `hashicorp/tfe` parallel applies and CI test runs. |
 | `Content-Type` | `application/vnd.api+json` | Mandatory on all JSON:API responses (including errors); binary transfers use `application/octet-stream`. |
 
@@ -150,20 +149,22 @@ Cache-Control: no-store
 
 1. **`GET /oauth/authorize`** (Access-protected):
    - Verifies `Cf-Access-Jwt-Assertion` JWT -> resolves `userId` (`sub`) in D1.
-   - Validates `client_id === "terraform-cli"`, `response_type === "code"`, `code_challenge_method === "S256"` (**strictly rejects `"plain"`**), non-empty `code_challenge`, and `redirect_uri` matching `^http://(127\.0\.0\.1|localhost):(1000[0-9]|10010)/`.
+   - Require `client_id=terraform-cli`, code flow, a valid S256 challenge and exactly `http://localhost:<advertised-port>/login`. Bind these fields and state through consent.
    - Renders consent screen (Wireframe #10).
 2. **`POST /oauth/authorize`** (Access-protected, CSRF-verified):
    - Rejects API-key-authenticated callers (`403`, API keys can never mint new tokens).
-   - Stores single-use 32-byte random authorization `code` (SHA-256 hashed) in D1 `oauth_auth_codes` (`expires_at = now + 60s`, bound to `user_id`, `code_challenge`, `redirect_uri`), redirects `302` to `<redirect_uri>?code=...&state=...`.
+   - Stores single-use 32-byte random authorization `code` (SHA-256 hashed) in D1 `oauth_pkce_codes` (`expires_at = now + 60s`, bound to `user_id`, `code_challenge`, `redirect_uri`), redirects `302` to `<redirect_uri>?code=...&state=...`.
 3. **`POST /oauth/token`** (Access-bypassed, `application/x-www-form-urlencoded`, max body `8 KiB`):
    - Extracts `client_id` from **either** HTTP Basic Auth header **or** form body (Go's `golang.org/x/oauth2` sends Basic Auth first and falls back to body).
-   - Atomically consumes code (`DELETE FROM oauth_auth_codes WHERE code_hash = ? AND expires_at > ? RETURNING *` via D1 `first-primary` session).
+   - Atomically consumes code (`DELETE FROM oauth_pkce_codes WHERE code_hash = ? AND expires_at > ? RETURNING *` via D1 `first-primary` session).
    - Computes `BASE64URL(SHA256(code_verifier))` and compares via `crypto.subtle.timingSafeEqual` against stored `code_challenge`.
    - Mints high-entropy user token `tfc_u_<base64url(32 bytes)>`, stores SHA-256 hash in D1 `api_tokens`, appends audit event to `AuditSinkDO`, returns `200 OK` `{ "access_token": "...", "token_type": "bearer" }`.
 
 ---
 
-## 3. Complete `/api/v2/*` Endpoint Matrix
+## 3. Core `/api/v2/*` Endpoint Matrix
+
+[Client-specific rules](../research/terraform-client-contract.md) extend this matrix. For `?include=outputs` an approved consumer may read a minimal workspace projection and fetch sensitive output IDs without workspace read or raw state authority. Apply exact indexed `filter[tagged][i][key]` and `[value]` filters before pagination. D1 modes below are for projections only. Authorization and stock-client read-after-write paths use the primary.
 
 Every endpoint enforces centralized RBAC via `Authorizer.authorize(ctx, action, target)` with upward `ParentResolver` resolution (`StateVersion | Run | Plan | Apply | ConfigVersion | Variable -> Workspace -> Project -> Org`). On every Bearer token request, the token's granted scopes are dynamically intersected with the owning user/team's **current** permissions in D1 so demotions and revocations take effect instantaneously.
 
@@ -173,10 +174,10 @@ Every endpoint enforces centralized RBAC via `Authorizer.authorize(ctx, action, 
 | :--- | :--- | :--- | :--- | :--- |
 | `GET /api/v2/ping` | Edge Worker | None | Public | `204 No Content` + headers (§2.3). |
 | `GET /api/v2/organizations` | D1 Session | `first-unconstrained` | Authenticated | Returns the single org record (filtered for member visibility). |
-| `POST /api/v2/organizations` | D1 Session | `first-primary` | Org Owner | Single-org mode: idempotent bootstrap or test-mode org creation (`go-tfe` integration test compatibility flag `ALLOW_TEST_MULTI_ORG=true` in CI only). |
+| `POST /api/v2/organizations` | D1 | Primary | Bootstrap | Single org only. Adapt upstream fixtures outside the service. |
 | `GET /api/v2/organizations/:org` | D1 Session | `first-unconstrained` | Org Member | Returns org attributes (`name`, `email`, `default-execution-mode`, `permissions`, `default-project` relationship). |
 | `PATCH /api/v2/organizations/:org` | D1 Session | `first-primary` | Org Admin | `omitempty` PATCH semantics; updates org defaults + emits audit event. |
-| `DELETE /api/v2/organizations/:org` | D1 Session | `first-primary` | Org Owner | Blocked in production single-org mode (`403`); enabled only under CI `ALLOW_TEST_MULTI_ORG`. |
+| `DELETE /api/v2/organizations/:org` | D1 | Primary | Denied | Return 403 in single-org mode. |
 | `GET /api/v2/organizations/:org/entitlement-set` | D1 Session | `first-unconstrained` | Org Member | Returns v1.0 feature capability flags (see below). |
 | `GET /api/v2/organizations/:org/organization-memberships` | D1 Session | `first-unconstrained` | Org Admin / Member | Lists users belonging to the org (supports `filter[email]`, `include=user`). |
 | `POST /api/v2/organizations/:org/organization-memberships` | D1 Session | `first-primary` | Org Admin | Pre-provisions user membership by email before first Access login. |
@@ -223,11 +224,12 @@ Every endpoint enforces centralized RBAC via `Authorizer.authorize(ctx, action, 
 
 | Method & Path | Owning Actor / Store | D1 Session Mode | RBAC Action | Implementation Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| `GET /api/v2/organizations/:org/workspaces` | D1 Session | `first-unconstrained` | Filtered by Workspace Read | Supports `search[name]`, `search[wildcard-name]`, `search[tags]`, `search[exclude-tags]`, `filter[project][id]`, `include=organization,project,current_run,current_state_version`. Preserves uppercase key/value tag matching (Terraform `>=1.16`). |
+| `GET /api/v2/organizations/:org/workspaces` | D1 Session | `first-unconstrained` | Filtered by Workspace Read | Supports `search[name]`, `search[wildcard-name]`, `filter[tagged][i][key]` + `filter[tagged][i][value]`, `search[tags]`, `search[exclude-tags]`, `filter[project][id]`, `include=organization,project,current_run,current_state_version`. Preserves uppercase key/value tag matching (Terraform `>=1.16`). |
 | `POST /api/v2/organizations/:org/workspaces` | **`WorkspaceDO`** + **`ProjectDO`** + D1 | `first-primary` | Project `create_workspaces` | Allocates `ws-<ulid>`, enforces unique `(org, name)` in D1, initializes `WorkspaceDO`, and registers with `ProjectDO`. **Non-VCS v1.0 Contract:** Workspaces in v1.0 are API/CLI-driven (`tfe_workspace` created without `vcs_repo {}`); passing a non-null `vcs-repo` returns a clean JSON:API `422 Unprocessable Entity` explaining that VCS-driven webhooks are not enabled in v1.0 and to configure GitHub Actions Inbound OIDC trust rules instead. |
 | `GET /api/v2/organizations/:org/workspaces/:name` | D1 lookup -> **`WorkspaceDO`** | Bookmark | Workspace Read | Resolves `(org, name) -> ws-*` in D1, then reads authoritative state (lock, current run, drift, settings) from `WorkspaceDO`. |
 | `GET /api/v2/workspaces/:id` | **`WorkspaceDO`** | Bookmark (RBAC) | Workspace Read | Full workspace resource including `locked`, `permissions`, `actions`, `terraform-version`, `execution-mode`, `auto-apply`, `speculative-enabled`, `working-directory`, `global-remote-state`, `assessments-enabled` (`vcs-repo` is always `null` in v1.0). |
 | `PATCH /api/v2/workspaces/:id` & `PATCH /api/v2/organizations/:org/workspaces/:name` | **`WorkspaceDO`** + D1 | `first-primary` | Workspace Write/Admin | Strict `omitempty` PATCH. Supports `tfe_workspace_settings` fields (`execution-mode`, `global-remote-state`) and syncs catalog fields to D1. Passing a non-null `vcs-repo` returns `422 Unprocessable Entity` directing callers to GitHub Actions Inbound OIDC trust rules. |
+| `DELETE /api/v2/organizations/:org/workspaces/:name` and `POST /api/v2/organizations/:org/workspaces/:name/actions/safe-delete` | WorkspaceDO | Primary | Workspace Admin | Same conditions as ID routes. |
 | `DELETE /api/v2/workspaces/:id` & `POST /api/v2/workspaces/:id/actions/safe-delete` | **`WorkspaceDO`** + **`ProjectDO`** + D1 | `first-primary` | Workspace Admin | `safe-delete` refuses (`409`) if workspace has non-empty resources in current state or active runs. Deregisters from `ProjectDO`/D1. |
 | `GET /api/v2/workspaces/:id/relationships/tags` & `POST`/`DELETE` | **`WorkspaceDO`** + D1 tag index | `first-primary` | Workspace Read / Write | Legacy flat tag relationships. |
 | `GET` / `PATCH /api/v2/workspaces/:id/tag-bindings` | **`WorkspaceDO`** + D1 tag index | `first-primary` | Workspace Read / Write | Key/value tag bindings (`key`, `value`), preserving uppercase characters required by Terraform `1.16+`. |
@@ -243,7 +245,7 @@ Every endpoint enforces centralized RBAC via `Authorizer.authorize(ctx, action, 
 | `POST /api/v2/workspaces/:id/configuration-versions` | **`WorkspaceDO`** + **`RunDO`** (staged `cv-*`) | Bookmark (RBAC) | Workspace `plan` (if `speculative: true`) or `write` | Creates `cv-<ulid>` (`status: "pending"`), returns signed `upload-url: https://<host>/signed/{sig}.{exp}/configuration-versions/:cv_id/upload`. |
 | `GET /api/v2/workspaces/:id/configuration-versions` | **`WorkspaceDO`** | Bookmark (RBAC) | Workspace Read | Paginated list of recent configuration versions for workspace. |
 | `GET /api/v2/configuration-versions/:id` | **`WorkspaceDO`** / **`RunDO`** | Bookmark (RBAC) | Workspace Read | Returns `status` (`pending` -> `uploaded` -> `archived` / `errored`), `speculative`, `auto-queue-runs`, `source`, `error-message`. |
-| `PUT /signed/{sig}.{exp}/configuration-versions/:id/upload` | Worker -> **R2** -> **`WorkspaceDO`** | None (HMAC) | Signed URL | Streams raw `.tar.gz` zero-copy directly to R2 with native SSE-C (`env.ARTIFACTS_BUCKET.put(key, boundedStream, { ssecKey })`, `250 MiB` hard stream cap -> `413`). Marks `cv-*` `uploaded` in `WorkspaceDO`; if `auto-queue-runs: true`, auto-creates run. |
+| `PUT /signed/{sig}.{exp}/configuration-versions/:id/upload` | Worker -> **R2** -> **`WorkspaceDO`** | None (HMAC) | Signed URL | Streams raw `.tar.gz` zero-copy directly to R2 with native SSE-C (`env.ARTIFACTS_BUCKET.put(key, boundedStream, { ssecKey })`, `95 MiB` hard stream cap -> `413`). Marks `cv-*` `uploaded` in `WorkspaceDO`; if `auto-queue-runs: true`, auto-creates run. |
 | `GET /signed/{sig}.{exp}/configuration-versions/:id/download` | Worker <- **R2** | None (HMAC) | Signed URL (`EXECUTOR_SERVICE`) | Zero-copy streams `.tar.gz` via `env.ARTIFACTS_BUCKET.get(key, { ssecKey })` (`new Response(obj.body)`) to `RunnerDO` (or authorized download). |
 | `POST /api/v2/runs` | **`WorkspaceDO`** + **`RunDO`** + `RunWorkflow` | Bookmark (RBAC) | `plan` (speculative) / `write` (normal) / `approve_job` (if `auto-apply: true`) / `destroy_job` (if `is-destroy: true`) | Enforces VCS branch policy (blocks non-speculative CLI applies on VCS-bound workspaces if `restrict_apply_to_configured_branch` enabled). Allocates `run-*`, `plan-*`, `apply-*`, initializes **`RunDO`**, registers in `WorkspaceDO`, starts `RunWorkflow`. Supports `plan-only`, `is-destroy`, `refresh`, `refresh-only`, `minimal-refresh` (1.17+), `save-plan`, `allow-empty-apply`, `target-addrs`, `replace-addrs`, `variables`, `message`. |
 | `GET /api/v2/runs/:id` | **`RunDO`** | Bookmark (RBAC) | Workspace Read | Authoritative run state, `actions` (`is-confirmable`, `is-discardable`, `is-cancelable`, `is-force-cancelable`), `permissions`, `status-timestamps`. Supports `?include=workspace,plan,apply,configuration_version,created_by`. |
@@ -258,26 +260,26 @@ Every endpoint enforces centralized RBAC via `Authorizer.authorize(ctx, action, 
 | `GET /api/v2/applies/:id` | **`RunDO`** | Bookmark (RBAC) | Workspace Read | Returns apply `status`, `resource-additions`, `resource-changes`, `resource-destructions`, `resource-imports`, `log-read-url` (`/signed/{sig}.{exp}/applies/:id/logs`). |
 | `GET /signed/{sig}.{exp}/plans/:id/logs` & `/applies/:id/logs` | **`RunDO`** (hot) or **R2** (cold) | None (HMAC) | Signed URL | `STX`/`ETX` framed byte-offset stream tolerating `?offset=&limit=` (§5.1–§5.2). |
 
-*(ID routing note: `plan-<runSuffix>`, `apply-<runSuffix>`, and run-bound `cv-*` embed or map deterministically to their parent `run-<runSuffix>` — e.g. `plan-01JXYZ...` routes directly to `env.RUN_DO.getByName("run-01JXYZ...")` with zero D1 lookup! Standalone pre-run `cv-*` objects record their `workspaceId` in a compact prefix or D1 mapping until bound to a `run-*`.)*
+Resolve plan/apply IDs to `run:<runId>`. Configuration versions belong to a workspace before and after run creation. Multiple runs may reference a single archive.
 
 ### 3.5 State Versions & State Version Outputs
 
 | Method & Path | Owning Actor / Store | D1 Session Mode | RBAC Action | Implementation Notes |
 | :--- | :--- | :--- | :--- | :--- |
 | `POST /api/v2/workspaces/:id/state-versions` | **`WorkspaceDO`** + **R2** | Bookmark (RBAC) | Workspace `manage_state` / `write` | Supports **both** inline base64 `state` AND **two-step upload** (when `state` is omitted, creates `status: "pending"` state version and returns `hosted-state-upload-url` + `hosted-json-state-upload-url` under `/signed/{sig}.{exp}/...`). Verifies lock ownership (`md5`, `lineage`, `serial > current_serial`, or `-force` with admin flag). |
-| `PUT /signed/{sig}.{exp}/state-versions/:sv_id/upload` | Worker -> **R2** -> **`WorkspaceDO`** | None (HMAC) | Signed URL | Two-step upload step 2: streams raw `.tfstate` JSON verbatim (preserving all Terraform `1.12+` resource identity fields — NEVER re-serializing JSON or wrapping in custom binary framing!) zero-copy to R2 using **R2 native SSE-C** (`env.STATE_BUCKET.put(key, boundedStream, { ssecKey, onlyIf: { etagDoesNotMatch: "*" } })` with `ssecKey` from Cloudflare Secrets Store), computes SHA-256 & MD5, then commits `finalized` + extracted outputs atomically in `WorkspaceDO.transactionSync()`. On CAS failure, deletes R2 orphan or stages into `staged_recovery_states`. |
+| `PUT /signed/{sig}.{exp}/state-versions/:sv_id/upload` | Worker -> **R2** -> **`WorkspaceDO`** | None (HMAC) | Signed URL | Two-step upload step 2: streams raw `.tfstate` JSON verbatim (preserving all Terraform `1.12+` resource identity fields — NEVER re-serializing JSON or wrapping in custom binary framing!) zero-copy to R2 using **R2 native SSE-C** (`env.STATE_BUCKET.put(key, boundedStream, { ssecKey, onlyIf: { etagDoesNotMatch: "*" } })` with a fresh wrapped per-object `ssecKey`), computes SHA-256 & MD5, then commits `finalized` + extracted outputs atomically in `WorkspaceDO.transactionSync()`. On CAS failure, deletes R2 orphan or stages into `refused_state_staging`. |
 | `PUT /signed/{sig}.{exp}/state-versions/:sv_id/json-upload` | Worker -> **R2** -> **`WorkspaceDO`** | None (HMAC) | Signed URL | Optional two-step `hosted-json-state-upload-url` (`terraform show -json` format) stored zero-copy in R2 with native SSE-C for state explorer. |
 | `GET /api/v2/workspaces/:id/current-state-version` | **`WorkspaceDO`** | Bookmark (RBAC) | Workspace Read | Returns `404` if workspace has no finalized state yet. Supports `?include=outputs,run,created_by`. Returns `hosted-state-download-url: https://<host>/api/v2/state-versions/:sv_id/download`. |
 | `GET /api/v2/state-versions` | D1 lookup -> **`WorkspaceDO`** | Bookmark (RBAC) | Workspace Read | Requires `filter[organization][name]` and `filter[workspace][name]`; lists paginated finalized state versions. |
 | `GET /api/v2/state-versions/:id` | **`WorkspaceDO`** | Bookmark (RBAC) | Workspace Read | Returns state version metadata (`serial`, `lineage`, `size`, `status`, `resources-processed`, `hosted-state-download-url`, `hosted-json-state-download-url`, `kek-id`). |
-| `GET /api/v2/state-versions/:id/download` | **`WorkspaceDO`** -> **`AuditSinkDO`** -> `307` | Bookmark (RBAC) | Workspace `state:download` (Read State Versions) | **Audits download BEFORE signing**, then returns **`307 Temporary Redirect`** (`Cache-Control: no-store`) to a **60-second** signed zero-copy stream URL on a distinct auth-stripped origin (`https://downloads.<host>/signed/{sig}.{exp}/state-versions/:sv_id/raw`) so Go's `net/http` automatically strips the `Authorization: Bearer` header while the Worker serves `new Response(obj.body)` directly from `env.STATE_BUCKET.get(key, { ssecKey })` (§5.2). |
+| `GET /api/v2/state-versions/:id/download` | WorkspaceDO and AuditSinkDO | Primary | state:download | Audit before issuing a no-store 307 to a 60-second same-origin signed path. |
 | `GET /api/v2/workspaces/:id/current-state-version-outputs` | **`WorkspaceDO`** | Bookmark (RBAC) | Workspace Read OR authorized `remote-state-consumer` | **Returns ALL outputs on page 1** (CLI only reads page 1!). Masks `value: null` when `sensitive: true` unless caller holds `state:read-outputs-sensitive` (or fetches individual output endpoint). |
 | `GET /api/v2/state-versions/:id/outputs` | **`WorkspaceDO`** | Bookmark (RBAC) | Workspace Read / Consumer | Lists outputs for a specific state version. |
-| `GET /api/v2/state-version-outputs/:id` | **`WorkspaceDO`** + **`AuditSinkDO`** | Bookmark (RBAC) | Workspace `state:download` | Reveals exact output value (including `sensitive: true` for `data.tfe_outputs` / `ephemeral.tfe_outputs`), emitting an audit event to `AuditSinkDO`. |
+| `GET /api/v2/state-version-outputs/:id` | **`WorkspaceDO`** + **`AuditSinkDO`** | Bookmark (RBAC) | Workspace `state:download` or active approved output consumer | Reveals exact output value (including `sensitive: true` for `data.tfe_outputs` / `ephemeral.tfe_outputs`), emitting an audit event to `AuditSinkDO`. |
 
 #### Internal Runner `backend "http"` State Endpoints (Option 2 Execution Path)
 
-During remote runs, stock `terraform` inside the ephemeral `RunnerDO` container uses its built-in **`backend "http"`** (injected via `_terroir_backend_override.tf.json`, see [Doc 04 §3.3](./04-workflows-runners-and-streaming.md#33-native-backend-http-execution--zero-ambient-credentials)) authenticated strictly by the scoped per-phase `EXECUTOR_SERVICE` token (`Authorization: Bearer <tfc_exec_token>`). Zero R2 credentials or SSE-C keys ever enter the container:
+Stock Terraform uses HTTP Basic over TLS on backend routes (TF_HTTP_USERNAME=run, TF_HTTP_PASSWORD set to the scoped phase token). The separate credential relay uses Bearer. See the [wire contract](../research/terraform-client-contract.md).
 
 | Method & Path | Owning Actor / Store | Auth Scope | Behavior |
 | :--- | :--- | :--- | :--- |
@@ -285,12 +287,13 @@ During remote runs, stock `terraform` inside the ephemeral `RunnerDO` container 
 | `POST /internal/tf-http-backend/v1/workspaces/:wsId/state?ID=<lockId>` | **`WorkspaceDO`** -> **R2 (`ssecKey`)** + **`OrgHubDO`** + **`AuditSinkDO`** | `EXECUTOR_SERVICE` (**`apply` phase ONLY**; `403` for `plan`/`drift`) | Handles stock Terraform's **mid-apply incremental state checkpoints** and final state writes natively. Verifies lock ownership & monotonic `serial`/`lineage`, writes immutable raw `.tfstate` JSON to R2 with native SSE-C (`env.STATE_BUCKET.put(key, stream, { ssecKey, onlyIf: { etagDoesNotMatch: "*" } })`), commits `serial` atomically in `WorkspaceDO.transactionSync()`, broadcasts real-time serial/lock progress to `OrgHubDO` -> TanStack DB, and emits an audit event to `AuditSinkDO` -> R2. |
 | `POST /internal/tf-http-backend/v1/workspaces/:wsId/lock` | **`WorkspaceDO`** | `EXECUTOR_SERVICE` (`apply` or locking `plan`) | Integrates stock Terraform's `lock_method = "POST"` with `WorkspaceDO`'s authoritative lock state machine (`transactionSync()`), validating run ownership (returning `423 Locked` with Terraform lock JSON on conflict). |
 | `DELETE /internal/tf-http-backend/v1/workspaces/:wsId/unlock` | **`WorkspaceDO`** | `EXECUTOR_SERVICE` | Releases the runner's HTTP backend sub-lock cleanly (`unlock_method = "DELETE"`) while preserving the outer run queue lease until `RunWorkflow` finalizes. |
-| `GET /internal/tf-credentials/v1/workspaces/:wsId/runs/:runId/:provider` | Worker -> **`env.OIDC_GATEWAY`** (private RPC) | `EXECUTOR_SERVICE` (`plan \| apply \| drift`) | Run-scoped loopback credential refresh endpoint (`AWS_CONTAINER_CREDENTIALS_FULL_URI` / GCP executable credential source). Calls `env.OIDC_GATEWAY.mintRunCredentials(...)` on the isolated `terroir-oidc-gateway` Worker, which exchanges a fresh 5-min Cloudflare Managed OIDC JWT at AWS/GCP STS or RFC 8693 and returns **only** short-lived cloud session credentials so arbitrarily long applies auto-refresh without raw OIDC JWTs ever entering the container. |
+| `GET /internal/tf-credentials/v1/workspaces/:wsId/runs/:runId/:provider` | Worker -> **`env.OIDC_GATEWAY`** (private RPC) | `EXECUTOR_SERVICE` (`plan \| apply \| drift`) | Run-scoped loopback credential refresh endpoint (`AWS_CONTAINER_CREDENTIALS_FULL_URI` / GCP executable credential source). Calls `env.OIDC_GATEWAY.mintRunCredentials(...)` on the isolated `terroir-oidc-gateway` Worker, which exchanges a fresh 5-min Cloudflare Managed OIDC JWT at AWS/GCP STS and returns **only** short-lived cloud session credentials so arbitrarily long applies auto-refresh without raw OIDC JWTs ever entering the container. |
 
 ### 3.6 Variables & Variable Sets
 
 | Method & Path | Owning Actor / Store | D1 Session Mode | RBAC Action | Implementation Notes |
 | :--- | :--- | :--- | :--- | :--- |
+| `GET /api/v2/workspaces/:id/vars/:var_id` | WorkspaceDO | Primary | Variable read | Check parent and redact sensitive values on refresh. |
 | `GET /api/v2/workspaces/:id/vars` | **`WorkspaceDO`** | Bookmark (RBAC) | Workspace Read | Lists workspace variables; `value` is ALWAYS `null` when `sensitive: true`. |
 | `POST /api/v2/workspaces/:id/vars` | **`WorkspaceDO`** | Bookmark (RBAC) | Workspace `manage_variables` | Creates `var-<ulid>` (`category: "terraform" \| "env"`, `hcl`, `sensitive`). Sensitive values envelope-encrypted with per-var 256-bit DEK wrapped by active Secrets Store KEK + AAD `var:<wsId>:<varId>`. |
 | `PATCH` / `DELETE /api/v2/workspaces/:id/vars/:var_id` | **`WorkspaceDO`** | Bookmark (RBAC) | Workspace `manage_variables` | `omitempty` PATCH: omitting `value` on a sensitive var preserves existing ciphertext; toggling `sensitive: false -> true` encrypts in place; `true -> false` is rejected (`422`) unless a new value is supplied (matching TFC). |
@@ -323,7 +326,7 @@ During remote runs, stock `terraform` inside the ephemeral `RunnerDO` container 
 | `GET` / `POST /api/v2/team-projects`, `GET` / `PATCH` / `DELETE /api/v2/team-projects/:id` | D1 Session -> **`ProjectDO`** + **`OrgHubDO`** | `first-primary` | Org/Project Admin | Supports `filter[project][id]`, presets (`read`, `write`, `maintain`, `admin`) and `custom` granular flags (`tfe_team_project_access`). Immediately broadcasts RBAC revocation tombstones via `OrgHubDO`. |
 | `GET` / `POST /api/v2/team-workspaces`, `GET` / `PATCH` / `DELETE /api/v2/team-workspaces/:id` | D1 Session -> **`WorkspaceDO`** + **`OrgHubDO`** | `first-primary` | Workspace Admin | Supports `filter[workspace][id]`, presets (`read`, `plan`, `write`, `admin`) and `custom` flags (`tfe_team_access`). |
 | `GET /api/v2/account/details` | D1 Session | `first-unconstrained` | Authenticated | Returns current user identity (`id`, `username`, `email`, `is-service-account`). |
-| `GET` / `POST /api/v2/users/:id/authentication-tokens`, `GET` / `POST /api/v2/teams/:id/authentication-tokens` (+ legacy `/teams/:id/authentication-token`), `GET` / `POST` / `DELETE /api/v2/organizations/:org/authentication-token`, `DELETE /api/v2/authentication-tokens/:id` | D1 Session + **`AuditSinkDO`** | `first-primary` | Self / Team Admin / Org Owner | Stores only SHA-256 hash; plaintext returned once on creation. API tokens cannot mint new API tokens (`403`). Supports `expired-at` & `description`. |
+| Team and organization authentication-token routes (singular and plural), user token management | D1 | Primary | Explicit token management | Allow authorized owner sessions/user tokens and scoped approved bootstrap applies to create team/org tokens. No arbitrary user token minting. Return new secrets once. |
 | `GET` / `POST` / `DELETE` `/api/v2/organizations/:org/oauth-clients` & `/api/v2/oauth-tokens/*` | **Deferred (Post-1.0)** | N/A | N/A | Deferred alongside `tfe_oauth_client` and GitHub App webhooks (`RepoDO`). v1.0 workspaces are API/CLI-driven and GitHub CI uses Inbound OIDC Token Exchange (`POST /api/v1/ci/token-exchange`; see [Doc 08](./08-github-actions-and-inbound-oidc.md)). |
 | `GET /api/v2/workspaces/:id/current-assessment-result`, `GET /api/v2/assessment-results/:id`, `GET /api/v2/assessment-results/:id/{json-output,json-schema,log-output}` | **`WorkspaceDO`** + **`RunDO`** + **R2** | Bookmark (RBAC) | Workspace Read | Exposes latest drift assessment (`drifted`, `succeeded`, `error-msg`, `created-at`, redacted JSON plan & logs from R2) matching `go-tfe` `AssessmentResults`. |
 
@@ -454,7 +457,7 @@ export class JsonApiIncluder<Ctx> {
                 seen.set(key, item);
                 included.push(item);
               }
-              nextFrontier.push(item);
+              nextFrontier.push(seen.get(key)!);
             }
           }),
         );
@@ -555,18 +558,18 @@ All non-2xx `/api/v2/*` responses return `Content-Type: application/vnd.api+json
 | `404 Not Found` | `ErrResourceNotFound` | Unknown resource ID, brand-new workspace `current-state-version`, or hidden resource |
 | `409 Conflict` | Lock / conflict error | Workspace already locked, state `serial`/`lineage` mismatch, stale saved plan (`SAVED_PLAN_STALE`), `safe-delete` with non-empty state |
 | `410 Gone` | Expired link error | Expired post-completion `log-read-url` |
-| `413 Payload Too Large` | Size error | Config tarball `>250 MiB` or state upload `>32 MiB` |
+| `413 Payload Too Large` | Size error | Config tarball `>95 MiB` or state upload `>32 MiB` |
 | `422 Unprocessable Entity` | Validation error | Invalid field, duplicate name, DAG cycle in Run Trigger, clearing non-nullable field |
 | `429 Too Many Requests` | Auto-retried by `go-tfe` | Rate limit exceeded (includes `Retry-After`) |
 | `503 Service Unavailable` | Auto-retried by `go-tfe` | Transient upstream/JWKS unavailability (includes `Retry-After`) |
 
 ---
 
-## 5. Dual `/signed/{sig.exp}/` HMAC Router & Terraform `>1.17` Wire Quirks
+## 5. Dual `/signed/{sig.exp}/` HMAC Router & Terraform `>=1.17.3` Wire Quirks
 
 ### 5.1 Dual-Mounted Signed URL Router
 
-`go-tfe` strips `Authorization: Bearer` headers on artifact uploads, state downloads, and log reads, and **rewrites query parameters** (`?offset=0&limit=65536`) on every `log-read-url` poll. Mounting transfer/log handlers on a dual router solves this cleanly:
+Uploads can be unauthenticated. State downloads can include Authorization. Log reads replace the query. Use a signed path and avoid forwarding credentials.
 
 ```
 Authenticated route:  /api/v2/plans/:plan_id/logs           (Bearer token / RBAC checked)
@@ -580,7 +583,7 @@ Signed capability:    /signed/{sig}.{exp}/plans/:plan_id/logs?offset=0&limit=655
 - **Verification:** Constant-time check via `crypto.subtle.verify("HMAC", ...)`, reject `401` on invalid signature, reject `410 Gone` on `now > exp`.
 - **Log URL Expiry Anchoring:** For `plans/:id/logs` and `applies/:id/logs`, the middleware checks `RunDO` phase status: while the phase is still running, expiry is NOT enforced mid-stream; once terminal, expiry is anchored at `max(phaseCompletedAt, issuedAt) + 3600s` (60 minutes), returning `410 Gone` after expiration.
 
-### 5.2 Exact Terraform `>1.17` Wire Quirks Matrix
+### 5.2 Exact Terraform `>=1.17.3` Wire Quirks Matrix
 
 Every quirk below was identified directly from `hashicorp/terraform` (`internal/cloud`), `hashicorp/go-tfe`, and empirical compatibility testing:
 
@@ -589,10 +592,10 @@ Every quirk below was identified directly from `hashicorp/terraform` (`internal/
 | **1** | **`STX` (`0x02`) & `ETX` (`0x03`) Log Framing** | `GET /signed/{sig}.{exp}/(plans\|applies)/:id/logs?offset=&limit=` MUST synthesize ASCII `STX` (`0x02`) at absolute byte offset `0`, serve raw UTF-8/ANSI bytes contiguously across the live `RunDO` -> cold R2 handoff, and append ASCII `ETX` (`0x03`) as the final byte **ONLY** when the phase has reached a terminal state (`phase_done === true`). Never emit `ETX` prematurely or `go-tfe` truncates logs. |
 | **2** | **3 Apply Log Preamble Lines** | Terraform's `internal/cloud` apply log reader unconditionally discards the first **3 lines** of every apply log (expecting HCP Terraform's 3-line version/runner banner). `RunDO` MUST prepend an exact 3-line `APPLY_LOG_PREAMBLE` immediately after `STX` (`0x02`) on apply streams (e.g., `Terraform v1.17.x\nInitializing remote apply...\n\n`) so the first real apply output line is never eaten! |
 | **3** | **Confirmation Checkpoint Race Guard** | Even after the Plan container exits and plan summary counts are computed, `GET /api/v2/plans/:id` MUST continue reporting `plan.status = "running"` and `GET /api/v2/runs/:id` MUST report `run.status = "planning"` until `RunWorkflow` has durably persisted the approval checkpoint (`is_confirmable = true` in `RunDO`). Otherwise the CLI polls `planned`, observes `is-confirmable: false`, and exits without prompting `Do you want to perform these actions?`. |
-| **4** | **`307 Temporary Redirect` on State Download (Bearer Stripping + R2 Native SSE-C)** | Because R2 state objects are encrypted at rest with **R2 native SSE-C (`ssecKey` from Secrets Store)** (keeping raw `.tfstate` JSON in R2 with zero custom `TFC1` chunked AEAD binary framing), `GET /api/v2/state-versions/:id/download` audits the read to `AuditSinkDO` and returns **`307 Temporary Redirect`** (`Cache-Control: no-store`) to `https://downloads.<host>/signed/{sig}.{exp}/state-versions/:sv_id/raw` (60s TTL). Because `downloads.<host>` is a distinct host, Go's `net/http` client **automatically strips the `Authorization: Bearer` header** on redirect, while the Worker calls `env.STATE_BUCKET.get(key, { ssecKey })` and returns `new Response(obj.body)` **zero-copy** with zero JS decryption or buffering. |
+| **4** | State download | A same-origin 307 can retain Authorization. Verify the signed path independently, discard the incidental header and stream with the unwrapped object key. |
 | **5** | **All Outputs on Page 1** | `GET /api/v2/workspaces/:id/current-state-version-outputs` ignores small default pagination and returns **all** outputs on page 1 (`page[size] = max(requested, totalCount)`), because Terraform CLI `terraform output` and `data.tfe_outputs` only inspect page 1. |
-| **6** | **Bare Config Upload PUTs** | `go-tfe` uploads `.tar.gz` config tarballs via `PUT <upload-url>` with bare `Content-Type: application/octet-stream` and no `Authorization` header. Our `/signed/{sig}.{exp}/configuration-versions/:id/upload` route does NOT sign `Content-Type` or `Content-Length`, streams zero-copy directly into R2 with native SSE-C (`ssecKey`), and enforces a streaming `250 MiB` cap (`413`). |
-| **7** | **Two-Step State Upload + Verbatim JSON** | Modern Terraform (`>1.17`) defaults to two-step upload (`POST /state-versions` omitting `state`, followed by `PUT hosted-state-upload-url` and optional `PUT hosted-json-state-upload-url`). `terroir` supports BOTH two-step and inline base64 modes, and stores state bytes **verbatim** without JSON re-serialization so Terraform `1.12+` managed resource identity metadata is never stripped. |
+| **6** | **Bare Config Upload PUTs** | `go-tfe` uploads `.tar.gz` config tarballs via `PUT <upload-url>` with bare `Content-Type: application/octet-stream` and no `Authorization` header. Our `/signed/{sig}.{exp}/configuration-versions/:id/upload` route does NOT sign `Content-Type` or `Content-Length`, streams zero-copy directly into R2 with native SSE-C (`ssecKey`), and enforces a streaming `95 MiB` cap (`413`). |
+| **7** | **Two-Step State Upload + Verbatim JSON** | Modern Terraform (`>=1.17.3`) defaults to two-step upload (`POST /state-versions` omitting `state`, followed by `PUT hosted-state-upload-url` and optional `PUT hosted-json-state-upload-url`). `terroir` supports BOTH two-step and inline base64 modes, and stores state bytes **verbatim** without JSON re-serialization so Terraform `1.12+` managed resource identity metadata is never stripped. |
 | **8** | **Terraform 1.16+ Uppercase Key/Value Tag Matching** | `GET /api/v2/organizations/:org/workspaces?search[tags]=...` and `tag-bindings` preserve exact case for key/value tags (e.g., `Env:Prod`, `Team:CoreInfra`) rather than lowercasing all tag queries. |
 | **9** | **Terraform 1.17+ `-minimal-refresh` & Modern CLI Flags** | `POST /api/v2/runs` accepts and persists `minimal-refresh`, `refresh`, `refresh-only`, `target-addrs`, `replace-addrs`, `allow-empty-apply`, `save-plan`, and `variables` (`CliRunVariables`), forwarding them verbatim to `RunnerProvider` (§2 of [Doc 04](./04-workflows-runners-and-streaming.md)). |
 | **10** | **Saved Plan & Stale Plan Rejection (`plan -out`)** | Runs created with `save-plan: true` record `(base_lineage, base_serial)` in `WorkspaceDO` and release the FIFO queue while parked. If another run applies and increments `serial` before the saved plan is applied, `POST /runs/:id/actions/apply` rejects with `409 Conflict` (`SAVED_PLAN_STALE`) and marks the parked run `discarded`. |
@@ -606,7 +609,7 @@ Every quirk below was identified directly from `hashicorp/terraform` (`internal/
 In v1.0, `terroir` pivots away from inbound GitHub App webhooks (`/webhooks/github` + `GITHUB_WEBHOOK_SECRET` + `RepoDO`) to **GitHub Actions + Inbound OIDC Token Exchange**:
 
 1. **Zero-Secret OIDC Token Exchange (`POST /api/v1/ci/token-exchange`):**
-   - Because Cloudflare Access does not natively verify GitHub Actions OIDC JWTs, `POST /api/v1/ci/token-exchange` sits behind the `/api/*` Cloudflare Access Bypass path (with an optional Cloudflare Access Service Token `CF-Access-Client-Id` / `CF-Access-Client-Secret` outer layer for defense-in-depth).
+   - Because Cloudflare Access does not natively verify GitHub Actions OIDC JWTs, `POST /api/v1/ci/token-exchange` sits behind the the machine paths in chapter 09 Cloudflare Access Bypass path (with an optional Cloudflare Access Service Token `CF-Access-Client-Id` / `CF-Access-Client-Secret` outer layer for defense-in-depth).
    - The Control-Plane Worker cryptographically verifies GitHub's RS256 OIDC JWT against `https://token.actions.githubusercontent.com/.well-known/jwks` (cached in-isolate + `caches.default`), evaluates declarative D1 `github_oidc_trust_rules` (matching repository, ref/branch, environment, workflow ref, and target workspace/project scope), and mints a short-lived **15-minute `tfc_ci_` Bearer token** (SHA-256 hashed in D1 `api_tokens`, audited to `AuditSinkDO`).
 2. **Standard `/api/v2/*` Execution via First-Party Actions (`actions/terroir-auth` & `actions/terroir-run`):**
    - `actions/terroir-auth` performs the OIDC token exchange and exports the masked `tfc_ci_` token for stock `terraform` CLI or `hashicorp/tfe` jobs.
@@ -624,5 +627,5 @@ In v1.0, `terroir` pivots away from inbound GitHub App webhooks (`/webhooks/gith
 All protocol contracts in this document are verified continuously by the 3-tier compatibility pyramid ([integration-test-suites.md](../other-implementations/integration-test-suites.md)):
 
 1. **Tier 1 (`@cloudflare/vitest-pool-workers`):** JSON:API schema & recursive `?include=` tests, `omitempty` PATCH regression tests, `/signed/{sig}.{exp}/` query-mutability & expiry-anchoring tests, `STX`/`ETX` + 3-line apply preamble tests, `WorkspaceDO` lock & two-step state CAS race tests, D1 session bookmark read-after-write tests, `RunTrigger` DAG cycle (incl. disabled edges) tests, and Inbound GitHub OIDC JWKS verification + `github_oidc_trust_rules` matching + `tfc_ci_` 15-min scope/expiry tests.
-2. **Tier 2 (Stock Terraform `>1.17` E2E):** Headless `terraform login` PKCE, `init` with uppercase key/value tags (1.16+), `-minimal-refresh` (1.17+), `plan -out` + stale plan `409` rejection, `apply`, `output`, `state list/pull/push/mv/rm`, `force-unlock`, and simulated GitHub Actions OIDC (`POST /api/v1/ci/token-exchange` -> `tfc_ci_` -> `actions/terroir-run` config upload + PR speculative plan + merge apply) E2E.
+2. **Tier 2 (Stock Terraform `>=1.17.3` E2E):** Headless `terraform login` PKCE, `init` with uppercase key/value tags (1.16+), `-minimal-refresh` (1.17+), `plan -out` + stale plan `409` rejection, `apply`, `output`, `state list/pull/push/mv/rm`, `force-unlock`, and simulated GitHub Actions OIDC (`POST /api/v1/ci/token-exchange` -> `tfc_ci_` -> `actions/terroir-run` config upload + PR speculative plan + merge apply) E2E.
 3. **Tier 3 (Upstream HashiCorp Conformance):** Unmodified `hashicorp/go-tfe` integration tests (~70+ tests) and `hashicorp/terraform-provider-tfe` `TestAccTFE*` acceptance tests targeting our `/api/v2/*` surface.

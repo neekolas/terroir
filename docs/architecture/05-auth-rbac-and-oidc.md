@@ -1,5 +1,7 @@
 # Architecture 05: Authentication, Granular RBAC, OIDC Workload Identity & R2 Audit Logging
 
+> [Implementation contracts](09-implementation-contracts.md) govern v1 scope, defaults and safety checks. [Stock client behavior](../research/terraform-client-contract.md) governs the wire protocol.
+
 **Document:** `docs/architecture/05-auth-rbac-and-oidc.md`  
 **Status:** Engineering Design (v1.0 Implementation-Ready)  
 **Last Updated:** December 16, 2026  
@@ -11,7 +13,7 @@
 
 `terroir` operates as a self-hosted, single-organization Terraform Cloud control plane with strict separation across four security planes:
 
-1. **Edge & CLI Authentication Plane:** Cloudflare Access provides sole SSO/MFA identity for the Web UI and `/oauth/authorize` via mandatory cryptographic verification of `Cf-Access-Jwt-Assertion` (never relying on `ctx.access` on Static Assets Workers). Path-scoped Bypass rules expose `/.well-known/*`, `/oauth/token`, and `/api/*` (`/api/v2/*` TFC API and `/api/v1/ci/token-exchange` GitHub Actions Inbound OIDC token exchange, with optional Access Service Token outer layer) directly to Bearer API tokens, PKCE exchanges, and GitHub OIDC RS256 JWTs.
+1. **Edge & CLI Authentication Plane:** Cloudflare Access provides sole SSO/MFA identity for the Web UI and `/oauth/authorize` via mandatory cryptographic verification of `Cf-Access-Jwt-Assertion` (never relying on `ctx.access` on Static Assets Workers). Path-scoped Bypass rules expose `/.well-known/*`, `/oauth/token`, and the machine paths in chapter 09 (`/api/v2/*` TFC API and `/api/v1/ci/token-exchange` GitHub Actions Inbound OIDC token exchange, with optional Access Service Token outer layer) directly to Bearer API tokens, PKCE exchanges, and GitHub OIDC RS256 JWTs.
 2. **Bounded Identity & Directory Store (D1 Read Replication + Sessions):** Users, Teams, Organization config, API token SHA-256 hashes (including short-lived 15-min `tfc_ci_` tokens), `github_oidc_trust_rules`, short-lived PKCE auth codes, outbound OIDC provider configs (zero self-hosted OIDC RSA signing keys), and compact directory projections reside in **Cloudflare D1** using `env.DB.withSession(bookmark)` (`first-unconstrained` for low-latency global edge auth reads; `first-primary` for revocations and RBAC mutations) with explicit bookmark propagation (`X-Terroir-D1-Bookmark`).
 3. **Centralized 3-Tier Granular RBAC (`packages/rbac`):** Evaluates permissions across D1 (User → OrgRole + Teams), `ProjectDO` (Team → Project grants), and `WorkspaceDO` (Team → Workspace overrides), enforcing strict `401` vs. `403` vs. `404` responses and broadcasting real-time revocation tombstones via `OrgHubDO`.
 4. **Inbound GitHub OIDC, Managed Outbound OIDC Gateway & Unbounded R2 Audit Plane:** `packages/oidc` implements **Inbound GitHub Actions OIDC verification** (`POST /api/v1/ci/token-exchange` against `https://token.actions.githubusercontent.com/.well-known/jwks` -> 15-min `tfc_ci_` token; full spec in [08-github-actions-and-inbound-oidc.md](./08-github-actions-and-inbound-oidc.md)) and **Outbound STS / RFC 8693 credential exchange codecs** backed 100% by **Cloudflare's Managed OIDC Issuer** (`https://oidc.cloudflare.com/accounts/<ACCOUNT_ID>`, and `/federated` for `federated_credentials`) inside a dedicated isolated **`terroir-oidc-gateway` Worker** (`apps/oidc-gateway/`, `workersDev: false`, zero public routes, private RPC `env.OIDC_GATEWAY`). Zero self-hosted OIDC RSA signing keys or `/.well-known/jwks.json` exist, and raw Cloudflare OIDC JWTs never leave the gateway or enter runner containers. All append-only audit logs stream asynchronously through `AuditSinkDO` to immutable time-partitioned compressed/encrypted JSONL files in **R2** — **never D1**.
@@ -22,7 +24,7 @@ flowchart TB
         Browser["Web UI (TanStack Start + DB)"]
         CLI["Stock Terraform CLI (>1.17)<br/>& hashicorp/tfe"]
         GHA["GitHub Actions<br/>(actions/terroir-auth & terroir-run)<br/>Inbound OIDC RS256 JWT"]
-        CloudIdP["Cloud Verifiers<br/>(AWS STS, GCP WIF, Anthropic, OpenAI)"]
+        CloudIdP["Cloud Verifiers<br/>(AWS STS, GCP WIF)"]
     end
 
     subgraph Edge["Cloudflare Edge & Access"]
@@ -173,170 +175,13 @@ export function attachBookmarkHeaders(
 
 ### 2.3 Bounded D1 Schema (Identity, RBAC Directory, Tokens & OIDC)
 
-All tables below are strictly bounded in row count. Unbounded operational telemetry (audit logs, run logs, state blobs) is strictly excluded.
-
-```sql
--- 0001_identity_rbac_oidc.sql
-
-CREATE TABLE organizations (
-  id                  TEXT PRIMARY KEY,              -- e.g. 'org-acme'
-  name                TEXT NOT NULL UNIQUE,          -- e.g. 'acme-infra'
-  email               TEXT NOT NULL,
-  active_kek_id       TEXT NOT NULL DEFAULT 'v1',    -- Secrets Store KEK for small D1/DO secrets ('v1', 'v2', ...)
-  active_sse_key_id   TEXT NOT NULL DEFAULT 'v1',    -- Secrets Store R2 SSE-C key for state/plan blobs ('v1', 'v2', ...)
-  default_token_ttl_s INTEGER NOT NULL DEFAULT 7776000, -- 90 days
-  created_at          TEXT NOT NULL,
-  updated_at          TEXT NOT NULL
-);
-
-CREATE TABLE users (
-  id                  TEXT PRIMARY KEY,              -- 'user-<ulid>'
-  access_sub          TEXT NOT NULL UNIQUE,          -- Immutable Cloudflare Access JWT `sub`
-  email               TEXT NOT NULL,
-  display_name        TEXT NOT NULL,
-  org_role            TEXT NOT NULL CHECK (org_role IN ('owner', 'admin', 'member')),
-  idp_groups_json     TEXT NOT NULL DEFAULT '[]',    -- Cached raw IdP/Access group names
-  groups_synced_at    TEXT,
-  disabled_at         TEXT,                          -- Non-null immediately blocks all auth
-  created_at          TEXT NOT NULL,
-  updated_at          TEXT NOT NULL
-);
-CREATE INDEX idx_users_email ON users(email);
-
-CREATE TABLE teams (
-  id                  TEXT PRIMARY KEY,              -- 'team-<ulid>'
-  org_id              TEXT NOT NULL REFERENCES organizations(id),
-  name                TEXT NOT NULL,
-  visibility          TEXT NOT NULL DEFAULT 'organization' CHECK (visibility IN ('secret', 'organization')),
-  -- Org-level team permissions matching hashicorp/tfe `tfe_team.organization_access`
-  manage_projects     INTEGER NOT NULL DEFAULT 0,
-  manage_workspaces   INTEGER NOT NULL DEFAULT 0,
-  manage_policies     INTEGER NOT NULL DEFAULT 0,
-  manage_vcs_settings INTEGER NOT NULL DEFAULT 0,
-  read_projects       INTEGER NOT NULL DEFAULT 0,
-  read_workspaces     INTEGER NOT NULL DEFAULT 0,
-  managed_by_iac      INTEGER NOT NULL DEFAULT 0,
-  created_at          TEXT NOT NULL,
-  updated_at          TEXT NOT NULL,
-  UNIQUE(org_id, name)
-);
-
-CREATE TABLE team_memberships (
-  team_id             TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
-  user_id             TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  source              TEXT NOT NULL CHECK (source IN ('manual', 'access_group', 'iac')),
-  created_at          TEXT NOT NULL,
-  PRIMARY KEY (team_id, user_id)
-);
-CREATE INDEX idx_team_memberships_user ON team_memberships(user_id);
-
-CREATE TABLE team_idp_group_mappings (
-  id                  TEXT PRIMARY KEY,
-  team_id             TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
-  idp_group_name      TEXT NOT NULL,                 -- Case-sensitive Access/IdP group name
-  created_at          TEXT NOT NULL,
-  UNIQUE(team_id, idp_group_name)
-);
-CREATE INDEX idx_idp_group_name ON team_idp_group_mappings(idp_group_name);
-
--- 6-tier partitioned API tokens (ONLY SHA-256 hashes stored, never plaintext)
-CREATE TABLE api_tokens (
-  id                  TEXT PRIMARY KEY,              -- 'at-<ulid>'
-  tier                TEXT NOT NULL CHECK (tier IN ('user', 'team', 'org', 'ci', 'exec', 'boot')),
-  prefix              TEXT NOT NULL,                 -- 'tfc_u_', 'tfc_t_', 'tfc_o_', 'tfc_ci_', 'tfc_exec_', 'tfc_boot_'
-  token_hash          TEXT NOT NULL UNIQUE,          -- Lowercase hex SHA-256 of full raw token
-  description         TEXT NOT NULL DEFAULT '',
-  org_id              TEXT NOT NULL REFERENCES organizations(id),
-  user_id             TEXT REFERENCES users(id) ON DELETE CASCADE,
-  team_id             TEXT REFERENCES teams(id) ON DELETE CASCADE,
-  -- For 'ci' tokens (tfc_ci_, 15-min TTL): strict JSON scope { ruleId, repo, ref, scopeType, scopeId, preset }
-  ci_scope_json       TEXT,
-  -- For 'exec' tokens only: strict JSON scope { runId, workspaceId, phase, allowedOutputWorkspaceIds[] }
-  exec_scope_json     TEXT,
-  created_by_user_id  TEXT REFERENCES users(id),
-  expires_at          TEXT,                          -- Mandatory for 'ci' (<= 15m), 'exec', and 'boot'; optional/policy for others
-  revoked_at          TEXT,                          -- Non-null -> immediate 401
-  last_used_at        TEXT,                          -- Debounced updates (>= 5 min interval)
-  created_at          TEXT NOT NULL
-);
-CREATE INDEX idx_api_tokens_hash ON api_tokens(token_hash) WHERE revoked_at IS NULL;
-CREATE INDEX idx_api_tokens_user ON api_tokens(user_id) WHERE user_id IS NOT NULL;
-CREATE INDEX idx_api_tokens_team ON api_tokens(team_id) WHERE team_id IS NOT NULL;
-
--- Short-lived (60s TTL) single-use OAuth2 PKCE authorization codes for `terraform login`
-CREATE TABLE oauth_authorization_codes (
-  code_hash           TEXT PRIMARY KEY,              -- Hex SHA-256 of raw auth code
-  user_id             TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  client_id           TEXT NOT NULL,
-  redirect_uri        TEXT NOT NULL,
-  code_challenge      TEXT NOT NULL,
-  code_challenge_method TEXT NOT NULL CHECK (code_challenge_method = 'S256'),
-  expires_at          TEXT NOT NULL,                 -- ISO-8601, strictly now + 60s
-  created_at          TEXT NOT NULL
-);
-CREATE INDEX idx_oauth_codes_exp ON oauth_authorization_codes(expires_at);
-
--- Outbound OIDC Provider Configs (Cloudflare Managed OIDC + Isolated terroir-oidc-gateway)
--- ZERO self-hosted OIDC RSA signing keys (`oidc_signing_keys`) exist in D1 or Secrets Store.
--- Cryptographic authority is 100% delegated to `https://oidc.cloudflare.com/accounts/<ACCOUNT_ID>`
--- (and `/federated` for built-in `federatedCredential` bindings) via `apps/oidc-gateway`.
-CREATE TABLE oidc_provider_configs (
-  id                   TEXT PRIMARY KEY,             -- 'oidc-<ulid>'
-  org_id               TEXT NOT NULL REFERENCES organizations(id),
-  name                 TEXT NOT NULL,
-  template_type        TEXT NOT NULL CHECK (template_type IN ('aws', 'gcp', 'anthropic', 'openai', 'custom')),
-  phase_scope          TEXT NOT NULL CHECK (phase_scope IN ('plan', 'apply')),
-  gateway_binding_key  TEXT NOT NULL,                -- Static binding key on terroir-oidc-gateway (e.g. 'OIDC_CORE_NET_PROD_PLAN')
-  audience             TEXT NOT NULL,                -- e.g. 'terroir:<org>:<project>:<workspace>:<plan|apply>' (or per-project+phase at >40 ws)
-  session_duration_sec INTEGER NOT NULL DEFAULT 3600 CHECK (session_duration_sec BETWEEN 900 AND 3600),
-  scope_type           TEXT NOT NULL CHECK (scope_type IN ('org', 'project', 'workspace')),
-  scope_id             TEXT,                         -- NULL for 'org', projectId, or workspaceId
-  config_json          TEXT NOT NULL,                -- Non-secret target params (roleArn, workloadProviderName, serviceAccountEmail, tokenUrl)
-  created_at           TEXT NOT NULL,
-  updated_at           TEXT NOT NULL,
-  UNIQUE(org_id, name)
-);
-
--- Compact directory projections for fast RBAC-filtered listing & TanStack DB snapshots
--- (Authoritative state & grants remain in ProjectDO / WorkspaceDO)
-CREATE TABLE projects_index (
-  id                  TEXT PRIMARY KEY,              -- 'prj-<ulid>'
-  org_id              TEXT NOT NULL REFERENCES organizations(id),
-  name                TEXT NOT NULL,
-  description         TEXT NOT NULL DEFAULT '',
-  managed_by_iac      INTEGER NOT NULL DEFAULT 0,
-  updated_at          TEXT NOT NULL,
-  UNIQUE(org_id, name)
-);
-
-CREATE TABLE workspaces_index (
-  id                  TEXT PRIMARY KEY,              -- 'ws-<ulid>'
-  org_id              TEXT NOT NULL REFERENCES organizations(id),
-  project_id          TEXT NOT NULL REFERENCES projects_index(id),
-  name                TEXT NOT NULL,
-  execution_mode      TEXT NOT NULL DEFAULT 'remote',
-  terraform_version   TEXT NOT NULL,
-  auto_apply          INTEGER NOT NULL DEFAULT 0,
-  locked              INTEGER NOT NULL DEFAULT 0,
-  locked_by_json      TEXT,
-  drift_status        TEXT NOT NULL DEFAULT 'unknown',
-  current_run_id      TEXT,
-  current_run_status  TEXT,
-  tags_json           TEXT NOT NULL DEFAULT '[]',    -- Preserves case for TF 1.16+ key/value tags
-  managed_by_iac      INTEGER NOT NULL DEFAULT 0,
-  updated_at          TEXT NOT NULL,
-  UNIQUE(org_id, name)
-);
-CREATE INDEX idx_ws_index_project ON workspaces_index(project_id);
-```
-
----
+Use [02 `4.1](02-actor-state-and-crypto.md) as the only initial migration, then [08 `2.4](08-github-actions-and-inbound-oidc.md). Do not create a parallel identity schema. Resolve API tokens by `token_hash_sha256` and `token_type`. Executor receipts live in the run actors. Bootstrap management credentials have a separate phase-bound scope.
 
 ## 3. Cloudflare Access Edge SSO & Cryptographic Verification
 
 ### 3.1 Path-Scoped Cloudflare Access Topology
 
-Stock Terraform CLI (`>1.17`) and GitHub Actions CI runners cannot follow interactive HTML SSO redirects, and **Cloudflare Access does not natively verify GitHub Actions OIDC JWTs**. `terraform/bootstrap` configures **reusable Cloudflare Access policies** via `/access/policies` (never legacy inline `reusable: false` policies) attached to path-scoped Access Applications on `tf.<domain>`:
+Stock Terraform CLI (`>=1.17.3`) and GitHub Actions CI runners cannot follow interactive HTML SSO redirects, and **Cloudflare Access does not natively verify GitHub Actions OIDC JWTs**. `terraform/bootstrap` configures **reusable Cloudflare Access policies** via `/access/policies` (never legacy inline `reusable: false` policies) attached to path-scoped Access Applications on `tf.<domain>`:
 
 | Path Pattern on `tf.<domain>` | Access Action | Policy Type & Purpose | Worker-Side Verification |
 | :--- | :--- | :--- | :--- |
@@ -344,8 +189,11 @@ Stock Terraform CLI (`>1.17`) and GitHub Actions CI runners cannot follow intera
 | `/oauth/authorize` | **Allow** | Same Reusable Org IdP + MFA policy as Web UI. | Mandatory `Cf-Access-Jwt-Assertion` verification before rendering Wireframe #10 consent or issuing a PKCE auth code. |
 | `/.well-known/*` | **Bypass** | Public Terraform CLI service discovery (`/.well-known/terraform.json` only — zero self-hosted OIDC discovery or JWKS endpoints). | Unauthenticated, strictly read-only, edge-cached. |
 | `/oauth/token` | **Bypass** | CLI loopback PKCE token exchange cannot send browser Access cookies. | Worker enforces single-use 60s code + constant-time PKCE `S256` verification + `redirect_uri` & `client_id` match. |
-| `/api/v1/ci/token-exchange` | **Bypass** *(covered by `/api/*`; optional Access Service Token outer layer)* | GitHub Actions Inbound OIDC token exchange (`actions/terroir-auth` & `actions/terroir-run`). Because Cloudflare Access does not natively verify GitHub OIDC JWTs, Access passes the request through (optionally gated by `CF-Access-Client-Id` / `CF-Access-Client-Secret`). | Worker cryptographically verifies GitHub's RS256 OIDC JWT against `https://token.actions.githubusercontent.com/.well-known/jwks`, matches D1 `github_oidc_trust_rules`, and mints a 15-min `tfc_ci_` token ([Doc 08](./08-github-actions-and-inbound-oidc.md)). |
-| `/api/v2/*` | **Bypass** *(covered by `/api/*`)* | Stock `terraform` CLI, `hashicorp/tfe`, and GitHub Actions (`tfc_ci_`) send `Authorization: Bearer <token>`. | Worker validates **either** 6-tier Bearer token (SHA-256 lookup in D1) **or** valid `Cf-Access-Jwt-Assertion` (for browser SPA requests calling `/api/v2/*`). Requests with neither return `401`. |
+| `/api/v1/ci/token-exchange` | **Bypass** *(covered by the machine paths in chapter 09; optional Access Service Token outer layer)* | GitHub Actions Inbound OIDC token exchange (`actions/terroir-auth` & `actions/terroir-run`). Because Cloudflare Access does not natively verify GitHub OIDC JWTs, Access passes the request through (optionally gated by `CF-Access-Client-Id` / `CF-Access-Client-Secret`). | Worker cryptographically verifies GitHub's RS256 OIDC JWT against `https://token.actions.githubusercontent.com/.well-known/jwks`, matches D1 `github_oidc_trust_rules`, and mints a 15-min `tfc_ci_` token ([Doc 08](./08-github-actions-and-inbound-oidc.md)). |
+| `/api/v2/*` and `/api/v1/admin/*` | Bypass | Noninteractive clients | Check route-scoped Bearer credentials. |
+| `/signed/*` | Bypass | Signed transfers | Verify path capability and live grant. |
+| `/internal/tf-http-backend/*` | Bypass | Terraform | Basic with scoped phase token over TLS. |
+| `/internal/tf-credentials/*` and `/internal/executor/*` | Bypass | Runner | Phase Bearer and receipt. |
 
 ### 3.2 Mandatory `Cf-Access-Jwt-Assertion` Verification (Why `ctx.access` Is Forbidden)
 
@@ -545,11 +393,11 @@ Every bearer token issued by `terroir` uses a fixed, secret-scanner-friendly pre
 
 ### 5.2 Authentication Middleware & Anti-Amplification Rules
 
-1. **Prefix Pre-Filter:** Reject any `Authorization: Bearer <token>` whose prefix is not in `{ tfc_u_, tfc_t_, tfc_o_, tfc_ci_, tfc_exec_, tfc_boot_ }` before touching D1 (`401 Unauthorized`).
+1. **Prefix Pre-Filter:** Reject any `Authorization: Bearer <token>` whose prefix is not in `{ tfc_u_, tfc_t_, tfc_o_, tfc_ci_, tfc_exec_, tfc_boot_, tfc_mgmt_ }` before touching D1 (`401 Unauthorized`).
 2. **Hash Lookup + Constant-Time Verification:**
    - Compute `hash = sha256Hex(rawToken)`.
-   - Query D1 (`first-unconstrained` for standard reads; `first-primary` for mutations/critical actions) for `api_tokens WHERE token_hash = ?1`.
-   - Perform `crypto.subtle.timingSafeEqual(hexToBytes(hash), hexToBytes(row.token_hash))` as defense-in-depth, then verify `row.revoked_at IS NULL`, `(!row.expires_at || now < row.expires_at)`, and (for `tfc_u_`) `user.disabled_at IS NULL`.
+   - Query a fresh primary session for the token and current grants. Use `token_hash_sha256`. A client bookmark does not carry independent revocations.
+   - Perform `crypto.subtle.timingSafeEqual(hexToBytes(hash), hexToBytes(row.token_hash_sha256))` as defense-in-depth, then verify `row.revoked_at IS NULL`, `(!row.expires_at || now < row.expires_at)`, and (for `tfc_u_`) `user.disabled_at IS NULL`.
 3. **Debounced `last_used_at` Updates:** Terraform CLI polls `/api/v2/runs/:id` dozens of times per minute. To prevent D1 primary write amplification, only issue a background `ctx.waitUntil(...)` `UPDATE api_tokens SET last_used_at = ? WHERE id = ?` if `row.last_used_at` is null or older than **5 minutes**.
 4. **Instant Revocation:** `DELETE /api/v2/authentication-tokens/:id` writes `revoked_at = now` on `first-primary`, returns the new `X-Terroir-D1-Bookmark`, emits `token.revoked` to `AuditSinkDO`, and notifies `OrgHubDO` if any active session/WS needs teardown.
 
@@ -652,7 +500,7 @@ Given an authenticated `AuthPrincipal` and target `(projectId, workspaceId)`:
      - Deny everything else.
    - If `principal.tier === "ci"` (`tfc_ci_` minted via Inbound GitHub Actions OIDC; see [Doc 08](./08-github-actions-and-inbound-oidc.md)), ignore user/team tiers completely:
      - Verify target `(projectId, workspaceId)` falls strictly within `principal.ciScope` (`scopeType === "workspace"` matching `workspaceId`, `scopeType === "project"` matching `projectId`, or `scopeType === "org"`).
-     - Map `principal.ciScope.preset` (`read` | `plan` | `write` | `admin`) directly to the matching workspace permission bitmap, denying any capability outside that preset (and unconditionally blocking token minting or RBAC mutation unless explicitly permitted by rule).
+     - Apply the explicit CI allowlist in 08 `2.6. Never inherit human state or variable permissions.
 2. **Org-Wide Superuser Short-Circuit:**
    - If `principal.tier === "boot"` or `principal.tier === "org"` or (`principal.tier === "user"` && `principal.orgRole === "owner"`): grant all workspace/project capabilities (subject to `boot` cutover guard).
    - If `principal.tier === "user"` && `principal.orgRole === "admin"`: grant project/workspace/team management capabilities (excluding owner-only KEK lifecycle deletion).
@@ -660,8 +508,8 @@ Given an authenticated `AuthPrincipal` and target `(projectId, workspaceId)`:
    - Check D1 `teams` rows for `principal.teamIds`: if any team has `manage_workspaces = 1`, grant full workspace management; if `read_workspaces = 1`, seed baseline `read` access.
 4. **3-Tier Union Across `ProjectDO` and `WorkspaceDO`:**
    - Fetch in parallel via DO-RPC:
-     - `projectGrants = await ctx.exports.ProjectDO.getByName(projectId).getGrantsForTeams(principal.teamIds)`
-     - `workspaceGrants = await ctx.exports.WorkspaceDO.getByName(workspaceId).getGrantsForTeams(principal.teamIds)`
+     - `projectGrants = await ctx.exports.ProjectDO.getByName("project:" + projectId).getGrantsForTeams(principal.teamIds)`
+     - `workspaceGrants = await ctx.exports.WorkspaceDO.getByName("workspace:" + workspaceId).getGrantsForTeams(principal.teamIds)`
    - **Precedence Rule (HCP Terraform Compatible):**
      - Start with an all-false capability bitmap.
      - For each `teamId ∈ principal.teamIds`, take the **additive union (logical OR / highest ordinal level)** of that team's `ProjectGrant` (Tier 2) and `WorkspaceGrant` (Tier 3) — matching HCP Terraform's model where workspace grants layer additional permissions on top of project grants, and multi-team membership yields the union of all teams' grants.
@@ -712,124 +560,16 @@ Following Cloudflare's official [Custom Provider Gateway pattern](https://develo
    - **Declarative Provisioning:** `infra/bootstrap` manages `terroir-oidc-gateway`'s static `oidc_tokens` bindings alongside the AWS/GCP trust policies in a single unified Terraform apply (see [07-bootstrap-and-terraform-module.md](./07-bootstrap-and-terraform-module.md)).
    - **Dev Isolation Guarantee:** Local live OIDC runs use `dev: { remote: true }`, which causes Cloudflare to sign JWTs with `sub: worker:<GATEWAY_WORKER_ID>:dev` — strictly rejected by production AWS/GCP trust policies pinning `worker:<GATEWAY_WORKER_ID>`.
 
-### 7.2 Gateway-Side STS Token Exchange & Loopback Refresh (Solves 5-Min JWT TTL & Never Leaks Raw JWTs)
+### 7.2 Private exchange and refresh
 
-Cloudflare Managed OIDC JWTs have a fixed **5-minute lifetime (`exp = iat + 300`)**, which is far shorter than long-running Terraform applies (30–120+ minutes) — AND handing raw OIDC JWTs directly to untrusted Terraform `local-exec` / external data sources inside a container creates token-exfiltration risk. **Gateway-Side STS Token Exchange** solves both problems simultaneously:
+See [09](09-implementation-contracts.md) for the grant, destination and refresh checks. The gateway takes a run reference and verifies the live phase. Resolve the role, audience and provider endpoint from trusted deployed configuration. Never accept an exchange URL or binding key from the caller.
 
-```mermaid
-sequenceDiagram
-    participant Runner as RunnerDO / Container<br/>(stock terraform + tfc_exec_)
-    participant CP as terroir-control-plane<br/>(/internal/tf-credentials/v1/*)
-    participant GW as terroir-oidc-gateway<br/>(workersDev: false · Private RPC)
-    participant CF as Cloudflare Managed OIDC<br/>(oidc.cloudflare.com/accounts/<ID>)
-    participant STS as AWS STS / GCP STS+IAM /<br/>RFC 8693 Provider
+| Provider | Exchange | Refresh |
+| --- | --- | --- |
+| AWS | AssumeRoleWithWebIdentity using the phase-specific trust policy | AWS SDK container credential endpoint |
+| GCP | STS federation followed by service-account impersonation | Prove a loopback metadata adapter with the stock provider |
 
-    Runner->>CP: Start phase OR SDK refresh request (Bearer tfc_exec_)
-    CP->>CP: Verify tfc_exec_ matches active (runId, workspaceId, phase)<br/>Resolve allowed gateway_binding_key & roleArn from D1
-    CP->>GW: RPC env.OIDC_GATEWAY.mintRunCredentials({ bindingKey, provider, roleArn, runId, phase, durationSeconds })
-    GW->>CF: await env[bindingKey].getToken() [5-min RS256 JWT]
-    CF-->>GW: Signed JWT (iss=oidc.cloudflare.com/accounts/<ID>, sub=worker:<GW_ID>, aud=terroir:...)
-    GW->>STS: Exchange JWT (AWS AssumeRoleWithWebIdentity / GCP v1/token -> generateAccessToken / RFC 8693)
-    STS-->>GW: Short-lived cloud session credentials (15–60 min)
-    GW-->>CP: Return ONLY short-lived cloud session credentials (raw OIDC JWT discarded!)
-    CP-->>Runner: Return AWS ECS cred JSON / GCP executable cred JSON
-```
-
-```typescript
-// apps/oidc-gateway/src/index.ts (Workers RPC Entrypoint Contract)
-import { WorkerEntrypoint } from "cloudflare:workers";
-
-export interface MintRunCredentialsRequest {
-  readonly bindingKey: string;            // e.g. "OIDC_CORE_NET_PROD_APPLY"
-  readonly provider: "aws" | "gcp" | "anthropic" | "openai" | "custom";
-  readonly runId: string;                 // Used for RoleSessionName = `terroir-${runId}`
-  readonly phase: "plan" | "apply";
-  readonly durationSeconds: number;       // 900..3600 (15–60 min)
-  readonly target: {
-    readonly roleArn?: string;                  // AWS STS AssumeRoleWithWebIdentity
-    readonly region?: string;                   // AWS STS regional endpoint
-    readonly workloadProviderName?: string;     // GCP STS v1/token audience
-    readonly serviceAccountEmail?: string;      // GCP IAM generateAccessToken
-    readonly tokenEndpointUrl?: string;         // Custom RFC 8693 OAuth2 token exchange
-    readonly scopes?: readonly string[];
-  };
-}
-
-export type MintedCloudCredentials =
-  | {
-      readonly provider: "aws";
-      readonly accessKeyId: string;
-      readonly secretAccessKey: string;
-      readonly sessionToken: string;
-      readonly expiration: string; // ISO-8601 UTC
-    }
-  | {
-      readonly provider: "gcp" | "anthropic" | "openai" | "custom";
-      readonly accessToken: string;
-      readonly tokenType: "Bearer";
-      readonly expiration: string; // ISO-8601 UTC
-    };
-
-export class OidcGateway extends WorkerEntrypoint<GatewayEnv> {
-  async mintRunCredentials(req: MintRunCredentialsRequest): Promise<MintedCloudCredentials> {
-    const tokenBinding = this.env[req.bindingKey];
-    if (!tokenBinding || typeof tokenBinding.getToken !== "function") {
-      throw new Error(`Unknown OIDC gateway binding: ${req.bindingKey}`);
-    }
-    // 1. Obtain 5-minute Cloudflare Managed OIDC JWT inside the isolated gateway
-    const rawJwt = await tokenBinding.getToken();
-
-    // 2. Immediately exchange with target cloud STS / RFC 8693 endpoint; rawJwt NEVER leaves this Worker!
-    return exchangeCloudflareOidcJwt(rawJwt, req);
-  }
-}
-```
-
-- **Arbitrarily Long Applies Auto-Refresh Seamlessly:** Even for a 90-minute `terraform apply`, AWS SDK (`AWS_CONTAINER_CREDENTIALS_FULL_URI` + `AWS_CONTAINER_AUTHORIZATION_TOKEN=Bearer <tfc_exec_>`) and GCP SDK (`GOOGLE_APPLICATION_CREDENTIALS` executable source calling `/internal/tf-credentials/v1/...` with `Bearer <tfc_exec_>`) automatically refresh credentials before expiry. On each refresh, `terroir-control-plane` verifies `<tfc_exec_>` is still active for `(runId, workspaceId, phase)` and calls `env.OIDC_GATEWAY.mintRunCredentials(...)` to mint a fresh 5-minute Cloudflare OIDC JWT and immediately exchange it for fresh 15–60 minute cloud credentials.
-- **Raw OIDC JWT Isolation:** **The raw Cloudflare OIDC JWT NEVER leaves `terroir-oidc-gateway` and NEVER enters `RunnerDO`'s container microVM.**
-
-### 7.3 Extensible Outbound OIDC Provider Templates (`packages/oidc/src/provider-templates.ts`)
-
-Every template compiles into gateway-side STS/OAuth2 exchanges plus container loopback refresh wiring delivered **strictly over the private DO-to-Container loopback `/execute` body** (never Dockerfile `ENV` or class-level `envVars`):
-
-| Template (`template_type`) | Gateway Exchange Mechanism | Container Injection (Zero Raw OIDC JWTs) | Cloud Trust Policy Invariant |
-| :--- | :--- | :--- | :--- |
-| **`aws`** (AWS STS) | `AssumeRoleWithWebIdentity` (`RoleSessionName = "terroir-${runId}"`, `DurationSeconds = 900..3600`, regional STS endpoint). | `AWS_CONTAINER_CREDENTIALS_FULL_URI=https://tf.<org>.internal/internal/tf-credentials/v1/workspaces/<wsId>/runs/<runId>/aws`, `AWS_CONTAINER_AUTHORIZATION_TOKEN=Bearer <tfc_exec_>` (plus optional initial STS creds). | AWS IAM `aws_iam_openid_connect_provider` trusts `https://oidc.cloudflare.com/accounts/<ACCOUNT_ID>`. Split `plan` / `apply` role trust policies enforce **BOTH** `StringEquals` on `:sub == "worker:<GATEWAY_WORKER_ID>"` **AND** `StringEquals` on `:aud == "terroir:<org>:<project>:<workspace>:<plan\|apply>"` (or per-project+phase). |
-| **`gcp`** (GCP Workload Identity Federation) | Two-step exchange: (1) GCP STS `https://sts.googleapis.com/v1/token` (`urn:ietf:params:oauth:grant-type:token-exchange`, subject token = 5-min CF OIDC JWT), then (2) IAM Credentials API `projects/-/serviceAccounts/<email>:generateAccessToken` (60-min access token). | `GOOGLE_APPLICATION_CREDENTIALS=/dev/shm/tfc_gcp_creds_<tag>.json` (mode `0600` GCP `executable` credential source invoking `/internal/tf-credentials/v1/workspaces/<wsId>/runs/<runId>/gcp` with `Bearer <tfc_exec_>`). | GCP WIF provider sets `issuer_uri = "https://oidc.cloudflare.com/accounts/<ACCOUNT_ID>"`, `allowed_audiences = [...]` (<=50), `attribute_condition = "assertion.sub == 'worker:<GATEWAY_WORKER_ID>'"`, and split `plan`/`apply` Service Accounts bind exact `assertion.aud`. |
-| **`anthropic`** | Built-in `bindings.federatedCredential({ provider: "anthropic", ... })` inside `terroir-oidc-gateway` (using Cloudflare's `/federated` issuer) OR gateway-side RFC 8693 exchange. | Short-lived exchanged access token / loopback refresh endpoint strictly in `terraform` child process env. | Anthropic OIDC federation rule pinned to Cloudflare's managed issuer + gateway Worker identity. |
-| **`openai`** | Built-in `bindings.federatedCredential({ provider: "openai", ... })` inside `terroir-oidc-gateway` OR gateway-side RFC 8693 exchange. | Short-lived exchanged access token / loopback refresh endpoint strictly in `terraform` child process env. | OpenAI workload identity rule pinned to Cloudflare's managed issuer + gateway Worker identity. |
-| **`custom`** (RFC 8693) | Standard OAuth 2.0 Token Exchange (`RFC 8693`, `grant_type=urn:ietf:params:oauth:grant-type:token-exchange`, `subject_token_type=urn:ietf:params:oauth:token-type:jwt`) against configured `tokenEndpointUrl`. | Short-lived exchanged token (configured env var name) + optional `/internal/tf-credentials/v1/...` loopback refresh URI. | Custom IdP verifies `iss == https://oidc.cloudflare.com/accounts/<ACCOUNT_ID>`, `sub == worker:<GATEWAY_WORKER_ID>`, and exact `aud`. |
-
-**Security Guardrails on Templates:**
-- Every exchanged cloud credential (`accessKeyId`, `secretAccessKey`, `sessionToken`, `accessToken`) is registered in the `RunnerDO` dual-layer log scrubber before any log chunk reaches `RunDO` or R2.
-- The control plane's `/internal/tf-credentials/v1/...` refresh handler strictly verifies `<tfc_exec_>` matches an active, non-canceled `(runId, workspaceId, phase)` and ONLY permits the `gateway_binding_key` and `roleArn` / `serviceAccountEmail` bound to that exact workspace + phase (`plan` tokens can NEVER request `apply` bindings or `apply` roles!).
-- In the Web UI, the Organization `OIDC` settings page stays focused strictly on **the Managed OIDC Issuer URL (`https://oidc.cloudflare.com/accounts/<ACCOUNT_ID>`) and provider configurations** (no self-hosted JWKS, mint-rate, key-custody, or rotation telemetry clutter).
-
-### 7.4 Optional Direct `federatedCredential` Bindings (Inside `terroir-oidc-gateway`)
-
-Where Cloudflare provides built-in `bindings.federatedCredential` integrations (e.g., Anthropic, OpenAI, or direct AWS/GCP KMS calls using Cloudflare's `https://oidc.cloudflare.com/accounts/<ACCOUNT_ID>/federated` issuer), declare them **inside `apps/oidc-gateway/cloudflare.config.ts`** alongside `bindings.oidcToken` and expose them only through narrow RPC methods on `env.OIDC_GATEWAY` — keeping `terroir-control-plane` completely free of ambient OIDC bindings:
-
-```typescript
-// apps/oidc-gateway/cloudflare.config.ts (optional built-in federatedCredential bindings)
-env: {
-  // Optional: Control-plane Anthropic/OpenAI calls via Cloudflare's `/federated` issuer
-  FED_ANTHROPIC_OPS: bindings.federatedCredential({
-    provider: "anthropic",
-    organizationId: process.env.ANTHROPIC_ORG_ID!,
-    federationRuleId: process.env.ANTHROPIC_FEDERATION_RULE_ID!,
-    dev: { remote: true },
-  }),
-  // Optional: AWS KMS envelope backing without static cloud keys
-  FED_CONTROL_PLANE_AWS_KMS: bindings.federatedCredential({
-    provider: "aws",
-    roleArn: process.env.CF_CP_AWS_KMS_ROLE_ARN!,
-    region: "us-east-1",
-    dev: { remote: true },
-  }),
-}
-```
-
----
+Record credential expiry per receipt. Revoking a grant cuts off refresh but does not invalidate already issued credentials. The gateway is private and has no public or preview endpoint. Other provider integrations are deferred.
 
 ## 8. Unbounded Append-Only Audit Log (`AuditSinkDO` → R2, NEVER D1)
 
@@ -940,7 +680,7 @@ Powers Wireframe #08 (`08-oidc-security-keys.html` Audit tab) and SIEM export. R
 | **Stale D1 Read Replica Accepting Revoked Token or Demoted User** | High | Token revocation, user disabling, and RBAC changes write with `first-primary` and propagate `X-Terroir-D1-Bookmark`. Critical mutating gates (`apply`, `force-unlock`, `rollback`, `oauth/token`) always open `first-primary` sessions. `OrgHubDO` pushes immediate WebSocket revocation tombstones and closes active `RunDO` log sockets. |
 | **PKCE Authorization Code Interception / Open Redirect on `terraform login`** | High | `/oauth/authorize` strictly pins `redirect_uri` to `http://(127.0.0.1\|localhost):(10000..10010)/...`, enforces `S256` only, binds CSRF consent form to Access identity, expires codes in 60s, and consumes codes atomically (`DELETE ... RETURNING`) on `first-primary` with constant-time `timingSafeEqual` S256 verification. |
 | **Cross-Workspace Ciphertext Transplant (D1/DO Tampering) & R2 Blob Encryption** | High | **Unified Hybrid PQ Wrapping (`X-Wing`: `ML-KEM-768 + X25519` → `AES-256-GCM`) under single active `PQ_KEK_PRIV_V1` (v1.1 rotation-ready via `pq_kek_id`):** (1) Small structured secrets in D1/DO SQLite (sensitive variables) use AES-256-GCM envelope encryption with immutable context bound into WebCrypto AAD (`var:<wsId>:<varId>`, `varset-var:<varsetId>:<varId>`), so transplanting ciphertext across workspaces fails GCM authentication. (Zero self-hosted OIDC RSA signing keys exist in D1 or Secrets Store.) (2) Raw `.tfstate` JSON and plan blobs in R2 use **per-object R2 Native SSE-C (`ssecKey`)** wrapped under `PQ_KEK_PUB_V1` — zero custom binary formats, and containers never hold R2 credentials or `ssecKey`. |
-| **Plan-to-Apply OIDC Privilege Escalation & Raw JWT Exfiltration** | Critical | `terroir-control-plane` holds zero `oidc_tokens` bindings. The isolated `terroir-oidc-gateway` Worker (`workersDev: false`, private RPC only) declares separate static `plan` and `apply` audiences (`terroir:<org>:<project>:<workspace>:<plan\|apply>`), exchanges the 5-min Cloudflare Managed OIDC JWT gateway-side at AWS/GCP STS or RFC 8693, and returns **only** short-lived session credentials (`plan` `tfc_exec_` tokens cannot request `apply` bindings/roles). Cloud IAM trust policies enforce **BOTH** `sub == worker:<GATEWAY_WORKER_ID>` **AND** exact `aud`, and raw Cloudflare OIDC JWTs never enter runner containers. |
+| **Plan-to-Apply OIDC Privilege Escalation & Raw JWT Exfiltration** | Critical | `terroir-control-plane` holds zero `oidc_tokens` bindings. The isolated `terroir-oidc-gateway` Worker (`workersDev: false`, private RPC only) declares separate static `plan` and `apply` audiences (`terroir:<org>:<project>:<workspace>:<plan\|apply>`), exchanges the 5-min Cloudflare Managed OIDC JWT gateway-side at AWS/GCP STS, and returns **only** short-lived session credentials (`plan` `tfc_exec_` tokens cannot request `apply` bindings/roles). Cloud IAM trust policies enforce **BOTH** `sub == worker:<GATEWAY_WORKER_ID>` **AND** exact `aud`, and raw Cloudflare OIDC JWTs never enter runner containers. |
 | **Secret Leakage in Logs, APIs, or Container Reuse** | Critical | Sensitive variables are write-only (`value: null` on read); short-lived STS session credentials, loopback refresh URIs, and sensitive vars are delivered strictly via private loopback `/execute` body (never Dockerfile/envVars), raw Cloudflare OIDC JWTs never leave `terroir-oidc-gateway`, credential helpers live in `/dev/shm` mode `0600`, all secrets/STS tokens are scrubbed from log streams before `RunDO`, and microVMs are hard-destroyed in `finally`. |
 | **D1 10 GB Exhaustion / Audit Log Tampering** | High | Unbounded audit logs are strictly banned from D1. `AuditSinkDO` flushes immutable write-once `.jsonl.gz` objects (`onlyIf: { etagDoesNotMatch: "*" }`) to R2 with SHA-256 manifests and bucket retention policies. |
 | **GitHub Actions OIDC JWT Forgery / Claim Spoofing** | High | `POST /api/v1/ci/token-exchange` verifies RS256 signatures against `https://token.actions.githubusercontent.com/.well-known/jwks` (strict `iss`, `aud`, `exp`/`nbf`, `alg === "RS256"`), matches exact D1 `github_oidc_trust_rules` (repo, ref, optional environment & `job_workflow_ref`), caps minted `tfc_ci_` tokens to 15 minutes (`<= 900s`) and rule-scoped RBAC, audits every allow/deny to `AuditSinkDO`, and supports an optional Cloudflare Access Service Token outer layer ([Doc 08](./08-github-actions-and-inbound-oidc.md)). |

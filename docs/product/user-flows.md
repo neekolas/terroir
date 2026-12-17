@@ -20,7 +20,7 @@ All routes run under TanStack Start with persistent left navigation, top breadcr
 | **Drift & Schedules** | `/drift` | [06-drift-and-schedules.html](./wireframes/06-drift-and-schedules.html) | Org-wide drift health, drifted resource list, Workflow cron schedules, auto-pause alerts |
 | **Org -> General** | `/settings/general` | [09-github-vcs-and-bootstrap.html](./wireframes/09-github-vcs-and-bootstrap.html) | Organization metadata & simple `Local Bootstrap` vs `Cutover` status *(no Break-Glass UI)* |
 | **Org -> Projects & Permissions** | `/settings/permissions` | [07-rbac-teams-projects.html](./wireframes/07-rbac-teams-projects.html) | Cloudflare Access group mappings, `Permissions` grants across projects/workspaces (no Tier 1/2/3 jargon), effective access inspector |
-| **Org -> OIDC / API Tokens / Audit Log** | `/settings/oidc`, `/settings/tokens`, `/settings/audit` | [08-oidc-security-keys.html](./wireframes/08-oidc-security-keys.html) | Managed OIDC Issuer URL (`https://oidc.cloudflare.com/accounts/<ACCOUNT_ID>`) + AWS/GCP/Anthropic/OpenAI/Custom provider configs (no self-hosted JWKS, mint-rate/custody/rotation metrics; KEK rotation deferred to v1.1), User/Team/Org API tokens, R2 Audit Log |
+| **Org -> OIDC / API Tokens / Audit Log** | `/settings/oidc`, `/settings/tokens`, `/settings/audit` | [08-oidc-security-keys.html](./wireframes/08-oidc-security-keys.html) | Managed OIDC Issuer URL (`https://oidc.cloudflare.com/accounts/<ACCOUNT_ID>`) + AWS/GCP/Custom provider configs (no self-hosted JWKS, mint-rate/custody/rotation metrics; KEK rotation deferred to v1.1), User/Team/Org API tokens, R2 Audit Log |
 | **Org -> GitHub** | `/settings/github` | [09-github-vcs-and-bootstrap.html](./wireframes/09-github-vcs-and-bootstrap.html) | GitHub Actions OIDC trust rules (`github_oidc_trust_rules`) + recent token exchange & CI run log (`timestamp`, `repo/ref`, `matched rule`, `workspace`, `triggered run`, `status`, `latency`) |
 | **CLI OAuth Login** *(Standalone)* | `/oauth/authorize` | [10-cli-login-device-auth.html](./wireframes/10-cli-login-device-auth.html) | Standalone PKCE consent screen (not in sidebar): Cloudflare Access identity + loopback redirect |
 
@@ -34,7 +34,7 @@ All routes run under TanStack Start with persistent left navigation, top breadcr
 flowchart LR
     A["1. cf CLI login & API token"] --> B["2. Local terraform apply<br/>(bootstrap repo, local state)"]
     B --> C["3. Provisions Cloudflare infra:<br/>Workers, D1, R2, Secrets Store KEK,<br/>Access, Containers, bootstrap workspace"]
-    C --> D["4. Flip backend.tf to cloud {}<br/>terraform init -migrate-state"]
+    C --> D["4. Flip backend.tf to cloud {}<br/>terraform init"]
     D --> E["5. Self-Hosted GitOps<br/>PR -> Speculative Plan -> Merge -> Apply"]
     E -.->|"Lockout / Access misconfig"| F["Break-Glass CLI:<br/>Decrypt state from R2 w/ KEK<br/>-> Local repair apply"]
     F -.-> E

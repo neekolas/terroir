@@ -1,5 +1,7 @@
 # 07 — Bootstrap, Self-Hosting Terraform Module & `hashicorp/tfe` Coverage
 
+> [Implementation contracts](09-implementation-contracts.md) govern v1 scope, defaults and safety checks. [Stock client behavior](../research/terraform-client-contract.md) governs the wire protocol.
+
 *Last Updated: December 16, 2026*  
 *Companion docs: [Architecture Overview](./README.md) · [01 Monorepo & `cloudflare.config.ts`](./01-monorepo-and-boundaries.md) · [02 Actor State & Hybrid PQ Crypto](./02-actor-state-and-crypto.md) · [05 Auth, RBAC & OIDC](./05-auth-rbac-and-oidc.md) · [06 Frontend Sync & Testing](./06-frontend-sync-bootstrap-and-testing.md) · [08 GitHub Actions & Inbound OIDC](./08-github-actions-and-inbound-oidc.md)*
 
@@ -15,7 +17,7 @@ The **Cloudflare Terraform Provider v5** (`cloudflare/cloudflare ~> 5.x`, genera
 | --- | --- | --- | --- |
 | **D1 Database (`read_replication`)** | **Yes** (`cloudflare_d1_database` with native `read_replication = { mode = "auto" }`) | **Terraform (`cloudflare`)** | Declarative provisioning, primary location hint, `prevent_destroy = true`. |
 | **R2 Buckets (`STATE`, `ARTIFACTS`, `AUDIT`)** | **Yes** (`cloudflare_r2_bucket`, `cloudflare_r2_bucket_lifecycle`) | **Terraform (`cloudflare`)** | Declarative bucket creation, retention TTLs (`logs/` 90d, `plans/` 30d, `states/` never expire), `prevent_destroy = true`. *(R2 Bucket WORM Locks on `AUDIT_BUCKET` use provider sub-resource where supported or a one-time `cf r2 bucket lock` step.)* |
-| **Cloudflare Access SSO & Path Bypass** | **Yes** (`cloudflare_zero_trust_access_policy`, `cloudflare_zero_trust_access_application`, `cloudflare_zero_trust_access_group`) | **Terraform (`cloudflare`)** | Reusable Allow policy + Main UI App (`/*`, `/oauth/authorize`) + Path Bypass Apps (`/.well-known/*`, `/oauth/token`, `/api/*` covering both `/api/v2/*` and `/api/v1/ci/token-exchange`, with optional Access Service Token outer layer). Version-controlled so Access lockouts are reviewable in PRs. |
+| **Cloudflare Access SSO & Path Bypass** | **Yes** (`cloudflare_zero_trust_access_policy`, `cloudflare_zero_trust_access_application`, `cloudflare_zero_trust_access_group`) | **Terraform (`cloudflare`)** | Reusable Allow policy + Main UI App (`/*`, `/oauth/authorize`) + Path Bypass Apps (`/.well-known/*`, `/oauth/token`, the machine paths in chapter 09 covering both `/api/v2/*` and `/api/v1/ci/token-exchange`, with optional Access Service Token outer layer). Version-controlled so Access lockouts are reviewable in PRs. |
 | **DNS & Custom Domain** | **Yes** (`cloudflare_dns_record`, `cloudflare_workers_custom_domain`) | **Terraform (`cloudflare`)** | Maps `tf.<domain>` cleanly to the Control Plane Worker. |
 | **Scoped Account API Tokens** | **Yes** (`cloudflare_account_token`) | **Terraform (`cloudflare`)** | Creates non-user-owned, least-privilege tokens for future `platform-bootstrap` applies and CI `cf deploy` runs—survives employee offboarding and supports scheduled rotation. |
 | **Secrets Store Vault & Slot Metadata** | **Yes** (`cloudflare_secrets_store`, `cloudflare_secrets_store_secret`) | **Hybrid: Vault via Terraform; Root Seed Value via `cf secrets-store` (or Write-Only `*_wo`)** | **Critical Secret-Hygiene Rule:** Never write the plaintext `PQ_KEK_PRIV_V1` X-Wing master seed into `terraform.tfstate`! Create the Secrets Store vault in Terraform, and populate the 32-byte X-Wing seed out-of-band via `cf secrets-store` during `bootstrap init` (or via a write-only `value_wo` attribute if supported by the exact provider patch) so the state file never contains its own decryption key. |
@@ -25,7 +27,7 @@ The **Cloudflare Terraform Provider v5** (`cloudflare/cloudflare ~> 5.x`, genera
 ### 1.2 Key Architectural Takeaway
 **Separate Infrastructure & Org Config (Terraform) from Application Code & Container Releases (`cf deploy`):**
 - **Terraform** is the single source of truth for **stateful Cloudflare resources, Zero Trust Access policies, scoped API tokens, `terroir-oidc-gateway` static `oidc_tokens` audience bindings + matching AWS/GCP IAM trust policies, Projects, Teams, RBAC, Variable Sets, Outbound OIDC provider configs, GitHub Actions Inbound OIDC trust rules (`github_oidc_trust_rules`), and API/CLI-driven Workspaces**.
-- **`cf deploy`** ships immutable `terroir-control-plane` + `terroir-oidc-gateway` Worker, Static Assets, and single lean `tf-runner` (`linux/amd64`) Container releases from `cloudflare.config.ts` (new Terraform `>1.17` releases require zero container rebuilds or `cf deploy` because `tf-runner` installs and verifies the pinned binary on startup).
+- **`cf deploy`** ships immutable `terroir-control-plane` + `terroir-oidc-gateway` Worker, Static Assets, and single lean `tf-runner` (`linux/amd64`) Container releases from `cloudflare.config.ts` (new Terraform `>=1.17.3` releases require zero container rebuilds or `cf deploy` because `tf-runner` installs and verifies the pinned binary on startup).
 
 ---
 
@@ -85,8 +87,8 @@ module "cloudflare_infra" {
 
   # Retention policies for unbounded R2 buckets
   r2_retention = {
-    audit_days     = 365
-    logs_days      = 90
+    audit_days     = null # retain indefinitely
+    logs_days      = 30
     artifacts_days = 30
   }
 
@@ -111,7 +113,7 @@ module "terroir_org" {
     project         = "platform-bootstrap"
     name            = "platform-bootstrap"
     auto_apply      = false # Require human approval for changes to the platform itself
-    terraform_ver   = "1.17.2"
+    terraform_ver   = "1.17.3"
     cf_api_token    = module.cloudflare_infra.bootstrap_infra_token # Stored write-only Hybrid-PQ encrypted!
   }
 
@@ -169,39 +171,18 @@ module "terroir_org" {
       apply_service_account_email = "terroir-data-apply@acme-data.iam.gserviceaccount.com"
       projects                   = ["data-platform"]
     }
-    anthropic-ops = {
-      type                = "anthropic" # Uses gateway `bindings.federatedCredential` (/federated) or RFC 8693 exchange
-      gateway_binding_key = "FED_ANTHROPIC_OPS"
-      projects            = ["product-api"]
-    }
   }
 
   # Inbound GitHub Actions OIDC trust rules (zero GitHub App private keys or webhook secrets! See Doc 08)
   github_oidc_trust_rules = {
-    bootstrap-pr-plan = {
-      github_org         = "acme"
-      github_repo        = "tf-platform"
-      ref_pattern        = "refs/pull/*/merge"
-      scope_type         = "workspace"
-      scope_target       = "platform-bootstrap/platform-bootstrap"
-      permissions_preset = "plan"
-    }
     bootstrap-main = {
-      github_org         = "acme"
-      github_repo        = "tf-platform"
-      ref_pattern        = "refs/heads/main"
-      scope_type         = "workspace"
-      scope_target       = "platform-bootstrap/platform-bootstrap"
-      permissions_preset = "write"
-    }
-    network-prod-ci = {
-      github_org         = "acme"
-      github_repo        = "infra-network"
-      ref_pattern        = "refs/heads/main"
-      environment        = "production"
-      scope_type         = "workspace"
-      scope_target       = "core-networking/prod-us-east-1"
-      permissions_preset = "write"
+      repository_pattern   = "acme/tf-platform"
+      workflow_ref_pattern = "acme/tf-platform/.github/workflows/platform.yml@refs/heads/main"
+      ref_pattern          = "refs/heads/main"
+      events               = ["push"]
+      project              = "platform-bootstrap"
+      workspace            = "platform-bootstrap"
+      max_permission       = "queue"
     }
   }
 
@@ -210,7 +191,7 @@ module "terroir_org" {
   workspaces = {
     "core-networking/prod-us-east-1" = {
       project            = "core-networking"
-      terraform_version  = "1.17.2"
+      terraform_version  = "1.17.3"
       execution_mode     = "remote"
       working_directory  = "envs/prod-us-east-1"
       auto_apply         = false
@@ -243,7 +224,7 @@ We deliberately split into **two least-privilege `cloudflare_account_token`s** t
 
 | Token Resource | Permissions Granted | Where It Is Stored | Used For |
 | --- | --- | --- | --- |
-| **`cloudflare_account_token.bootstrap_infra`** | D1 Edit, R2 Storage Edit (metadata/buckets), Zero Trust Access Apps & Policies Edit, DNS Edit, Account API Tokens Edit, Secrets Store Metadata Read | Automatically written by `modules/terroir-org` as a **sensitive `env` variable (`CLOUDFLARE_API_TOKEN`)** on the `platform-bootstrap` workspace (Hybrid-PQ `X-Wing` encrypted inside `WorkspaceDO`, never readable back!) | Future PR speculative plans and approved applies on `platform-bootstrap` managing Cloudflare infra, Access policies, DNS, R2, and D1 autonomously. |
+| `cloudflare_account_token.bootstrap_infra` | Workers Read for domain refresh, scoped D1, R2, Access, DNS and account token administration | Encrypted bootstrap inputs and Terraform state | Merged bootstrap plans and owner-approved applies. Treat merge rights as access to write credentials. |
 | **`cloudflare_account_token.ci_deploy`** *(optional)* | Workers Scripts Edit, Cloudflare Containers Edit, D1 Migrations Edit, Secrets Store Binding Read | Output (marked `sensitive = true`) for storage in GitHub Actions Secrets on the `terroir` release workflow | Running `cf deploy --durable-objects-code-update-mode=deferred` and `cf d1 migrations apply` whenever upgrading the `terroir` Worker + Container images. |
 
 **Security & Rotation Controls:**
@@ -258,12 +239,12 @@ We deliberately split into **two least-privilege `cloudflare_account_token`s** t
 
 Because `terroir` implements the native `/api/v2/*` JSON:API contract verified against upstream `hashicorp/terraform-provider-tfe`'s `TestAccTFE*` acceptance suite ([integration-test-suites.md](../other-implementations/integration-test-suites.md)), organizations can use the unmodified **`hashicorp/tfe`** provider to manage `terroir`.
 
-### 3.1 Supported in v1.0 (Full CRUD + `TestAccTFE*` Verified)
+### 3.1 Supported in v1.0 (CRUD targets requiring acceptance tests)
 
 | `hashicorp/tfe` Resource / Data Source | Backing `terroir` Actor / Store | Notes |
 | --- | --- | --- |
 | `tfe_project`, `data.tfe_project`, `data.tfe_projects` | `ProjectDO` + D1 directory | Full CRUD, project descriptions, workspace grouping. |
-| `tfe_workspace`, `data.tfe_workspace`, `data.tfe_workspace_ids` | `WorkspaceDO` + D1 directory | **API/CLI-driven in v1.0** (`tfe_workspace` created **without** `vcs_repo {}`; passing `vcs-repo` returns `422 Unprocessable Entity` directing callers to GitHub Actions Inbound OIDC trust rules). Name, project, tags, Terraform version (`>1.17`), working dir, auto-apply, speculative plans, allow-destroy, remote state sharing. |
+| `tfe_workspace`, `data.tfe_workspace`, `data.tfe_workspace_ids` | `WorkspaceDO` + D1 directory | **API/CLI-driven in v1.0** (`tfe_workspace` created **without** `vcs_repo {}`; passing `vcs-repo` returns `422 Unprocessable Entity` directing callers to GitHub Actions Inbound OIDC trust rules). Name, project, tags, Terraform version (`>=1.17.3`), working dir, auto-apply, speculative plans, allow-destroy, remote state sharing. |
 | `tfe_workspace_settings` | `WorkspaceDO` | `execution_mode` (`remote` \| `local`), `global_remote_state`, `remote_state_consumer_ids`, `assessments_enabled` (drift). |
 | `tfe_variable`, `data.tfe_variables` | `WorkspaceDO` / `VariableSetDO` | `terraform` & `env` categories, HCL, write-only `sensitive` (Hybrid-PQ `X-Wing` encrypted). Supports Terraform `1.11+` `value_wo` write-only arg! |
 | `tfe_variable_set`, `data.tfe_variable_set` | `VariableSetDO` + D1 directory | Global, project-scoped, and workspace-scoped reusable variable collections. |
@@ -360,10 +341,7 @@ resource "aws_iam_openid_connect_provider" "cloudflare_terroir" {
   client_id_list = local.all_audiences # Must stay <= 100 (AWS IAM limit; use per-project+phase at >40 workspaces)
 }
 
-# 2. Declaratively sync static `oidc_tokens` bindings onto the isolated `terroir-oidc-gateway` Worker
-#    (`workersDev: false`, zero public routes) in the same Terraform apply so gateway bindings and
-#    AWS IAM trust policies never drift out of sync.
-#    (Emitted into `terroir-oidc-gateway`'s `cloudflare_worker_version` bindings / generated binding map.)
+# 2. Emit the audience manifest for a separate verified gateway deployment (09).
 
 # 3. Create least-privilege SPLIT Plan (ReadOnly) vs. Apply (Write) IAM Roles!
 #    Every role enforces BOTH:
@@ -621,10 +599,10 @@ Because the `terroir` control plane does not exist yet on Minute 0, Phase 1 exec
    ```
 2. Run `terraform login tf.acme.internal` (authenticates via Cloudflare Access SSO + PKCE) and migrate the local bootstrap state into `terroir`'s Hybrid-PQ encrypted R2 state store:
    ```bash
-   terraform init -migrate-state
-   rm -f terraform.tfstate terraform.tfstate.backup
+   terraform init
+   terraform plan -detailed-exitcode  # expect 0 only after verifying the migrated state
    ```
-3. Push `my-org-tf-platform` to GitHub (`main`) with a workflow invoking `actions/terroir-run`, open a test PR, and verify GitHub Actions exchanges its OIDC JWT (`POST /api/v1/ci/token-exchange` -> 15-min `tfc_ci_`) and runs a **zero-change speculative plan** inside a Cloudflare Container with a native GitHub Check Run and PR summary comment. From this point onward, every platform change flows through GitHub PRs and human-approved applies.
+3. Keep protected backups until state identity, lineage, serial, resources and recovery are verified. Revoke the day-zero token. Generate the merge-only bootstrap rule above. Use a distinct run-scoped management token for reads and a new one for owner-approved writes. The GitHub job reports the plan and hands control to Terroir. See [09](09-implementation-contracts.md).
 
 ### Phase 3 — Break-Glass Recovery (Total Control-Plane or Access Lockout — Operator CLI / Runbook Only)
 
@@ -632,5 +610,5 @@ Because the `terroir` control plane does not exist yet on Minute 0, Phase 1 exec
 
 If a bad Cloudflare Access policy or Worker deploy ever locks out all administrators:
 1. Retrieve the offline escrowed 32-byte `PQ_KEK_PRIV_Vx` X-Wing seed from the hardware vault and Cloudflare R2 S3 credentials.
-2. Pull the latest `platform-bootstrap` `.pqkey.json` sidecar from `STATE_BUCKET` -> run `terroir recovery unwrap-ssec-key` (offline `@noble/post-quantum` `xwing.decapsulate`) -> download raw `.tfstate` JSON via stock `aws s3api get-object --sse-customer-algorithm AES256 --sse-customer-key ...` (or point stock local `terraform` directly at `backend "s3" { sse_customer_key = ... }`).
-3. Temporarily switch `backend.tf` back to local state, run `terraform apply` using a fresh `cf` CLI token to repair Access/DNS/Workers, then flip `backend.tf` back to `cloud {}` and run `terraform init -migrate-state`.
+2. Follow the [offline recovery contract](09-implementation-contracts.md). Verify the commit marker and sidecar, unwrap the matching object key, pull the raw bytes and repair using a private local backend. Preserve the source.
+3. Compare against the existing head under lock before pushing repaired state. Restore cloud configuration and run interactive `terraform init` and a zero-diff plan. Never blindly migrate over an existing workspace.

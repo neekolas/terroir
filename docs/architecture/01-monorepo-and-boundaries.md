@@ -1,5 +1,7 @@
 # 01 — Monorepo Architecture, Module Boundaries & Cloudflare Configuration
 
+> [Implementation contracts](09-implementation-contracts.md) govern v1 scope, defaults and safety checks. [Stock client behavior](../research/terraform-client-contract.md) governs the wire protocol.
+
 *Engineering Design Document · `terroir` v1.0*  
 *Last Updated: December 16, 2026*  
 *Target Runtime: Cloudflare Workers (`workerd` `>= 1.20261210`), `cf` CLI `v1.1.0`, `@cloudflare/config` `v1.2.0`, Node.js `>= 22.23`*
@@ -87,7 +89,7 @@ terroir/
 │   │   ├── src/
 │   │   │   ├── audience.ts             # Per-workspace+phase & per-project+phase audience/bindingKey resolver
 │   │   │   ├── sts-exchange.ts         # AWS STS AssumeRoleWithWebIdentity, GCP STS+IAM & RFC 8693 codecs
-│   │   │   ├── provider-templates.ts   # AWS STS, GCP WIF, Anthropic, OpenAI, Custom loopback cred templates
+│   │   │   ├── provider-templates.ts   # AWS STS, GCP WIF, Custom loopback cred templates
 │   │   │   ├── access-verifier.ts      # Cf-Access-Jwt-Assertion RS256 JWKS verifier (iss/aud/exp)
 │   │   │   └── github-oidc-verifier.ts # GitHub Actions RS256 OIDC JWKS verifier & trust-rule matcher
 │   │   └── test/                       # Offline STS exchange & JWKS verification tests (fake getToken())
@@ -137,7 +139,7 @@ terroir/
 │   ├── oidc-gateway/                   # @terroir/oidc-gateway (Isolated Outbound OIDC Gateway Worker)
 │   │   ├── cloudflare.config.ts        # workersDev: false, NO public routes; static oidcToken / federatedCredential bindings
 │   │   ├── src/
-│   │   │   ├── index.ts                # WorkerEntrypoint RPC: mintRunCredentials() -> AWS/GCP STS & RFC 8693 exchange
+│   │   │   ├── index.ts                # WorkerEntrypoint RPC: mintRunCredentials() -> AWS/GCP STS exchange
 │   │   │   └── sts-clients.ts          # Exchanges 5-min Cloudflare OIDC JWT -> short-lived cloud session credentials
 │   │   └── test/                       # Offline Vitest unit tests injecting fake getToken()
 │   │
@@ -174,7 +176,7 @@ terroir/
 │       └── backend.tf                  # Local on Day-0 -> flipped to `cloud {}` on Day-2
 │
 ├── tests/
-│   ├── e2e/                            # Tier 2 real `terraform >1.17` + Miniflare + FakeGitHub E2E
+│   ├── e2e/                            # Tier 2 real `terraform >=1.17.3` + Miniflare + FakeGitHub E2E
 │   └── conformance/                    # Tier 3 upstream `hashicorp/go-tfe` & `terraform-provider-tfe`
 │
 └── docs/
@@ -316,7 +318,7 @@ onlyBuiltDependencies:
   "name": "terroir-monorepo",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@10.12.1",
+  "packageManager": "pnpm@10.33.4",
   "engines": {
     "node": ">=22.23.0"
   },
@@ -571,7 +573,7 @@ import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
  * Single lean ephemeral Terraform runner image managed dynamically by RunnerDO.
  * `schedulingPolicy: "durable-object"` allows RunnerDO to pick the workspace-configured
  * instanceType (`standard-1` .. `standard-4`) at runtime. On startup, `runner-daemon`
- * resolves the workspace's pinned `terraform_version` (`>1.17`, e.g., `1.17.2`, `1.18.0`),
+ * resolves the workspace's pinned `terraform_version` (`>=1.17.3`, e.g., `1.17.3`, `1.18.0`),
  * downloads it from HashiCorp releases (or optional R2 binary cache in `ARTIFACTS_BUCKET`),
  * and verifies SHA-256 checksums + signature before executing — eliminating image rebuilds
  * or `cf deploy` for new Terraform releases (~1–3s cold-start tradeoff, mitigated by R2 cache).
@@ -580,7 +582,7 @@ const tfRunner = defineContainer({
   name: "terroir-runner",
   schedulingPolicy: "durable-object",
   observability: { enabled: true },
-  dockerfile: "./containers/tf-runner/Dockerfile",
+  images: { runner: { dockerfile: "./containers/tf-runner/Dockerfile" } },
 });
 
 export default defineConfig(({ mode, isPreview }) => {
@@ -599,6 +601,8 @@ export default defineConfig(({ mode, isPreview }) => {
       // `webcrypto_modern_algorithms` enables native C++ ML-KEM-768/1024 & ML-DSA in `crypto.subtle`
       compatibilityFlags: ["nodejs_compat", "webcrypto_modern_algorithms"],
 
+      workersDev: false,
+      previewUrls: false,
       domains: isProd
         ? [{ hostname, production: true, previews: false }]
         : undefined,
@@ -620,14 +624,14 @@ export default defineConfig(({ mode, isPreview }) => {
       },
 
       // Production observability: explicitly enable both logs and traces;
-      // redactQueryString prevents signed URL tokens/offset params from leaking to logs.
+      // Signed URLs contain path secrets. Disable raw request capture and redact paths before export.
       observability: {
         enabled: true,
         redactQueryString: true,
         logs: {
           enabled: true,
           headSamplingRate: 1,
-          invocationLogs: true,
+          invocationLogs: false,
         },
         traces: {
           enabled: true,
@@ -721,7 +725,7 @@ export default defineConfig(({ mode, isPreview }) => {
         // Read replication (`read_replication.mode = "auto"`) is provisioned on the D1
         // database via infra/bootstrap Terraform (`cloudflare_d1_database`) or
         // `cf d1 update <db> --read-replication-mode auto` and consumed via `env.DB.withSession()`.
-        DB: bindings.d1({ name: `terroir-org-db${suffix}` }),
+        DB: bindings.d1({ id: process.env.TERROIR_D1_ID, name: `terroir-org-db${suffix}` }),
 
         // --- Unbounded Object Storage (R2) ---
         // 1) Raw Terraform `.tfstate` JSON & outputs encrypted via R2 native SSE-C (`ssecKey`)
@@ -767,8 +771,8 @@ export default defineConfig(({ mode, isPreview }) => {
 Following Cloudflare's official Custom Provider Gateway pattern (`https://developers.cloudflare.com/workers/configuration/federated-credentials/custom-provider-gateways/`), `terroir-oidc-gateway` is deployed as a **separate, private Worker** with `workersDev: false` and **zero public routes or custom domains**. It is reachable exclusively via the private `env.OIDC_GATEWAY` Workers RPC Service Binding from `terroir-control-plane`.
 
 - **Zero Self-Hosted Signing Keys or JWKS:** 100% of outbound OIDC cryptographic authority is provided by Cloudflare's Managed OIDC Issuer (`https://oidc.cloudflare.com/accounts/<ACCOUNT_ID>`, and `/federated` for built-in `federatedCredential` bindings).
-- **Audience Scaling Rule:** Declare static per-workspace + phase audiences (`terroir:<org>:<project>:<workspace>:<plan|apply>`) for small-to-medium orgs, or switch to per-project + phase audiences (`terroir:<org>:<project>:<plan|apply>`) at **>40 workspaces** to stay comfortably under AWS IAM's **100 `client_id_list` audiences/provider** limit and GCP WIF's **50 `allowed_audiences`/provider** limit.
-- **Declarative Sync with `bootstrap` Terraform:** `infra/bootstrap` manages these static `oidcToken` bindings alongside the matching AWS/GCP trust policies in a single unified apply (see [Doc 07](./07-bootstrap-and-terraform-module.md)).
+- **Audience Scaling Rule:** Declare static per-workspace + phase audiences (`terroir:<org>:<project>:<workspace>:<plan|apply>`) for small-to-medium orgs, or switch to per-project + phase audiences (`terroir:<org>:<project>:<plan|apply>`) at **>20 workspaces for GCP or >40 for AWS** to stay comfortably under AWS IAM's **100 `client_id_list` audiences/provider** limit and GCP WIF's **50 `allowed_audiences`/provider** limit.
+- Terraform emits a binding manifest. A separate gateway deployment consumes the validated manifest and checks its digest before activation. See [09](09-implementation-contracts.md).
 
 ```typescript
 // apps/oidc-gateway/cloudflare.config.ts
@@ -791,34 +795,13 @@ export default defineConfig(({ mode, isPreview }) => {
       observability: {
         enabled: true,
         redactQueryString: true,
-        logs: { enabled: true, headSamplingRate: 1, invocationLogs: true },
+        logs: { enabled: true, headSamplingRate: 1, invocationLogs: false },
         traces: { enabled: true, headSamplingRate: isProd ? 0.1 : 1 },
       },
 
       env: {
-        // Static per-workspace + phase (or per-project + phase at >40 workspaces) Managed OIDC bindings.
-        // Cloudflare signs each JWT with `iss = https://oidc.cloudflare.com/accounts/<ACCOUNT_ID>`,
-        // `sub = worker:<GATEWAY_WORKER_ID>` (`:dev` in remote local dev), and `exp = iat + 300` (5 min).
-        // `terroir-oidc-gateway` exchanges the 5-min JWT immediately with AWS/GCP STS or RFC 8693
-        // and NEVER returns the raw OIDC JWT to callers or runner containers!
-        OIDC_CORE_NET_PROD_PLAN: bindings.oidcToken({
-          audience: "terroir:acme:core-networking:prod-us-east-1:plan",
-          alg: "RS256",
-          dev: { remote: true },
-        }),
-        OIDC_CORE_NET_PROD_APPLY: bindings.oidcToken({
-          audience: "terroir:acme:core-networking:prod-us-east-1:apply",
-          alg: "RS256",
-          dev: { remote: true },
-        }),
-
-        // Optional built-in federatedCredential bindings (uses `/federated` issuer) for Anthropic/OpenAI/direct calls
-        // FED_ANTHROPIC_OPS: bindings.federatedCredential({
-        //   provider: "anthropic",
-        //   organizationId: process.env.ANTHROPIC_ORG_ID!,
-        //   federationRuleId: process.env.ANTHROPIC_FEDERATION_RULE_ID!,
-        //   dev: { remote: true },
-        // }),
+        // Built from the validated bootstrap manifest. No local remote bindings.
+        ...gatewayBindingsForMode(mode, isPreview),
       },
     },
   };
@@ -868,5 +851,7 @@ cf deploy \
 ```
 
 - `--durable-objects-code-update-mode deferred` allows active `WorkspaceDO`, `RunDO`, and `RunnerDO` actors up to 3,600 seconds to finish streaming active Terraform phases before switching to the new Worker isolate version.
-- `--containers-rollout gradual` rolls updates to the single lean `tf-runner` container image without terminating active microVMs. (New Terraform `>1.17` releases do not require container rebuilds or `cf deploy` because `tf-runner` downloads and SHA-256/signature-verifies the workspace's pinned version on startup.)
+- `--containers-rollout gradual` rolls updates to the single lean `tf-runner` container image without terminating active microVMs. (New Terraform `>=1.17.3` releases do not require container rebuilds or `cf deploy` because `tf-runner` downloads and SHA-256/signature-verifies the workspace's pinned version on startup.)
 - D1 global read replication is provisioned declaratively in `infra/bootstrap/main.tf` (`cloudflare_d1_database` with `read_replication = { mode = "auto" }`) before the Worker is deployed.
+
+**Deployment gate.** Drain active mutating runs and wait for terminal receipts before replacing code. A finite update deferral cannot protect a longer apply. Use the [sandbox mapping](../sprint/sandbox.md) for nonproduction resources. Never inherit production bindings.

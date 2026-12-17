@@ -1,5 +1,7 @@
 # Terraform Cloud API Compatibility & Integration Test Suites
 
+> Historical inventory only. See the [client contract](../research/terraform-client-contract.md) for corrections and [test plan](../sprint/testing.md) before running anything. The v1 SDK is not gated by ENABLE_TFE_INTEGRATION_TESTS. Cloud migration uses interactive init.
+
 *Research catalogue · December 16, 2026*
 
 HashiCorp does **not** publish an official public OpenAPI specification or standalone conformance test suite for the HCP Terraform / Terraform Enterprise (TFE) API v2 (its internal schema definitions are private and used only to generate official SDKs such as `go-tfe`'s Kiota-based `v2/` client). Consequently, **three upstream HashiCorp test suites**—combined with black-box Terraform CLI tests and patterns from open-source self-hosted implementations—serve as the de facto conformance suite for verifying a self-hosted TFC alternative targeting **Terraform >1.17**:
@@ -205,7 +207,7 @@ go test -v ./internal/provider/... -count=1 -timeout 60m \
 | Package | Purpose | How It Runs |
 | --- | --- | --- |
 | `internal/cloud` | Core `cloud` backend (`backend_plan.go`, `backend_apply.go`, `state.go`, unit/mock tests) | Standard `go test ./internal/cloud/...` (uses in-process mock TFE server; excellent reference for exact expected payloads) |
-| `internal/cloud/e2e` | **Live end-to-end tests** against a real TFC/TFE server, including `migrate_state_single_to_tfc_test.go` (`terraform init -migrate-state`) and `cloud_plan_test.go` (remote plan runs) | `TF_ACC=1 TFE_HOSTNAME=<host> TFE_TOKEN=<token> go test -v ./internal/cloud/e2e/... -timeout=30m` |
+| `internal/cloud/e2e` | **Live end-to-end tests** against a real TFC/TFE server, including `migrate_state_single_to_tfc_test.go` (`terraform init`) and `cloud_plan_test.go` (remote plan runs) | `TF_ACC=1 TFE_HOSTNAME=<host> TFE_TOKEN=<token> go test -v ./internal/cloud/e2e/... -timeout=30m` |
 | `internal/command/e2etest` | End-to-end CLI binary tests exercising real `terraform` subprocesses | `TF_ACC=1 go test -v ./internal/command/e2etest/...` |
 | `internal/command/login` | `terraform login` OAuth 2.0 + PKCE (`login.v1`) loopback callback handling | Standard `go test ./internal/command/... -run TestLogin` |
 
@@ -268,7 +270,7 @@ Every authenticated call below follows an initial `GET /.well-known/terraform.js
 4. CLI sends `POST <token>` (`application/x-www-form-urlencoded`) with `grant_type=authorization_code`, `code`, `redirect_uri`, `client_id`, `code_verifier`.
 5. Server returns `{ "access_token": "<token>", "token_type": "bearer" }`. CLI stores token in `~/.terraform.d/credentials.tfrc.json`.
 
-#### 2. `terraform init` (and `terraform init -migrate-state`)
+#### 2. `terraform init` (and `terraform init`)
 1. `GET /.well-known/terraform.json`
 2. `GET /api/v2/ping`
 3. `GET /api/v2/organizations/:org/entitlement-set` *(verifies `operations: true` for remote runs; return `true` for 1.0 capabilities, `false` for post-1.0 features)*
@@ -359,45 +361,6 @@ Every authenticated call below follows an initial `GET /.well-known/terraform.js
 
 ---
 
-## 5. Recommended Tiered Compatibility Test Strategy
+## 5. Execution policy
 
-To get sub-second feedback during development while proving strict Terraform >1.17 and `terraform-provider-tfe` compatibility in CI, organize tests into three tiers:
-
-### Tier 1: Fast `workerd` / Vitest Contract & Protocol Tests (Every Commit, <30s)
-
-Run inside Cloudflare's `workerd` runtime via `@cloudflare/vitest-pool-workers` (no external processes or network):
-
-- **Service Discovery & Headers:** Verify `GET /.well-known/terraform.json` exposes `tfe.v2`, `tfe.v2.1`, `tfe.v2.2`, `state.v2`, `login.v1`; verify `GET /api/v2/ping` returns `TFP-API-Version`, `TFP-AppName`, and `Content-Type: application/vnd.api+json`.
-- **JSON:API Wire Contract:** Snapshot/schema assertions for every 1.0 resource (`type`, `id`, `attributes`, `relationships`, `included`, `meta.pagination` kebab-case keys, and `errors: [{status, title, detail, source}]` on 400/401/403/404/409/422).
-- **PATCH Partial-Update Safety:** Verify omitted attributes are preserved and explicit `null` clears nullable fields.
-- **State Integrity & Locking (Durable Object):** Verify concurrent lock contention (`409 Conflict`), lineage/serial mismatch rejection, force-unlock auditing, both inline base64 and two-step (`hosted-state-upload-url` + `hosted-json-state-upload-url`) uploads, and verbatim state JSON preservation (Terraform 1.12+ resource identity fields).
-- **Run State Machine & Log Framing:** Verify `pending` → `plan_queued` → `planning` → `planned` → `apply_queued` → `applying` → `applied` transitions, speculative runs cannot be applied, stale plans are rejected, `cancel`/`discard`/`force-cancel` work, and `log-read-url` streams STX (`0x02`) … ETX (`0x03`) framing cleanly.
-- **RBAC & Token Matrix:** Verify User, Team, and Organization tokens across Org/Project/Workspace permissions (`read`, `plan`, `write`, `admin`, custom).
-
-### Tier 2: Real `terraform` CLI (>1.17) Black-Box E2E Tests Against Local `workerd` (Every PR, ~2–4 min)
-
-Boot our Worker locally (`wrangler dev` / `workerd` with ephemeral local D1/R2/DO state and a local HTTPS TLS terminator or proxy for `/.well-known/terraform.json`), point a real pinned **Terraform >1.17** binary (e.g., `1.17.x` + latest minor) at it using a null/random/local test provider fixture:
-
-1. **`terraform login`:** Automated headless OAuth 2.0 + PKCE callback test validating `login.v1` and `~/.terraform.d/credentials.tfrc.json` generation.
-2. **Workspace & Init Flows:** `terraform init` by workspace name, by project, and by **uppercase key/value tags** (1.16+); `terraform workspace list / new / select / delete`; `terraform init -migrate-state` from a local state file.
-3. **Remote Execution Lifecycle:**
-   - Speculative `terraform plan` (verify non-applyable, no workspace lock held, logs streamed cleanly).
-   - Normal `terraform plan` with `-minimal-refresh` (1.17+), `-target`, `-replace`, and `-refresh-only`.
-   - `terraform apply` (confirm prompt + `-auto-approve`), verifying approved plan artifact is applied and `terraform output` returns expected values (including sensitive & ephemeral 1.10+ handling).
-   - `terraform destroy` (`is-destroy: true`).
-4. **Local Execution & State Commands:**
-   - Switch workspace to `execution-mode: "local"`, run `plan` / `apply`, then exercise `terraform state list`, `pull`, `mv`, `rm`, `push`, and `terraform force-unlock`.
-5. **Cutover & Crash Recovery Test:**
-   - Migrate a workspace with existing state, verify zero-diff plan, apply a change, **interrupt a second run mid-execution**, verify lock/run recovery, and cleanly destroy test resources.
-
-### Tier 3: Upstream HashiCorp Compatibility Suites in CI (Nightly / Pre-Release & API-Touching PRs)
-
-Pin upstream HashiCorp repos to explicit release tags/SHAs in a CI workflow that starts our server and executes curated subsets directly against it:
-
-1. **`hashicorp/go-tfe` Integration Subset:**
-   - Run with `ENABLE_TFE_INTEGRATION_TESTS=true`, `TFE_ADDRESS`, `TFE_TOKEN`, and `-run` allowlisting our 1.0 resource families (Organizations, Projects, Workspaces, Variables, Variable Sets, Runs, Plans, Applies, Configuration Versions, State Versions, Run Triggers, Teams, Team Access, Team Project Access, OAuth Clients, Org/Team/User Tokens, Assessment Results).
-2. **`hashicorp/terraform-provider-tfe` Acceptance Subset:**
-   - Run with `TF_ACC=1`, `TFE_HOSTNAME`, `TFE_TOKEN`, `TFE_SSL_SKIP_VERIFY=true`, targeting `TestAccTFE(Organization|Project|Workspace|WorkspaceSettings|Variable|VariableSet|WorkspaceVariableSet|ProjectVariableSet|RunTrigger|Team|TeamAccess|TeamProjectAccess|Outputs)_` (excluding post-1.0 agent-pool/policy subtests via `-skip`).
-   - Also run `terraform plan` / `apply` / `destroy` on **our own self-hosting Terraform module** using the stock `hashicorp/tfe` provider against a fresh local instance as a permanent regression gate.
-3. **`hashicorp/terraform` `internal/cloud/e2e` Subset:**
-   - Run `TF_ACC=1 TFE_HOSTNAME=... TFE_TOKEN=... go test -v ./internal/cloud/e2e/...` (starting with `migrate_state_single_to_tfc_test.go` and `cloud_plan_test.go`) against a build of Terraform >1.17 to catch subtle CLI-side regressions as HashiCorp ships new Terraform minor releases.
+Use the [pinned selectors and fixture rules](../sprint/testing.md). The earlier catalogue is historical discovery material. Check every name against the selected tag and never run a family regex blindly.

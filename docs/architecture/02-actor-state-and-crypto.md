@@ -1,5 +1,7 @@
 # 02 — Actor State Model, D1 Read Replication ADR, Storage DDL & Cryptography
 
+> [Implementation contracts](09-implementation-contracts.md) govern v1 scope, defaults and safety checks. [Stock client behavior](../research/terraform-client-contract.md) governs the wire protocol.
+
 *Engineering Design Document · `terroir` v1.0*  
 *Last Updated: December 16, 2026*  
 *Scope: Noun-per-DO Actor Topology, D1 vs. `OrgDO` ADR, Complete SQLite Schemas, `WorkspaceDO` CAS State Machine & Option 2 Container State Path, Hybrid-PQ-Wrapped R2 Native SSE-C (`ssecKey`) + Small-Secret Envelope Crypto (v1.0 single active `PQ_KEK_PRIV_V1`; `KeyRotationWorkflow` deferred to v1.1), Operator CLI Break-Glass Recovery, & R2 Audit Archival*
@@ -290,7 +292,7 @@ export const d1SessionMiddleware: MiddlewareHandler<{
   const cookieBookmark = parseCookie(c.req.header("Cookie"), D1_BOOKMARK_COOKIE);
 
   let constraintOrBookmark: string;
-  if (requiresPrimaryFirst(c.req.method, url.pathname)) {
+  if (url.pathname.startsWith("/api/v2/") || requiresPrimaryFirst(c.req.method, url.pathname)) {
     constraintOrBookmark = "first-primary";
   } else if (headerBookmark) {
     constraintOrBookmark = headerBookmark;
@@ -301,6 +303,7 @@ export const d1SessionMiddleware: MiddlewareHandler<{
     constraintOrBookmark = "first-unconstrained";
   }
 
+  // This session is for data only. Authentication uses a separate fresh primary query.
   const session = c.env.DB.withSession(constraintOrBookmark);
   c.set("dbSession", session);
   c.set("d1ConsistencyMode", constraintOrBookmark);
@@ -362,7 +365,7 @@ CREATE TABLE organization (
   active_state_sse_key_id TEXT NOT NULL DEFAULT 'v1',     -- Active R2 SSE-C key slot (STATE_SSE_KEY_V*)
   active_kek_id           TEXT NOT NULL DEFAULT 'v1',     -- Active DO/D1 envelope KEK slot (KEK_V*)
   default_execution_mode  TEXT NOT NULL DEFAULT 'remote' CHECK (default_execution_mode IN ('remote', 'local')),
-  default_tf_version      TEXT NOT NULL DEFAULT '1.17.2',
+  default_tf_version      TEXT NOT NULL DEFAULT '1.17.3',
   approval_timeout_sec    INTEGER NOT NULL DEFAULT 604800, -- 7 days
   drift_auto_pause_limit  INTEGER NOT NULL DEFAULT 5,
   created_at              TEXT NOT NULL,
@@ -413,8 +416,9 @@ CREATE TABLE api_tokens (
   token_id          TEXT PRIMARY KEY,                    -- 'at-01J...'
   token_hash_sha256 TEXT NOT NULL UNIQUE,                -- lowercase hex SHA-256
   token_prefix      TEXT NOT NULL,                       -- first 10 chars for UI display ('tfc_u_', 'tfc_t_', 'tfc_o_', 'tfc_ci_')
-  token_type        TEXT NOT NULL CHECK (token_type IN ('user', 'team', 'organization', 'ci_oidc')),
+  token_type        TEXT NOT NULL CHECK (token_type IN ('user', 'team', 'organization', 'ci_oidc', 'boot', 'management')),
   owner_id          TEXT NOT NULL,                       -- user_id | team_id | org_id | rule_id
+  management_scope_json TEXT,
   ci_scope_json     TEXT,                                -- For 'ci_oidc' (15-min tfc_ci_): matched rule, repo, ref, allowed scopes
   description       TEXT NOT NULL DEFAULT '',
   created_by        TEXT NOT NULL,
@@ -438,28 +442,16 @@ CREATE TABLE oauth_pkce_codes (
 
 CREATE INDEX idx_oauth_pkce_expires ON oauth_pkce_codes(expires_at);
 
--- 6. Encryption Keyring Metadata (actual 256-bit keys live ONLY in Secrets Store)
--- Tracks both R2 SSE-C key slots ('state_ssec') and DO/D1 envelope KEK slots ('envelope_kek').
-CREATE TABLE kek_keyring (
-  kek_id               TEXT PRIMARY KEY,                 -- 'v1', 'v2' (envelope KEKs)
-  secrets_store_slot   TEXT NOT NULL UNIQUE,             -- 'KEK_V1', 'KEK_V2'
-  status               TEXT NOT NULL CHECK (status IN ('active', 'retiring', 'retired')),
-  rotation_workflow_id TEXT,
-  remaining_estimate   INTEGER NOT NULL DEFAULT 0,
-  created_at           TEXT NOT NULL,
-  retired_at           TEXT
+-- 6. The private seed stays in Secrets Store. Only the public key is replicated.
+CREATE TABLE pq_kek_keyring (
+  pq_kek_id          TEXT PRIMARY KEY,
+  secrets_store_slot TEXT NOT NULL UNIQUE,
+  public_key         BLOB NOT NULL CHECK (length(public_key) = 1216),
+  status             TEXT NOT NULL CHECK (status IN ('active','retiring','retired')),
+  created_at         TEXT NOT NULL,
+  retired_at         TEXT
 ) STRICT;
-
-CREATE TABLE state_ssec_keyring (
-  ssec_key_id          TEXT PRIMARY KEY,                 -- 'v1', 'v2' (R2 native SSE-C keys)
-  secrets_store_slot   TEXT NOT NULL UNIQUE,             -- 'STATE_SSE_KEY_V1', 'STATE_SSE_KEY_V2'
-  key_md5_b64          TEXT NOT NULL,                    -- RFC 1321 base64 MD5 matching R2 ssecKeyMd5
-  status               TEXT NOT NULL CHECK (status IN ('active', 'retiring', 'retired')),
-  rotation_workflow_id TEXT,
-  remaining_estimate   INTEGER NOT NULL DEFAULT 0,
-  created_at           TEXT NOT NULL,
-  retired_at           TEXT
-) STRICT;
+CREATE UNIQUE INDEX one_active_key ON pq_kek_keyring(status) WHERE status = 'active';
 
 -- 7. Outbound OIDC Workload Identity Provider Configs (Cloudflare Managed OIDC + Isolated terroir-oidc-gateway)
 -- Note: ZERO self-hosted OIDC RSA signing keys (`oidc_signing_keys`) exist in D1 or Secrets Store.
@@ -491,27 +483,7 @@ CREATE TABLE projects_directory (
   updated_at      TEXT NOT NULL
 ) STRICT;
 
--- Inbound GitHub Actions OIDC Trust Rules (replaces repos_directory / webhook secrets in v1.0; see Doc 08)
-CREATE TABLE github_oidc_trust_rules (
-  rule_id               TEXT PRIMARY KEY,                -- 'ghoidc-01J...'
-  name                  TEXT NOT NULL UNIQUE,
-  github_org            TEXT NOT NULL,                   -- e.g. 'acme'
-  github_repo           TEXT NOT NULL,                   -- e.g. 'infra-network' (or '*' for org-wide rules)
-  ref_pattern           TEXT NOT NULL DEFAULT 'refs/heads/main', -- e.g. 'refs/heads/main', 'refs/pull/*/merge'
-  environment           TEXT,                            -- Optional GitHub Actions environment claim match
-  workflow_ref_pattern  TEXT,                            -- Optional job_workflow_ref pin
-  scope_type            TEXT NOT NULL CHECK (scope_type IN ('org', 'project', 'workspace')),
-  scope_id              TEXT,                            -- NULL when scope_type = 'org'
-  permissions_preset    TEXT NOT NULL CHECK (permissions_preset IN ('read', 'plan', 'write', 'admin')),
-  token_ttl_sec         INTEGER NOT NULL DEFAULT 900 CHECK (token_ttl_sec BETWEEN 60 AND 900),
-  enabled               INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
-  managed_by_iac        INTEGER NOT NULL DEFAULT 0 CHECK (managed_by_iac IN (0, 1)),
-  created_at            TEXT NOT NULL,
-  updated_at            TEXT NOT NULL
-) STRICT;
-
-CREATE INDEX idx_gh_oidc_repo ON github_oidc_trust_rules(github_org, github_repo) WHERE enabled = 1;
-
+-- Inbound rules are created once in 0002 (chapter 08).
 CREATE TABLE workspaces_directory (
   workspace_id        TEXT PRIMARY KEY,                  -- 'ws-01J...'
   project_id          TEXT NOT NULL REFERENCES projects_directory(project_id),
@@ -521,10 +493,14 @@ CREATE TABLE workspaces_directory (
   terraform_version   TEXT NOT NULL,
   auto_apply          INTEGER NOT NULL DEFAULT 0 CHECK (auto_apply IN (0, 1)),
   locked              INTEGER NOT NULL DEFAULT 0 CHECK (locked IN (0, 1)),
+  assessments_enabled INTEGER NOT NULL DEFAULT 0,
+  drift_auto_paused   INTEGER NOT NULL DEFAULT 0,
+  next_drift_check_at INTEGER,
+  next_scheduled_run_at INTEGER,
   drift_status        TEXT NOT NULL DEFAULT 'unknown' CHECK (drift_status IN ('unknown', 'healthy', 'drifted', 'errored')),
   current_run_id      TEXT,
   current_run_status  TEXT,
-  tags_json           TEXT NOT NULL DEFAULT '[]',        -- JSON array of lowercase/k:v tags
+  tags_json           TEXT NOT NULL DEFAULT '[]',        -- Case-preserving flat tags and key/value bindings
   managed_by_iac      INTEGER NOT NULL DEFAULT 0 CHECK (managed_by_iac IN (0, 1)),
   created_at          TEXT NOT NULL,
   updated_at          TEXT NOT NULL
@@ -702,8 +678,10 @@ CREATE TABLE state_versions (
   sha256            TEXT NOT NULL,
   r2_state_key      TEXT NOT NULL UNIQUE,                -- 'states/<wsId>/<serial>-<svId>.tfstate'
   r2_outputs_key    TEXT,                                -- 'states/<wsId>/<serial>-<svId>.outputs.json'
-  ssec_key_id       TEXT NOT NULL,                       -- Secrets Store SSE-C slot ('v1', 'v2')
+  pq_kek_id         TEXT NOT NULL,
+  pq_wrapped_ssec_key BLOB NOT NULL,                    -- versioned HybridPqWrappedKey
   ssec_key_md5      TEXT NOT NULL,                       -- R2 returned ssecKeyMd5 (verified on reads)
+  receipt_id        TEXT,                                -- one attempt can commit many checkpoints
   origin_run_id     TEXT,
   restored_from_id  TEXT,
   created_by        TEXT NOT NULL,
@@ -711,7 +689,7 @@ CREATE TABLE state_versions (
 ) STRICT;
 
 CREATE INDEX idx_sv_serial ON state_versions(serial DESC);
-CREATE INDEX idx_sv_ssec_key ON state_versions(ssec_key_id);
+CREATE INDEX idx_sv_ssec_key ON state_versions(pq_kek_id);
 
 -- Refused-State Recovery Staging (Tofugraph PR #11 inspired quarantine; raw JSON in R2 SSE-C)
 CREATE TABLE refused_state_staging (
@@ -721,13 +699,26 @@ CREATE TABLE refused_state_staging (
   attempted_serial  INTEGER NOT NULL,
   attempted_lineage TEXT NOT NULL,
   r2_quarantine_key TEXT NOT NULL UNIQUE,                -- 'recovery/<wsId>/<stagingId>.tfstate'
-  ssec_key_id       TEXT NOT NULL,
+  pq_kek_id         TEXT NOT NULL,
+  pq_wrapped_ssec_key BLOB NOT NULL,                    -- versioned HybridPqWrappedKey
   ssec_key_md5      TEXT NOT NULL,
   sha256            TEXT NOT NULL,
   status            TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'reconciled', 'discarded')),
   resolved_by       TEXT,
   created_at        TEXT NOT NULL,
   resolved_at       TEXT
+) STRICT;
+
+CREATE TABLE pending_uploads (
+  state_version_id TEXT PRIMARY KEY,
+  object_key TEXT NOT NULL UNIQUE,
+  owner_id TEXT NOT NULL,
+  lock_id TEXT NOT NULL,
+  write_ticket INTEGER NOT NULL,
+  expected_head TEXT,
+  pq_kek_id TEXT NOT NULL,
+  pq_wrapped_ssec_key BLOB NOT NULL,
+  expires_at INTEGER NOT NULL
 ) STRICT;
 
 -- FIFO Mutating Run Queue + Concurrent Speculative Run Tracking
@@ -964,10 +955,13 @@ CREATE TABLE meta (
   id                INTEGER PRIMARY KEY CHECK (id = 1),
   run_id            TEXT NOT NULL,
   workspace_id      TEXT NOT NULL,
-  phase             TEXT NOT NULL CHECK (phase IN ('plan', 'apply')),
-  terraform_version TEXT NOT NULL,                       -- Pinned TF >1.17 (e.g. '1.17.2', '1.18.0') installed & SHA-256 verified on startup
+  phase             TEXT NOT NULL CHECK (phase IN ('plan', 'apply', 'drift')),
+  receipt_id        TEXT NOT NULL UNIQUE,
+  write_ticket      INTEGER,
+  dispatched_at     TEXT,
+  terraform_version TEXT NOT NULL,                       -- Pinned TF >1.17 (e.g. '1.17.3', '1.18.0') installed & SHA-256 verified on startup
   instance_type     TEXT NOT NULL,                       -- 'standard-1' .. 'standard-4'
-  status            TEXT NOT NULL CHECK (status IN ('starting', 'running', 'succeeded', 'failed', 'canceled')),
+  status            TEXT NOT NULL CHECK (status IN ('preparing', 'dispatched', 'starting', 'running', 'succeeded', 'failed', 'canceled', 'uncertain')),
   exit_code         INTEGER,
   recovery_key_enc  TEXT,                                -- Sealed per-apply fallback recovery key
   recovery_kek_id   TEXT,
@@ -1059,18 +1053,18 @@ Terraform state corruption happens when two concurrent writers interleave across
 
 ### 5.1 Option 2 Container State Path (`backend "http"` -> `WorkspaceDO` -> R2 SSE-C)
 
-Inside `RunnerDO`'s ephemeral microVM, stock HashiCorp `terraform >1.17` executes with an injected `terroir_backend_override.tf` (stripping any `cloud {}` block from the temporary working copy) configured with Terraform's built-in `backend "http"`:
+Inside `RunnerDO`'s ephemeral microVM, stock HashiCorp `terraform >=1.17.3` executes with an injected `terroir_backend_override.tf` (stripping any `cloud {}` block from the temporary working copy) configured with Terraform's built-in `backend "http"`:
 
 ```hcl
 # Generated exclusively inside ephemeral container /work/terroir_backend_override.tf
 terraform {
   backend "http" {
-    address        = "https://tf.example.internal/internal/state/ws-01J..."
-    lock_address   = "https://tf.example.internal/internal/state/ws-01J.../lock"
-    unlock_address = "https://tf.example.internal/internal/state/ws-01J.../unlock"
+    address        = "https://tf.example.internal/internal/tf-http-backend/v1/workspaces/ws-01J.../state"
+    lock_address   = "https://tf.example.internal/internal/tf-http-backend/v1/workspaces/ws-01J.../lock"
+    unlock_address = "https://tf.example.internal/internal/tf-http-backend/v1/workspaces/ws-01J.../unlock"
     lock_method    = "POST"
     unlock_method  = "DELETE"
-    # Authenticated via Authorization: Bearer tfc_exec_<runId>_<random>
+    # HTTP Basic over TLS. TF_HTTP_USERNAME=run and TF_HTTP_PASSWORD=<phase token>
     # injected strictly via TF_HTTP_* environment variables on the terraform subprocess
   }
 }
@@ -1103,7 +1097,7 @@ sequenceDiagram
     Note over Edge,R2: Stream raw .tfstate JSON directly to R2 with native SSE-C (zero custom framing)
     Edge->>R2: PUT r2Key (raw JSON stream, { ssecKey, onlyIf: { etagDoesNotMatch: "*" } })
     R2-->>Edge: R2Object { etag, ssecKeyMd5 }
-    Edge->>WDO: commitStateVersion(ticket, svId, r2Key, ssecKeyId, ssecKeyMd5, md5, sha256, serial, lineage)
+    Edge->>WDO: commitStateVersion(ticket, svId, r2Key, wrappedObjectKey, pqKekId, ssecKeyMd5, md5, sha256, serial, lineage)
     Note over WDO: Synchronous ctx.storage.transactionSync()
     alt Lock valid AND ticket active AND lineage matches AND serial > current_serial
         WDO->>WDO: INSERT state_versions + UPDATE meta head
@@ -1115,7 +1109,7 @@ sequenceDiagram
     else CAS Conflict (lock lost / stale serial / lineage mismatch)
         WDO-->>Edge: 409 Conflict / 423 Locked { conflictReason }
         alt Apply already mutated cloud infra (runner recovery path)
-            Edge->>WDO: stageRefusedState(r2Key -> quarantine, ssecKeyId, ssecKeyMd5, reason)
+            Edge->>WDO: stageRefusedState(r2Key -> quarantine, wrappedObjectKey, pqKekId, ssecKeyMd5, reason)
             WDO->>WDO: INSERT refused_state_staging + SET refused_state_blocked = 1
         else Normal client conflict
             Edge->>R2: DELETE r2Key (or enqueue WorkspaceDO.r2_orphan_gc_queue)
@@ -1133,13 +1127,13 @@ Because R2 native SSE-C requires the `ssecKey` on every read and external Terraf
 | **`acquireLock(lockId)`** | No lock exists -> insert `state_lock`, increment `meta.write_ticket_seq`, return new `write_ticket`, push lock delta to `OrgHubDO` + `AuditSinkDO`.<br>Lock exists with **same `lock_id`** -> idempotent `200 OK` (protects against lost network ACKs).<br>Lock exists with **different `lock_id`** -> `423 Locked` returning current holder JSON. | `200` / `423` |
 | **`releaseLock(lockId)`** | Lock exists and `state_lock.lock_id === lockId` -> `DELETE FROM state_lock`, push unlock delta.<br>Lock exists with different `lock_id` -> `409 Conflict`.<br>No lock exists -> idempotent `200 OK`. | `200` / `409` |
 | **`forceUnlock()`** | Requires `lock_unlock` permission + audit reason. Deletes `state_lock` AND **increments `meta.write_ticket_seq`** so any zombie runner still holding the previous `write_ticket` receives `409 lock-lost` if it attempts to push state later! | `200` |
-| **`commitStateVersion()`** | 1. Reject `423` if `meta.refused_state_blocked === 1` (operator must reconcile staged state first).<br>2. If locked: caller MUST supply matching `lock_id` AND `write_ticket === state_lock.write_ticket` (else `423` or `409 lock-lost`).<br>3. If `current_lineage !== null`: `lineage` MUST match exactly (else `409`).<br>4. If `serial === current_serial && sha256 === current.sha256`: idempotent `200`.<br>5. Else `serial` MUST be `> current_serial` (else `409 stale-serial`). | `201` / `200` / `409` / `423` |
+| **`commitStateVersion()`** | 1. Reject `423` if `meta.refused_state_blocked === 1` (operator must reconcile staged state first).<br>2. Require a live lock, same owner, unchanged head, `write_ticket === meta.write_ticket_seq` and matching `lock_id` AND `write_ticket === state_lock.write_ticket` (else `423` or `409 lock-lost`).<br>3. If `current_lineage !== null`: `lineage` MUST match exactly (else `409`).<br>4. If `serial === current_serial && sha256 === current.sha256`: idempotent `200`.<br>5. Else `serial` MUST be `> current_serial` (else `409 stale-serial`). | `201` / `200` / `409` / `423` |
 
 ### 5.5 Non-Destructive Rollback, Orphan Sweep & Refused-State Recovery
 
 1. **Non-Destructive Rollback (`restoreStateVersion(targetSvId)`):**
    - Refuses with `423 Locked` if the workspace is currently locked or has unresolved refused state.
-   - Reads the historical raw `.tfstate` JSON via `STATE_BUCKET.get(target.r2_state_key, { ssecKey: resolveSsecKey(target.ssec_key_id) })`, verifies its `sha256`, rewrites **only** the top-level `"serial"` field to `Math.max(target.serial, meta.current_serial) + 1`, writes the new immutable raw `.tfstate` object to `STATE_BUCKET.put(newKey, body, { ssecKey: activeSsecKey, onlyIf: { etagDoesNotMatch: "*" } })`, and commits via `transactionSync()` recording `restored_from_id = targetSvId`. Full audit and state version history are preserved untouched.
+   - Reads the historical raw `.tfstate` JSON via `STATE_BUCKET.get(target.r2_state_key, { ssecKey: unwrap(target.pq_kek_id, target.pq_wrapped_ssec_key) })`, verifies its `sha256`, rewrites **only** the top-level `"serial"` field to `Math.max(target.serial, meta.current_serial) + 1`, writes the new immutable raw `.tfstate` object to `STATE_BUCKET.put(newKey, body, { ssecKey: freshObjectKey, onlyIf: { etagDoesNotMatch: "*" } })`, and commits via `transactionSync()` recording `restored_from_id = targetSvId`. Full audit and state version history are preserved untouched.
 2. **Orphan Sweep (`r2_orphan_gc_queue` + `OrphanSweepWorkflow`):**
    - If a CAS commit fails (or an idempotent retry uploaded a duplicate key), the Edge Worker attempts immediate `STATE_BUCKET.delete(r2Key)`.
    - If immediate deletion fails transiently, the key is inserted into `WorkspaceDO.r2_orphan_gc_queue` with `eligible_after = now + 15 minutes` (the ULID grace period ensures in-flight uploads are never swept). `OrphanSweepWorkflow` runs hourly (`"17 * * * *"`), deletes eligible R2 keys, and calls `ackOrphanGcKeys()`.
@@ -1278,7 +1272,7 @@ aws s3api get-object \
 chmod 0600 ./infra/bootstrap/terraform.tfstate
 ```
 
-Operators can equally pass the decapsulated `$SSEC_KEY_B64` directly into stock Terraform `backend "s3" { sse_customer_key = "..." }` against R2, apply the Access/Worker fix locally, restore `cloud {}` in `infra/bootstrap/backend.tf`, and run `terraform init -migrate-state`.
+Restore to an isolated local backend. Never apply against an immutable history key. Follow [09](09-implementation-contracts.md) before any write.
 
 ---
 
