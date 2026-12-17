@@ -1,0 +1,171 @@
+import { base64url } from "jose";
+import { audit } from "../events";
+import { fail, type App, type Ctx, type Principal } from "../platform";
+import { body, digest, equal, hash, now, secret } from "./common";
+import { activeUser, authenticate, db, newToken } from "./credentials";
+
+const client = "terraform-cli";
+const headers = {
+  "Cache-Control": "no-store",
+  Pragma: "no-cache",
+  "Referrer-Policy": "no-referrer",
+};
+const callback = /^http:\/\/localhost:100(?:0[0-9]|10)\/login$/;
+const error = (code: string) => Response.json({ error: code }, { status: 400, headers });
+
+function unique(params: URLSearchParams) {
+  for (const key of params.keys()) if (params.getAll(key).length !== 1) return false;
+  return true;
+}
+async function form(c: Ctx) {
+  if (c.req.header("Content-Type")?.split(";")[0] !== "application/x-www-form-urlencoded")
+    fail(400, "Expected form data");
+  return new URLSearchParams(await body(c));
+}
+async function nonce(c: Ctx, user: Principal, expires: number) {
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(c.env.SIGNED_URL_HMAC_SECRET),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const input = JSON.stringify(["consent", expires, user.id, new URL(c.req.url).search]);
+  return (
+    expires +
+    "." +
+    base64url.encode(new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(input))))
+  );
+}
+function escapeHtml(value: string) {
+  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+async function consent(c: Ctx) {
+  const user = await authenticate(c.req.raw, c.env);
+  if (!user || user.kind !== "user") fail(401, "Sign in to continue");
+  const params = new URL(c.req.url).searchParams;
+  const challenge = params.get("code_challenge");
+  const redirect = params.get("redirect_uri");
+  const state = params.get("state");
+  if (
+    !unique(params) ||
+    params.get("client_id") !== client ||
+    params.get("response_type") !== "code" ||
+    params.get("code_challenge_method") !== "S256" ||
+    !challenge ||
+    !/^[\w-]{43}$/.test(challenge) ||
+    !redirect ||
+    !callback.test(redirect) ||
+    !state ||
+    state.length > 512
+  )
+    return error("invalid_request");
+  if (c.req.method === "GET") {
+    const csrf = await nonce(c, user, now() + 600);
+    return new Response(
+      `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect Terraform CLI</title>
+<style>body{margin:12vh auto;max-width:30rem;padding:2rem;font:1rem/1.6 system-ui;color:#192d27;background:#fafaf6}h1{font-size:1.7rem;line-height:1.25}button{padding:.75rem 1.25rem;margin:.25rem;border:1px solid #376555;border-radius:.4rem;color:#20372e;background:transparent;font:inherit;cursor:pointer}button:last-child{background:#205541;color:white}button:focus-visible{outline:3px solid #228569;outline-offset:3px}</style>
+<main><b>Terroir · ${escapeHtml(c.env.ORG_NAME)}</b><h1>Connect Terraform CLI?</h1>
+<p>This will give the CLI on your computer the permissions of <strong>${escapeHtml(user.name)}</strong> (${user.owner ? "owner" : "member"}) for 90 days. ${user.owner ? "This includes permission to manage team and organization tokens. " : ""}You can revoke the token at any time.</p>
+<p>Only continue if you started <code>terraform login</code> on this computer. The browser will return to <code>${redirect}</code>.</p>
+<form method="post"><input type="hidden" name="csrf" value="${csrf}">
+<button name="decision" value="deny">Cancel</button><button name="decision" value="allow">Authorize CLI</button></form></main></html>`,
+      {
+        headers: {
+          ...headers,
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Security-Policy":
+            "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+        },
+      },
+    );
+  }
+  const fields = await form(c);
+  const csrf = fields.get("csrf") ?? "";
+  const expires = Number(csrf.split(".")[0]);
+  if (
+    c.req.header("Origin") !== c.env.APP_ORIGIN ||
+    !unique(fields) ||
+    !Number.isSafeInteger(expires) ||
+    expires <= now() ||
+    !equal(csrf, await nonce(c, user, expires))
+  )
+    fail(403, "Invalid or expired consent");
+  const location = new URL(redirect);
+  location.searchParams.set("state", state);
+  if (fields.get("decision") === "allow") {
+    const code = secret();
+    const session = db(c.env);
+    await session.batch([
+      session.prepare("DELETE FROM oauth_authorization_codes WHERE expires<=unixepoch()"),
+      session
+        .prepare(
+          "INSERT INTO oauth_authorization_codes(hash,user_id,challenge,redirect_uri,expires) VALUES(?,?,?,?,unixepoch()+60)",
+        )
+        .bind(await digest(code), user.id, challenge, redirect),
+    ]);
+    location.searchParams.set("code", code);
+  } else location.searchParams.set("error", "access_denied");
+  return new Response(null, { status: 302, headers: { ...headers, Location: location.href } });
+}
+
+async function exchange(c: Ctx) {
+  const params = await form(c);
+  const auth = c.req.header("Authorization");
+  const clientId = params.get("client_id");
+  if (!unique(params) || c.req.header("Cf-Access-Jwt-Assertion")) return error("invalid_request");
+  if (
+    (!auth && !clientId) ||
+    (auth && auth !== "Basic " + btoa(client + ":")) ||
+    (clientId !== null && clientId !== client) ||
+    params.get("client_secret")
+  )
+    return error("invalid_client");
+  const verifier = params.get("code_verifier");
+  const redirect = params.get("redirect_uri");
+  const code = params.get("code");
+  if (
+    params.get("grant_type") !== "authorization_code" ||
+    !verifier ||
+    !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier) ||
+    !redirect ||
+    !callback.test(redirect) ||
+    !code
+  )
+    return error("invalid_request");
+  const session = db(c.env);
+  const grant = await session
+    .prepare(
+      "DELETE FROM oauth_authorization_codes WHERE hash=? AND expires>unixepoch() RETURNING *",
+    )
+    .bind(await digest(code))
+    .first<{ user_id: string; challenge: string; redirect_uri: string }>();
+  const user = grant && (await activeUser(c.env, grant.user_id));
+  if (
+    !grant ||
+    !user ||
+    grant.redirect_uri !== redirect ||
+    !equal(base64url.encode(await hash(verifier)), grant.challenge)
+  ) {
+    await audit(
+      c.env,
+      { id: "terraform-cli", kind: "user", name: "Terraform CLI", owner: false },
+      "auth.cli_login_failed",
+      client,
+    );
+    return error("invalid_grant");
+  }
+  const issued = await newToken(session, "user", user.id, now() + 90 * 86400, "Terraform CLI", {
+    tokens: user.owner,
+  });
+  await issued.insert.run();
+  await audit(c.env, user, "auth.cli_login", issued.tokenId);
+  return Response.json({ access_token: issued.token, token_type: "bearer" }, { headers });
+}
+export function registerOAuth(app: App) {
+  app.get("/oauth/authorize", consent);
+  app.post("/oauth/authorize", consent);
+  app.post("/oauth/token", exchange);
+}
