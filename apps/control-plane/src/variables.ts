@@ -17,18 +17,16 @@ export { resolveVariables, variableRevision } from "./variables/resolve";
 export { workspaceVariableRefs, type ResolvedVariable } from "./variables/values";
 
 export class VariableSetDO extends Records {
-  async variableRefs() {
-    const { value } = await this.readRecord<StoredVariable[]>("variables");
+  variableRefs() {
+    const { value } = this.readRecord<StoredVariable[]>("variables");
     return (value ?? []).map(({ id }) => ({ type: "vars", id }));
   }
 
-  async retire() {
+  retire() {
     // Leave a tombstone. Even a writer racing the directory deletion
     // cannot recreate the old set's values on a failed CAS retry.
-    for (;;) {
-      const { version } = await this.readRecord("variables");
-      if (await this.compareAndSet("variables", version, null)) return;
-    }
+    const { version } = this.readRecord("variables");
+    this.compareAndSet("variables", version, null);
   }
 }
 
