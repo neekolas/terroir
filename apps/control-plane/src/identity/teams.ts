@@ -1,0 +1,264 @@
+import { fail, id, json, type App, type Ctx, type Row } from "../platform";
+import { checkOrg, list, object, payload, string, strings } from "./common";
+import { requirePermission } from "./authorization";
+import { registerGrants, relationship } from "./grants";
+
+interface Team {
+  id: string;
+  name: string;
+  attributes: string;
+  groups_json: string;
+}
+interface Member {
+  id: string;
+  email: string;
+  subject: string | null;
+  owner: number;
+}
+async function guard(c: Ctx) {
+  if (c.req.method === "GET" && c.var.principal.kind === "management") return;
+  await requirePermission(c, "owner");
+}
+const links = (type: string, ids: string[]) => ({ data: ids.map((id) => ({ id, type })) });
+function user(m: Member) {
+  return { id: m.id, type: "users", attributes: { username: m.email, email: m.email } };
+}
+function membership(c: Ctx, m: Member, teamIds: string[]) {
+  return {
+    id: m.id,
+    type: "organization-memberships",
+    attributes: { email: m.email, status: m.subject ? "active" : "invited" },
+    relationships: {
+      organization: relationship("organizations", c.env.ORG_NAME),
+      user: relationship("users", m.id),
+      teams: links("teams", teamIds),
+    },
+  };
+}
+function teamResource(t: Team, userIds: string[]) {
+  return {
+    type: "teams",
+    id: t.id,
+    attributes: {
+      ...JSON.parse(t.attributes),
+      name: t.name,
+      "users-count": userIds.length,
+      permissions: { "can-destroy": true, "can-update-membership": true },
+    },
+    relationships: {
+      users: links("users", userIds),
+      "organization-memberships": links("organization-memberships", userIds),
+    },
+  };
+}
+async function directory(c: Ctx) {
+  const session = c.var.db;
+  const [members, teams, relations] = await session.batch<Row>([
+    session.prepare("SELECT id,email,owner,subject FROM users WHERE disabled=0 ORDER BY email"),
+    session.prepare("SELECT * FROM teams ORDER BY name"),
+    session.prepare(`SELECT team_id,user_id FROM team_memberships UNION
+   SELECT t.id,u.id FROM users u JOIN json_each(u.groups_json) ug JOIN teams t JOIN json_each(t.groups_json) tg
+   WHERE u.disabled=0 AND u.groups_expiry>unixepoch() AND tg.value=ug.value`),
+  ]);
+  const users = members.results as unknown as Member[];
+  const groups = teams.results as unknown as Team[];
+  const teamUsers = (teamId: string) =>
+    relations.results.filter((r) => r.team_id === teamId).map((r) => String(r.user_id));
+  const userTeams = (userId: string) =>
+    relations.results.filter((r) => r.user_id === userId).map((r) => String(r.team_id));
+  return { users, groups, teamUsers, userTeams };
+}
+async function teams(c: Ctx) {
+  await guard(c);
+  const teamId = c.req.param("teamId");
+  if (!teamId) checkOrg(c);
+  const session = c.var.db;
+  const { groups, users, teamUsers, userTeams } = await directory(c);
+  const current = groups.find((t) => t.id === teamId);
+  if (teamId && !current) fail(404, "Team not found");
+  const method = c.req.method;
+  if (method === "GET") {
+    const names = c.req.queries("filter[names]")?.flatMap((n) => n.split(","));
+    const query = c.req.query("q")?.toLowerCase();
+    const selected = current
+      ? [current]
+      : groups.filter(
+          (t) =>
+            (!names || names.includes(t.name)) && (!query || t.name.toLowerCase().includes(query)),
+        );
+    const resources = selected.map((t) => teamResource(t, teamUsers(t.id)));
+    const members = users.filter((m) => selected.some((t) => teamUsers(t.id).includes(m.id)));
+    const included = [
+      ...members.map(user),
+      ...members.map((m) => membership(c, m, userTeams(m.id))),
+    ];
+    return current ? json(resources[0], 200, { included }) : list(c, resources, included);
+  }
+  if (method === "DELETE") {
+    await session.batch([
+      session.prepare("DELETE FROM api_tokens WHERE kind='team' AND subject=?").bind(teamId!),
+      session.prepare("DELETE FROM teams WHERE id=?").bind(teamId!),
+    ]);
+    return c.body(null, 204);
+  }
+  const data = object((await payload(c)).data);
+  const attrs: Row = { ...(current && JSON.parse(current.attributes)), ...object(data.attributes) };
+  const name = string(attrs.name);
+  if (!/^[\w .-]+$/.test(name)) fail(422, "Invalid team name");
+  const fields = JSON.stringify({
+    "organization-access": object(attrs["organization-access"] ?? {}),
+    visibility: attrs.visibility ?? "secret",
+    "sso-team-id": attrs["sso-team-id"] ?? "",
+    "allow-member-token-management": attrs["allow-member-token-management"] === true,
+  });
+  const statement = current
+    ? session
+        .prepare("UPDATE teams SET name=?,attributes=? WHERE id=? RETURNING *")
+        .bind(name, fields, current.id)
+    : session
+        .prepare("INSERT INTO teams(id,name,attributes) VALUES(?,?,?) RETURNING *")
+        .bind(id("team"), name, fields);
+  let result;
+  try {
+    result = await statement.first<Team>();
+  } catch (error) {
+    if (String(error).includes("UNIQUE constraint failed"))
+      fail(422, "Team name is already in use");
+    throw error;
+  }
+  if (!result) fail(404, "Team not found");
+  return json(teamResource(result, teamUsers(result.id)), current ? 200 : 201);
+}
+function identifiers(value: unknown) {
+  if (!Array.isArray(value) || value.length > 80) fail(422, "Invalid relationship list");
+  return value.map((v) => string(object(v).id));
+}
+async function members(c: Ctx) {
+  await guard(c);
+  const memberId = c.req.param("membership");
+  if (!memberId) checkOrg(c);
+  const session = c.var.db;
+  const { users, userTeams } = await directory(c);
+  const current = users.find((m) => m.id === memberId);
+  if (memberId && !current) fail(404, "Membership not found");
+  if (c.req.method === "GET") {
+    if (current)
+      return json(membership(c, current, userTeams(current.id)), 200, {
+        included: [user(current)],
+      });
+    const emails = c.req.queries("filter[email]")?.flatMap((s) => s.toLowerCase().split(","));
+    const query = c.req.query("q")?.toLowerCase();
+    const status = c.req.query("filter[status]");
+    const selected = users.filter(
+      (m) =>
+        (!emails || emails.includes(m.email)) &&
+        (!query || m.email.includes(query)) &&
+        (!status || (m.subject ? "active" : "invited") === status),
+    );
+    return list(
+      c,
+      selected.map((m) => membership(c, m, userTeams(m.id))),
+      selected.map(user),
+    );
+  }
+  if (c.req.method === "DELETE") {
+    if (!current || current.owner || current.email === c.env.OWNER_EMAIL.toLowerCase())
+      fail(403, "Cannot remove the owner");
+    await session.batch([
+      session.prepare("UPDATE users SET disabled=1,groups_json='[]' WHERE id=?").bind(current.id),
+      session.prepare("DELETE FROM team_memberships WHERE user_id=?").bind(current.id),
+      session.prepare("DELETE FROM api_tokens WHERE kind='user' AND subject=?").bind(current.id),
+      session.prepare("DELETE FROM oauth_authorization_codes WHERE user_id=?").bind(current.id),
+    ]);
+    return c.body(null, 204);
+  }
+  const data = object((await payload(c)).data);
+  const email = string(object(data.attributes).email).toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+$/.test(email)) fail(422, "Invalid email");
+  if (users.some((m) => m.email === email)) fail(422, "Already a member");
+  const rel = object(data.relationships ?? {});
+  const teamIds = rel.teams ? identifiers(object(rel.teams).data) : [];
+  const statements = [
+    session
+      .prepare(`INSERT INTO users(id,email) VALUES(?,?) ON CONFLICT(email) DO UPDATE SET disabled=0
+ WHERE users.disabled=1 RETURNING *`)
+      .bind(id("user"), email),
+    ...teamIds.map((t) =>
+      session
+        .prepare(
+          "INSERT INTO team_memberships(team_id,user_id) SELECT ?,id FROM users WHERE email=?",
+        )
+        .bind(t, email),
+    ),
+  ];
+  const rows = await session.batch<Member>(statements);
+  const added = rows[0].results[0];
+  if (!added) fail(409, "Already a member");
+  return json(membership(c, added, teamIds), 201, { included: [user(added)] });
+}
+async function relationships(c: Ctx) {
+  await guard(c);
+  const teamId = c.req.param("teamId")!;
+  const { users, groups, teamUsers, userTeams } = await directory(c);
+  if (!groups.some((t) => t.id === teamId)) fail(404, "Team not found");
+  const org = c.req.param("kind") === "organization-memberships";
+  if (c.req.method === "GET") {
+    const selected = users.filter((m) => teamUsers(teamId).includes(m.id));
+    return list(
+      c,
+      selected.map((m) => (org ? membership(c, m, userTeams(m.id)) : user(m))),
+    );
+  }
+  const requested = identifiers((await payload(c)).data);
+  const session = c.var.db;
+  const writes = requested.map((key) => {
+    const member = users.find((m) => m.id === key || (!org && m.email === key));
+    if (!member) fail(422, "Member not found");
+    return session
+      .prepare(
+        c.req.method === "DELETE"
+          ? "DELETE FROM team_memberships WHERE team_id=? AND user_id=?"
+          : "INSERT OR IGNORE INTO team_memberships(team_id,user_id) VALUES(?,?)",
+      )
+      .bind(teamId, member.id);
+  });
+  if (c.req.method === "PATCH")
+    writes.unshift(session.prepare("DELETE FROM team_memberships WHERE team_id=?").bind(teamId));
+  if (writes.length) await session.batch(writes);
+  return c.body(null, 204);
+}
+
+export function registerTeams(app: App) {
+  registerGrants(app);
+  app.on(["GET", "POST"], "/api/v2/organizations/:org/teams", teams);
+  app.on(["GET", "PATCH", "DELETE"], "/api/v2/teams/:teamId", teams);
+  app.on(["GET", "POST"], "/api/v2/organizations/:org/organization-memberships", members);
+  app.on(["GET", "DELETE"], "/api/v2/organization-memberships/:membership", members);
+  app.on(
+    ["GET", "POST", "PATCH", "DELETE"],
+    "/api/v2/teams/:teamId/relationships/:kind{users|organization-memberships}",
+    relationships,
+  );
+  for (const path of ["/api/v1/admin/team-bindings/:id", "/api/internal/team-bindings/:id"])
+    app.on(["GET", "PUT", "DELETE"], path, async (c) => {
+      await guard(c);
+      const teamId = c.req.param("id");
+      const session = c.var.db;
+      const team = await session
+        .prepare("SELECT groups_json FROM teams WHERE id=?")
+        .bind(teamId)
+        .first<Team>();
+      if (!team) fail(404, "Team not found");
+      if (c.req.method === "GET") {
+        const groups = strings(JSON.parse(team.groups_json));
+        if (!groups.length) fail(404, "Binding not found");
+        return c.json({ id: teamId, groups });
+      }
+      const groups = c.req.method === "DELETE" ? [] : strings((await payload(c)).groups);
+      await session
+        .prepare("UPDATE teams SET groups_json=? WHERE id=?")
+        .bind(JSON.stringify(groups), teamId)
+        .run();
+      return c.req.method === "DELETE" ? c.body(null, 204) : c.json({ id: teamId, groups });
+    });
+}

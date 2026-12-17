@@ -1,0 +1,182 @@
+import { admin, ciPermissions, resolve, type Team, type Capability } from "@terroir/rbac";
+import { fail, type Env, type Ctx, type Principal } from "../platform";
+import { db, revalidate } from "./credentials";
+
+interface Grants {
+  principal: Principal;
+  teams: Team[];
+  projects: Set<string>;
+  workspaces: Map<string, { id: string; project_id: string; bootstrap: number }>;
+  shared: Set<string>;
+}
+
+async function load(
+  env: Env,
+  actor: Principal,
+  workspaceId?: string,
+  projectId?: string,
+  all = false,
+  continuing = false,
+): Promise<Grants | null> {
+  const principal = await revalidate(env, actor, continuing);
+  if (!principal) return null;
+  const session = db(env);
+  const membership = session
+    .prepare(`SELECT t.id,t.attributes,g.project_id,g.workspace_id,g.attributes AS grant_json
+ FROM teams t LEFT JOIN team_grants g ON g.team_id=t.id
+ WHERE t.id=? OR EXISTS (
+  SELECT 1 FROM users u WHERE u.id=? AND u.disabled=0 AND (
+   EXISTS (SELECT 1 FROM team_memberships m WHERE m.user_id=u.id AND m.team_id=t.id)
+   OR (u.groups_expiry>unixepoch() AND EXISTS (
+    SELECT 1 FROM json_each(u.groups_json) ug JOIN json_each(t.groups_json) tg ON tg.value=ug.value
+   ))
+  )
+ )`)
+    .bind(
+      principal.kind === "team" ? principal.id : null,
+      principal.kind === "user" ? principal.id : null,
+    );
+  const projects = session
+    .prepare("SELECT id FROM projects WHERE ? OR id=?")
+    .bind(Number(all), projectId ?? null);
+  const workspaces = session
+    .prepare("SELECT id,project_id,bootstrap FROM workspaces WHERE ? OR id=?")
+    .bind(Number(all), workspaceId ?? null);
+  const shared = session
+    .prepare(`SELECT w.id FROM workspaces w JOIN workspaces consumer ON consumer.id=?
+ WHERE w.bootstrap=0 AND (w.global_remote_state=1 OR (w.project_remote_state=1 AND consumer.project_id=w.project_id)
+ OR EXISTS (SELECT 1 FROM remote_state_consumers r WHERE r.producer_id=w.id AND r.consumer_id=consumer.id))`)
+    .bind(principal.kind === "executor" ? principal.workspaceId! : null);
+  const [grants, projectRows, workspaceRows, consumers] = await session.batch<
+    Record<string, unknown>
+  >([membership, projects, workspaces, shared]);
+  const teams = new Map<string, Team>();
+  for (const row of grants.results) {
+    const key = String(row.id);
+    const team = teams.get(key) ?? {
+      attributes: JSON.parse(String(row.attributes)),
+      projects: new Map(),
+      workspaces: new Map(),
+    };
+    if (row.workspace_id)
+      team.workspaces.set(String(row.workspace_id), JSON.parse(String(row.grant_json)));
+    if (row.project_id)
+      team.projects.set(String(row.project_id), JSON.parse(String(row.grant_json)));
+    teams.set(key, team);
+  }
+  const ws = workspaceRows.results as { id: string; project_id: string; bootstrap: number }[];
+  return {
+    principal,
+    teams: [...teams.values()],
+    projects: new Set(projectRows.results.map((r) => String(r.id))),
+    workspaces: new Map(ws.map((w) => [w.id, w])),
+    shared: new Set(consumers.results.map((r) => String(r.id))),
+  };
+}
+
+function effective(
+  grants: Grants | null,
+  workspaceId?: string,
+  projectId?: string,
+): Set<Capability> {
+  if (!grants) return new Set();
+  const { principal: p, teams, workspaces, projects, shared } = grants;
+  const w = workspaceId ? workspaces.get(workspaceId) : null;
+  if (workspaceId && (!w || (projectId && projectId !== w.project_id))) return new Set();
+  if (!workspaceId && projectId && !projects.has(projectId)) return new Set();
+  const org = !workspaceId && !projectId;
+  if (p.kind === "ci") {
+    if (org) return new Set(["read"]);
+    if (!workspaceId)
+      return (p as Principal & { admission: { projectId: string } }).admission.projectId ===
+        projectId
+        ? new Set(["read"])
+        : new Set();
+    return p.workspaceId === workspaceId ? new Set(ciPermissions(p.scope!)) : new Set();
+  }
+  if (p.kind === "executor") {
+    if (org) return new Set(["read"]);
+    return workspaceId && shared.has(workspaceId) ? new Set(["outputs"]) : new Set();
+  }
+  if (p.kind === "management") {
+    if (p.scope === "plan") return new Set(["read", "variables:read", "settings"]);
+    return new Set([
+      "read",
+      "variables:read",
+      "variables",
+      "owner",
+      "settings",
+      "tokens",
+      "manage-access",
+      "admin",
+      "create-workspaces",
+    ]);
+  }
+  if (p.kind === "boot") {
+    const permitted = new Set<Capability>([...admin, "owner"]);
+    for (const action of ["apply", "queue", "plan"] as const) permitted.delete(action);
+    return permitted;
+  }
+  if (p.kind === "user" && p.owner) {
+    const permitted = new Set<Capability>([...admin, "owner"]);
+    if (!p.tokenId || p.scope === "tokens") permitted.add("tokens");
+    return permitted;
+  }
+  if (w?.bootstrap) return new Set();
+  if (p.kind === "organization") return new Set(admin);
+  if (org) return new Set(["read"]);
+  return resolve(teams, workspaceId, w?.project_id ?? projectId);
+}
+export async function permissions(
+  env: Env,
+  p: Principal,
+  workspaceId?: string,
+  projectId?: string,
+) {
+  return effective(await load(env, p, workspaceId, projectId), workspaceId, projectId);
+}
+export async function visibility(env: Env, p: Principal) {
+  const grants = await load(env, p, undefined, undefined, true);
+  const workspaceIds = new Set<string>();
+  const projectIds = new Set<string>();
+  const workspacePermissions = new Map<string, Set<Capability>>();
+  const workspaceProjects = new Map<string, string>();
+  if (grants) {
+    for (const id of grants.projects)
+      if (effective(grants, undefined, id).has("read")) projectIds.add(id);
+    for (const [id, workspace] of grants.workspaces) {
+      const capabilities = effective(grants, id);
+      if (!capabilities.has("read")) continue;
+      workspaceIds.add(id);
+      workspaceProjects.set(id, workspace.project_id);
+      workspacePermissions.set(id, capabilities);
+    }
+  }
+  return { workspaceIds, projectIds, workspacePermissions, workspaceProjects };
+}
+export async function can(
+  env: Env,
+  p: Principal,
+  action: Capability,
+  workspaceId?: string,
+  projectId?: string,
+) {
+  return (await permissions(env, p, workspaceId, projectId)).has(action);
+}
+// Only for the durable admission persisted at enqueue. Never for an incoming HTTP request.
+export async function canContinue(env: Env, p: Principal, action: Capability, workspaceId: string) {
+  return effective(await load(env, p, workspaceId, undefined, false, true), workspaceId).has(
+    action,
+  );
+}
+export async function requirePermission(
+  c: Ctx,
+  action: Capability,
+  workspaceId?: string,
+  projectId?: string,
+) {
+  const permitted = await permissions(c.env, c.var.principal, workspaceId, projectId);
+  if (permitted.has(action)) return;
+  if ((workspaceId || projectId) && !permitted.has("read")) fail(404, "Resource not found");
+  fail(403, "Permission denied");
+}

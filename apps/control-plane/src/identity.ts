@@ -1,0 +1,27 @@
+import type { App } from "./platform";
+import { registerOAuth } from "./identity/oauth";
+import { registerTrust } from "./identity/trust";
+import { registerTeams } from "./identity/teams";
+import { registerTokens } from "./identity/tokens";
+
+export {
+  authenticate,
+  revalidate,
+  bootstrapStatus,
+  issueManagement,
+  revokeManagement,
+} from "./identity/credentials";
+export {
+  can,
+  canContinue,
+  requirePermission,
+  permissions,
+  visibility,
+} from "./identity/authorization";
+
+export function registerIdentity(app: App) {
+  registerOAuth(app);
+  registerTrust(app);
+  registerTeams(app);
+  registerTokens(app);
+}
