@@ -95,6 +95,18 @@ export async function indexReference(
   fail(503, "Concurrent workspace changes. Retry the request.");
 }
 
+// Capture one head so a concurrent append cannot shift offsets mid-scan.
+// The older links always point to immutable pages.
+export async function* referencePages(env: Env, ws: string, collection: Collection) {
+  const index: Versioned<Page> = await workspace(env, ws).readRecord("index:" + collection);
+  let page = index.value;
+  while (page) {
+    yield page;
+    if (!page.older) return;
+    page = await archived(env, page.older);
+  }
+}
+
 export async function references(
   env: Env,
   ws: string,
@@ -102,15 +114,14 @@ export async function references(
   offset: number,
   limit: number,
 ) {
-  const index: Versioned<Page> = await workspace(env, ws).readRecord("index:" + collection);
-  let page = index.value;
-  const total = page?.total ?? 0;
+  let total = 0;
   const ids: string[] = [];
-  while (page && ids.length < limit && offset < page.total) {
+  for await (const page of referencePages(env, ws, collection)) {
+    total ||= page.total;
+    if (offset >= page.total) break;
     ids.push(...page.ids.slice(offset, offset + limit - ids.length));
+    if (ids.length === limit) break;
     offset = Math.max(0, offset - page.ids.length);
-    if (!page.older || ids.length === limit) break;
-    page = await archived(env, page.older);
   }
   return { ids, total };
 }
