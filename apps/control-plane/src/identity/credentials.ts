@@ -6,7 +6,7 @@ import {
   type Target,
 } from "@terroir/oidc";
 import { fail, id, workspace, type Env, type Principal, type Row } from "../platform";
-import { authorizeExecutor, livePhase } from "../runs";
+import { authorizeExecutor, livePhase, managementActive } from "../runs";
 import { activeUserQuery, issueToken, liveToken, membershipState } from "./lifecycle";
 import { digest, equal, now, secret, verify } from "./common";
 
@@ -223,7 +223,10 @@ async function resolveToken(env: Env, token: Token): Promise<Principal | null> {
   }
   if (kind === "management") {
     const { workspaceId, runId, phase } = metadata;
-    if (!(await livePhase(env, workspaceId, runId, phase, subject))) return null;
+    if (
+      !(await managementActive(env, workspaceId, runId, phase, subject, metadata.tokens === true))
+    )
+      return null;
     return {
       id: runId,
       kind,

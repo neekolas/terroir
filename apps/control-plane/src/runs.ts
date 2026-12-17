@@ -29,6 +29,7 @@ export {
   latestRunId,
   authorizeExecutor,
   livePhase,
+  managementActive,
   recordExpiry,
 } from "./runs/model";
 export { runResource, phaseResource } from "./runs/presentation";

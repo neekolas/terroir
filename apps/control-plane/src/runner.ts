@@ -320,6 +320,12 @@ export function registerRunner(app: App) {
         (await gatewayRevision(c.env, workspaceId)) !== inputs.gatewayRevision
       )
         fail(403, "Phase authorization changed");
+      if (
+        grant.bootstrap &&
+        phase === "apply" &&
+        !(await run(c.env, runId).activateManagement(receiptId))
+      )
+        fail(403, "Bootstrap apply is no longer active");
       return new Response(null, { status: 204 });
     }
     if (request.method === "POST" && kind === "logs") {

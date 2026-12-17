@@ -217,6 +217,24 @@ export class RunDO extends DurableObject<Env> {
       this.save(fresh);
     }
   }
+  activateManagement(receiptId: string) {
+    const r = this.current();
+    if (
+      !r.bootstrap ||
+      r.phase !== "apply" ||
+      r.status !== "applying" ||
+      r.stop ||
+      r.apply.id !== receiptId ||
+      !r.apply.sent ||
+      r.apply.result
+    )
+      return false;
+    if (!r.apply.managementReady) {
+      r.apply.managementReady = true;
+      this.save(r);
+    }
+    return true;
+  }
   recordExpiry(receiptId: string, expiresAt: number) {
     const r = this.current(),
       receipt = r[r.phase];

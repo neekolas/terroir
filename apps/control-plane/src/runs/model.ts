@@ -36,6 +36,7 @@ export interface Receipt {
   dispatchedAt?: number;
   timeoutMinutes?: number;
   timedOut?: boolean;
+  managementReady?: boolean;
   result?: PhaseResult;
   expiresAt?: number;
   finishedAt?: string;
@@ -130,14 +131,15 @@ export async function authorizeExecutor(env: Env, token: string) {
   const [, workspaceId, runId] = parts;
   const grant = await workspace(env, workspaceId).executor(runId, await sha256(token));
   if (!grant) return null;
-  const pins = (await activeRun(env, workspaceId, runId, grant.phase, grant.receiptId))?.pins;
-  if (!pins) return null;
+  const active = await activeRun(env, workspaceId, runId, grant.phase, grant.receiptId);
+  if (!active?.pins) return null;
   return {
     workspaceId,
     runId,
     phase: grant.phase,
     receiptId: grant.receiptId,
-    gatewayRevision: pins.gateway,
+    gatewayRevision: active.pins.gateway,
+    bootstrap: active.bootstrap,
   };
 }
 
@@ -163,7 +165,41 @@ export async function livePhase(
   return (
     !!r &&
     (await ciAdmissionCurrent(env, r)) &&
+    (phase !== "apply" || !r.bootstrap || (await ownerApproval(env, r))) &&
     (phase !== "apply" || (await triggerApprovalCurrent(env, r)))
+  );
+}
+
+async function ownerApproval(env: Env, r: RunRecord) {
+  const owner = r.confirmedBy;
+  return (
+    owner?.kind === "user" &&
+    owner.owner &&
+    (await canContinue(env, owner, "owner", r.workspaceId)) &&
+    (!r.manageTokens || (await canContinue(env, owner, "tokens", r.workspaceId)))
+  );
+}
+
+// The owner authorizes this one apply. It can edit the rule that queued it
+// without losing its own provider credentials. The original CI bearer and
+// all new dispatches still require the current rule.
+export async function managementActive(
+  env: Env,
+  workspaceId: string,
+  runId: string,
+  phase: Phase,
+  receiptId: string,
+  manageTokens: boolean,
+) {
+  if (phase === "plan")
+    return !manageTokens && livePhase(env, workspaceId, runId, phase, receiptId);
+  if (phase !== "apply") return false;
+  const r = await activeRun(env, workspaceId, runId, phase, receiptId);
+  return (
+    r?.bootstrap === true &&
+    r.apply.managementReady === true &&
+    !!r.manageTokens === manageTokens &&
+    ownerApproval(env, r)
   );
 }
 
