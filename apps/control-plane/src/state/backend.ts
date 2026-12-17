@@ -41,8 +41,10 @@ export async function stageState(
   receiptId: string,
   source: Source,
 ) {
+  // On a first interrupted apply Terraform may write errored.tfstate
+  // before assigning a lineage. Preserve that evidence for manual repair.
   return withUpload(env, ws, source, false, async (file) =>
-    stagePrepared(env, ws, runId, receiptId, file, await file.evidence()),
+    stagePrepared(env, ws, runId, receiptId, file, await file.evidence(true)),
   );
 }
 async function stagePrepared(
@@ -54,7 +56,7 @@ async function stagePrepared(
   evidence: Evidence,
 ) {
   const stub = workspace(env, ws);
-  if (!(await stub.livePhase(runId, "apply", receiptId))) fail(403, "Executor is inactive");
+  if (!(await stub.canStage(runId, receiptId))) fail(403, "Executor is inactive");
   const actor: Principal = {
     id: runId,
     kind: "executor",

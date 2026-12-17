@@ -106,12 +106,12 @@ export class Upload {
     this.sha256 = sha.hex();
     this.md5 = md5.hex();
   }
-  async evidence(): Promise<Evidence> {
+  async evidence(recoveryOnly = false): Promise<Evidence> {
     return {
       size: this.size,
       md5: this.md5,
       sha256: this.sha256,
-      ...(await this.scan.metadataFields()),
+      ...(await this.scan.metadataFields(recoveryOnly)),
     };
   }
   private async *parts() {
