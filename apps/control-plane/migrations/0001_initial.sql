@@ -258,12 +258,16 @@ CREATE TABLE trigger_queue (
 CREATE INDEX failed_trigger ON trigger_queue(edge,retry) WHERE attempts>=5;
 CREATE INDEX trigger_claim ON trigger_queue(claimed_until) WHERE claimed_until>0;
 
--- Both ends must still exist when a worker hands the delivery to the run.
 -- Workspace deletion reserves delete_token before it touches the actor.
-CREATE TRIGGER hold_trigger_workspaces BEFORE UPDATE OF delete_token ON workspaces
-WHEN NEW.delete_token IS NOT NULL AND EXISTS (
-  SELECT 1 FROM trigger_queue q JOIN run_triggers e ON e.id=q.edge
-  WHERE q.claimed_until>unixepoch() AND OLD.id IN (e.source,e.destination)
+-- That token would revoke automatic approval even if the actor refused deletion.
+-- Both ends of a trigger delivery must also survive the handoff to the run.
+CREATE TRIGGER hold_automation_workspaces BEFORE UPDATE OF delete_token ON workspaces
+WHEN NEW.delete_token IS NOT NULL AND (
+  EXISTS (SELECT 1 FROM schedules WHERE workspace_id=OLD.id AND pending_policy='auto-apply')
+  OR EXISTS (
+    SELECT 1 FROM trigger_queue q JOIN run_triggers e ON e.id=q.edge
+    WHERE q.claimed_until>unixepoch() AND OLD.id IN (e.source,e.destination)
+  )
 )
 BEGIN
   SELECT RAISE(IGNORE);
