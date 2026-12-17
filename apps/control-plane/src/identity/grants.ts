@@ -56,11 +56,28 @@ function attributes(patch: Row, target: Target, current: Grant | null) {
     "custom",
     target === "workspace" ? "plan" : "maintain",
   ]);
-  if (access !== "custom")
+  if (access !== "custom") {
+    // Check only fields supplied by the caller. The provider echoes empty
+    // project blocks and treats the preset's computed permissions as read-only.
+    const fields =
+      target === "workspace"
+        ? Object.keys(workspacePreset(access))
+        : ["project-access", "workspace-access"];
+    for (const field of fields) {
+      if (!Object.hasOwn(patch, field)) continue;
+      if (target === "project" && !Object.keys(object(patch[field])).length) continue;
+      const label = field[0].toUpperCase() + field.slice(1).replaceAll("-", " ");
+      fail(
+        422,
+        `${label} is read-only when access level is '${access}'; use the 'custom' access level to set this attribute.`,
+        "invalid attribute",
+      );
+    }
     return {
       access,
       ...(target === "workspace" ? { "override-project": input["override-project"] === true } : {}),
     };
+  }
   const rights = target === "project" ? block("workspace-access") : input;
   const runs = choice(rights.runs ?? "read", ["read", "plan", "apply"]);
   const state = choice(rights["state-versions"] ?? "none", [
