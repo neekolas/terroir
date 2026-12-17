@@ -1,6 +1,7 @@
 import { appendFileSync } from "node:fs";
 import { request, type Client, type Resource, type Settings } from "../../shared/src/client.ts";
 import { env, flag, input, output, requireThat } from "../../shared/src/github.ts";
+import type { Outcome } from "./lifecycle.ts";
 
 export type Reference = { id: string; url: string };
 const counts = {
@@ -24,12 +25,15 @@ async function publish(
   if (!comment && !check) return;
   const base = new URL(env("GITHUB_API_URL"));
   requireThat(base.protocol === "https:", "GitHub API requires HTTPS");
+  // Reserve a short, separate budget for publishing a link after a run timeout.
+  const signal = AbortSignal.timeout(15_000);
   const api = async (path: string, method = "GET", body?: unknown) => {
     const response = await request(
       "GitHub API",
       base.href.replace(/\/$/, "") + "/repos/" + repo + "/" + path,
       {
         method,
+        signal,
         headers: {
           authorization: "Bearer " + input("github-token"),
           "content-type": "application/json",
@@ -83,11 +87,15 @@ async function publish(
   }
 }
 
-export async function report(config: Settings, ref: Reference, status: string, plan?: Resource) {
+export async function report(
+  client: Client,
+  config: Settings,
+  ref: Reference,
+  outcome: Outcome,
+  plan?: Resource,
+) {
+  const { status } = outcome;
   output("status", status);
-  const success = ["applied", "planned_and_finished", "planned", "planned_and_saved"].includes(
-    status,
-  );
   // Never render server text, addresses, Terraform logs or raw plan JSON here.
   const { repo, sha } = config.context;
   const lines = [
@@ -116,33 +124,47 @@ export async function report(config: Settings, ref: Reference, status: string, p
   if (status === "incomplete")
     lines.push(
       "",
-      "Job ended before completion. Inspect the pending run before taking any further action.",
+      "Job ended without a verified outcome. Inspect the run before taking any further action.",
     );
   if (status === "planned" || status === "planned_and_saved")
     lines.push("", "Waiting for review and confirmation in Terroir.");
+  if (status === "confirmed" || status === "apply_queued" || status === "applying")
+    lines.push("", "Already approved. Follow the apply in Terroir.");
+  let missing = false;
+  if (status === "applied" && config.permission === "apply") {
+    try {
+      await outputs(client);
+    } catch {
+      missing = true;
+      lines.push(
+        "",
+        "Apply succeeded, but the job could not export outputs. Do not repeat the apply.",
+      );
+    }
+  }
   const markdown = lines.join("\n") + "\n";
   output("plan-summary-markdown", markdown);
   if (flag("step-summary", true)) appendFileSync(env("GITHUB_STEP_SUMMARY"), markdown);
-  await publish(config, ref, status, markdown, success);
-  requireThat(success, "Terroir run " + status + ". Inspect the run link.");
+  await publish(config, ref, status, markdown, outcome.kind === "success" && !missing);
+  requireThat(!missing, "Apply succeeded but outputs are unavailable. Inspect the run link.");
 }
 
-export async function outputs(client: Client) {
+async function outputs(client: Client) {
+  // Without a page size Terroir returns the complete output projection from a
+  // single head. Never stitch pages across two commits or export a prefix.
+  const result = await client.api(`workspaces/${client.workspaceId}/current-state-version-outputs`);
+  const { data, meta } = (await result.json()) as {
+    data: Resource[];
+    meta: { pagination: { "next-page": number | null; "total-count": number } };
+  };
+  requireThat(
+    meta.pagination["next-page"] === null && meta.pagination["total-count"] === data.length,
+    "Incomplete output projection",
+  );
   const values: Record<string, unknown> = Object.create(null);
-  for (let page = 1; ; page++) {
-    const result = await client.api(
-      `workspaces/${client.workspaceId}/current-state-version-outputs?page[number]=${page}&page[size]=100`,
-    );
-    const { data, meta } = (await result.json()) as {
-      data: Resource[];
-      meta?: { pagination?: { "next-page"?: number } };
-    };
-    for (const { attributes } of data) {
-      requireThat(typeof attributes.name === "string", "Invalid output name");
-      values[attributes.name] = attributes.sensitive === false ? attributes.value : null;
-    }
-    if (!meta?.pagination?.["next-page"]) break;
-    requireThat(page < 100, "Too many output pages");
+  for (const { attributes } of data) {
+    requireThat(typeof attributes.name === "string", "Invalid output name");
+    values[attributes.name] = attributes.sensitive === false ? attributes.value : null;
   }
   const json = JSON.stringify(values);
   requireThat(json.length < 400_000, "Outputs exceed the step output limit");

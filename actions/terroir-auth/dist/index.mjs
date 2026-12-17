@@ -86,16 +86,18 @@ function settings(permission, cleanup = false) {
 	};
 }
 async function request(label, url, options, timeout = 3e4) {
+	const signal = options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout);
 	try {
 		const response = await fetch(url, {
 			...options,
 			redirect: "error",
-			signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout)
+			signal
 		});
 		requireThat(response.ok, `${label} failed with HTTP ${response.status}`);
 		return response;
 	} catch (error) {
 		if (error instanceof Diagnostic) throw error;
+		if (signal.aborted) throw new Diagnostic(label + " timed out");
 		throw new Diagnostic(label + " failed. Check connectivity, TLS and the configured origin.");
 	}
 }
@@ -124,7 +126,7 @@ async function exchange(config, signal) {
 	const grant = await response.json();
 	mask(grant.token);
 	const expires = Date.parse(grant.expires_at);
-	requireThat(/^tfc_ci_[\w.-]+$/.test(grant.token) && grant.granted_permission === permission && grant.scope.organization === organization && /^ws-[\w-]+$/.test(grant.scope.workspace_id) && Number.isInteger(grant.ttl_seconds) && grant.ttl_seconds >= 60 && grant.ttl_seconds <= ttl && expires > Date.now(), "Invalid or mismatched CI grant");
+	requireThat(/^tfc_ci_[\w.-]+$/.test(grant.token) && /^ci-[a-f0-9]{64}$/.test(grant.subject_id) && grant.granted_permission === permission && grant.scope.organization === organization && /^ws-[\w-]+$/.test(grant.scope.workspace_id) && Number.isInteger(grant.ttl_seconds) && grant.ttl_seconds >= 60 && grant.ttl_seconds <= ttl && expires > Date.now(), "Invalid or mismatched CI grant");
 	return {
 		...grant,
 		expires,

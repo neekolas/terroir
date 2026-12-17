@@ -20,7 +20,7 @@ inputs:
     description: Confirm a protected main apply or destroy after planning
     default: "false"
   timeout-seconds:
-    description: Stop following after this many seconds and report incomplete
+    description: Seconds for exchange, packaging, upload and run observation (1 to 21000)
     default: "1200"
   comment-pr:
     description: Publish counts and link on a same-repository pull request

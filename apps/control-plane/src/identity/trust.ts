@@ -287,6 +287,8 @@ async function exchange(c: Ctx) {
     {
       token: issued.token,
       token_id: issued.tokenId,
+      // Stable across fresh proofs for the same job, scope and rule revision.
+      subject_id: subject,
       token_type: "bearer",
       expires_at: new Date(expiry * 1000).toISOString(),
       ttl_seconds: ttlSeconds,

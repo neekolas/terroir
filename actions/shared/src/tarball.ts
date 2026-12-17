@@ -1,22 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { gzipSync } from "node:zlib";
 import ignore from "ignore";
-import { env, requireThat } from "./github.ts";
+import { Diagnostic, env, requireThat } from "./github.ts";
 
 const maxUpload = 32 * 1024 * 1024;
 const maxExpanded = 48 * 1024 * 1024;
 const excluded =
   /(^|\/)(?:\.git|\.terraform|[^/]*\.tfstate(?:\.[^/]*)?|crash(?:\.[^/]*)?\.log|[^/]*\.tfplan|\.env(?:\.[^/]*)?)(?:\/|$)/i;
-
-function git(args: string[], maxBuffer = 16 * 1024 * 1024, input?: string) {
-  return execFileSync("git", ["--no-replace-objects", ...args], {
-    cwd: env("GITHUB_WORKSPACE"),
-    maxBuffer,
-    input,
-    stdio: ["pipe", "pipe", "pipe"],
-    timeout: 60_000,
-  });
-}
 
 function relative(path: string) {
   const name = path.replace(/^\.\//, "").replace(/\/$/, "");
@@ -64,7 +54,27 @@ export function archive(
   directory: string,
   workingDirectory: string,
   variableFiles: string[],
+  deadline: number,
 ) {
+  const cwd = env("GITHUB_WORKSPACE");
+  function git(args: string[], maxBuffer = 16 * 1024 * 1024, input?: string) {
+    // A synchronous child blocks the event loop, including AbortSignal timers.
+    const timeout = Math.min(60_000, deadline - Date.now());
+    requireThat(timeout > 0, "Deadline expired before upload");
+    try {
+      return execFileSync("git", ["--no-replace-objects", ...args], {
+        cwd,
+        maxBuffer,
+        input,
+        stdio: ["pipe", "pipe", "pipe"],
+        timeout,
+      });
+    } catch {
+      throw new Diagnostic(
+        "Could not read the Git checkout before upload. Check the checkout and timeout.",
+      );
+    }
+  }
   requireThat(
     git(["rev-parse", "HEAD"]).toString().trim() === sha,
     "Checkout must match GITHUB_SHA",
