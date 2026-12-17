@@ -69,7 +69,10 @@ function main() {
     "-z",
     "--",
     "README.md",
+    "actions/README.md",
     "apps/cli/README.md",
+    "apps/docs/README.md",
+    "docs/architecture/07-bootstrap-and-terraform-module.md",
     "apps/docs/src/content/docs",
     "infra",
   );

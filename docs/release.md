@@ -4,9 +4,9 @@ The [manual workflow](../.github/workflows/release.yml) publishes the version al
 
 ## Set up once
 
-1. Review what becomes public. All workspace packages under `@terroir-infra` become public, including the CLI, deployment sources, UI, docs, libraries, Terraform modules, migrations and dependency lock. The repository root stays private. The GHCR image includes the runner. Even with a private Git repository, these artifacts expose the repository name and the signed manifest exposes the commit. GitHub release assets and Actions access follow repository permissions. npm [does not generate provenance for private source repositories](https://docs.npmjs.com/trusted-publishers/).
+1. Review what becomes public. All workspace packages under `@terroir-infra` become public, including the CLI, deployment sources, UI, docs, libraries, Terraform modules, migrations and dependency lock. The private root package stays unpublished. The GHCR image includes the runner. Even with a private Git repository, these artifacts expose the repository name and the signed manifest exposes the commit. GitHub release assets and Actions access follow repository permissions. npm [does not generate provenance for private source repositories](https://docs.npmjs.com/trusted-publishers/).
 2. Protect the GitHub environment `release`. Allow only `main`, require a maintainer review and enable [immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases). The workflow needs GitHub-hosted Linux runners, permission to create tags and releases, and write access to `ghcr.io/neekolas/terroir-runner`. Make the [GHCR package public](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry). If GitHub creates it as private on first push, the anonymous pull check will stop the run before tagging. Review the image, set its visibility and dispatch again.
-3. Generate a dedicated Ed25519 key offline. Save the PKCS#8 private PEM as the environment secret `TERROIR_SIGNING_KEY` and the SPKI public PEM as the environment variable `TERROIR_RELEASE_PUBLIC_KEY`. Keep an offline backup. Changing the key breaks upgrades from existing installations.
+3. Generate a dedicated Ed25519 key offline in a new directory outside the repository. Save the PKCS#8 private PEM as the environment secret `TERROIR_SIGNING_KEY` and the SPKI public PEM as the environment variable `TERROIR_RELEASE_PUBLIC_KEY`. Keep an offline backup. Changing the key breaks upgrades from existing installations.
 
    ```sh
    umask 077
@@ -14,7 +14,24 @@ The [manual workflow](../.github/workflows/release.yml) publishes the version al
    openssl pkey -in signing.pem -pubout -out terroir.pem
    ```
 
-4. Own the `@terroir-infra` npm scope. List the names with `pnpm -r list --depth=-1 --json` and exclude the private root. For each new name, reserve the package first with a minimal non-executable prerelease under a separate dist-tag, or use [staged publishing](https://docs.npmjs.com/staged-publishing/). Keep `0.0.1` available for the first real release. Configure [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/) on **every package** for `neekolas/terroir`, workflow `release.yml`, environment `release`. Allow direct publishing. Complete the first publish within npm’s validation window. No npm token or customer cloud credentials belong in the workflow.
+4. Sign in to npm with a **personal account** that can create public packages under `@terroir-infra` and manage their publishing settings. Enable two-factor authentication. Use [npm 11.15 or later](https://docs.npmjs.com/cli/v11/commands/npm-trust/) and run these commands from the repository root.
+
+   ```sh
+   npm login --auth-type=web --registry=https://registry.npmjs.org/
+   npm whoami --registry=https://registry.npmjs.org/
+   npm org ls terroir-infra "$(npm whoami --registry=https://registry.npmjs.org/)" --json --registry=https://registry.npmjs.org/
+   pnpm release:setup
+   ```
+
+5. Check the printed username, membership and package names. If membership is empty, switch accounts or join the npm organization. Set `user` below to the expected personal username. The next two commands **make public changes**. npm requires the package to exist before it can trust a workflow. The first command publishes only a package manifest at `0.0.0-bootstrap` under the `bootstrap` tag for each missing name. It skips existing names and leaves `0.0.1` for the first release.
+
+   ```sh
+   user=YOUR_NPM_USERNAME
+   pnpm release:setup reserve "$user"
+   pnpm release:setup trust "$user"
+   ```
+
+   Check each [trusted publisher](https://docs.npmjs.com/trusted-publishers/) prompt for `neekolas/terroir`, workflow `release.yml`, environment `release` and direct publish permission. To finish an interrupted setup, append one package name to either command, for example `pnpm release:setup trust "$user" @terroir-infra/cli`. Inspect existing settings with `npm trust list @terroir-infra/cli`. Keep npm tokens and customer cloud credentials out of GitHub.
 
 ## Publish a version
 

@@ -25,7 +25,7 @@ export interface UpgradeOptions extends Connection {
   resume: boolean;
   approve?: string;
   retry?: string;
-  prepare(): Promise<string[]>;
+  prepare(beforeCore: boolean): Promise<string[]>;
   refresh(): Promise<void>;
   archive(): Promise<Uint8Array>;
   deployCore(offline?: boolean): Promise<void>;
@@ -335,7 +335,11 @@ async function execute(options: UpgradeOptions, api: Client): Promise<UpgradeRes
     return summarize(options, status, [
       "An upgrade is already in progress. Resume the pinned release.",
     ]);
-  const changes = await options.prepare();
+  const changes = await options.prepare(
+    !status.upgrade ||
+      status.upgrade.phase === "draining" ||
+      (status.upgrade.phase === "core" && local.record?.core !== "deployed"),
+  );
   if (options.dryRun)
     return {
       ...summarize(options, status),

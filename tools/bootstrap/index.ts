@@ -662,7 +662,11 @@ export async function bootstrap(options: BootstrapOptions): Promise<CliStatus> {
   function localStatus(message?: string): CliStatus {
     const { phase, next } = observe();
     const command =
-      phase === "prepared" ? "infra" : phase.startsWith("managed") ? undefined : next[0];
+      phase === "attached" && step === "probe"
+        ? "org"
+        : phase.startsWith("managed")
+          ? undefined
+          : next[0];
     const path = "'" + target.replaceAll("'", "'\\''") + "'";
     const seed =
       phase === "prepared" || phase === "provisioned" ? publicId(read("pq-seed")) : undefined;
@@ -718,11 +722,35 @@ export async function bootstrap(options: BootstrapOptions): Promise<CliStatus> {
         return fetch(url, { ...init, redirect: "manual", headers });
       },
       report,
-      async prepare() {
+      async prepare(beforeCore) {
         const changes = refreshTemplate(root, template, false);
+        platformArchive(root);
         const env = await verifiedInstallation(auth);
         await workers(env, cloud().CLOUDFLARE_API_TOKEN, "attached");
-        if (!options.dryRun) installRuntime();
+        if (beforeCore) {
+          if (
+            spawnSync("docker", ["version"], { env: base, stdio: "ignore", timeout: 15000 })
+              .status !== 0
+          )
+            throw new Halt("Start Docker and check docker version before deploying the runner.");
+          if (options.dryRun) {
+            if (
+              spawnSync("pnpm", ["--version"], { env: base, stdio: "ignore", timeout: 15000 })
+                .status !== 0
+            )
+              throw new Halt("Install pnpm 10.33.4 before deploying.");
+          } else {
+            buildWeb();
+            if (
+              identity.runnerImage &&
+              spawnSync("docker", ["pull", "--platform", "linux/amd64", identity.runnerImage], {
+                env: base,
+                stdio,
+              }).status !== 0
+            )
+              throw new Halt("Check Docker and public access to the signed release runner image.");
+          }
+        }
         return changes;
       },
       async refresh() {

@@ -19,7 +19,7 @@ State and audit history remain indefinitely. Closed-run logs and plans expire af
 
 ## 2. Generated Terraform root
 
-Run `node tools/bootstrap/index.ts init <directory>` from a trusted checkout. The generated root contains the [installation inputs](../../infra/bootstrap/installation.auto.tfvars.example) and local modules. Keep the private sibling directory separate. The installer adds the domain and organization configuration in stages, then switches to the cloud backend during cutover.
+Run `npx @terroir-infra/cli@0.0.1 init <directory>` with a verified release. The generated root contains the [installation inputs](../../infra/bootstrap/installation.auto.tfvars.example) and local modules. Keep the private sibling directory separate. The installer adds the domain and organization configuration in stages, then switches to the cloud backend during cutover.
 
 The first infrastructure apply pins the [installation identity](../../infra/bootstrap/README.md#choose-the-installation-identity) in Terraform's built-in `terraform_data` resource. Its replacement triggers feed the Cloudflare module, so an owner change would require destroying a protected resource before Access can change. The guard migrates with the state. The installer also checks the five Worker settings against the seed during the domain and organization plans. After cutover, an approved apply may update these settings and a release activates them.
 

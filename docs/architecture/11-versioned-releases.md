@@ -1,13 +1,13 @@
 # Versioned releases
 
-**Proposal.** One owner runs `terroir upgrade`. Deploy the core first, then run one approved bootstrap apply against the new API. Keep the existing backend and state throughout. Until this ships, use the [current runbook](../../infra/bootstrap/README.md#deploy-a-release-or-gateway-change).
+One organization owner runs `terroir upgrade`. Deploy the core first, then run one approved bootstrap apply against the new API. Keep the existing backend and state throughout. See the [upgrade runbook](../../apps/docs/src/content/docs/operations/upgrade.md) and [publishing guide](../release.md).
 
 ## Publish
 
 - One `VERSION` pins the npm CLI, Terraform modules and service. Start at `0.0.1`. `pnpm release:bump` prepares the next patch and shows the diff. Defer SemVer guarantees.
-- A [manual GitHub workflow](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow) publishes the checked-in version from one `main` commit. Serialize releases. Check version agreement, a clean install and upgrades from the previous release and the oldest supported installation.
+- A [manual GitHub workflow](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow) publishes the checked-in version from one `main` commit. Serialize releases. Check version agreement, CLI initialization and template refresh from the first and previous releases. Qualify live upgrades separately.
 - Tag `v0.0.1`, [publish to npm](https://docs.npmjs.com/trusted-publishers/) and publish a signed manifest last. Pin the CLI, modules, migrations, Workers, UI and runner image by digest. Never overwrite artifacts or deploy customer installations.
-- Ship both Actions at that tag. Callers upgrade independently by commit SHA. Keep exchange, upload, run and approval APIs additive. Test current and previous Action bundles against the new service.
+- Ship both Actions at that tag. Callers upgrade independently by commit SHA. Keep exchange, upload, run and approval APIs additive. Test current and previous Action bundles against HTTP fixtures. A live smoke is a separate check.
 
 ## CLI contract
 
@@ -26,16 +26,16 @@ One `terroir` binary handles [bootstrap](../../tools/bootstrap/lifecycle.ts), up
 
 ## Upgrade in maintenance
 
-Preflight the signed release, supported migration path and core prerequisites. Preserve operator HCL and reject conflicting edits. `--dry-run` reports these checks and the proposed file changes. The real Terraform plan needs the new API.
+Preflight the signed release, installation receipts, archive and core prerequisites. Preserve operator HCL and reject conflicting edits. `--dry-run` reports these checks and the proposed file changes. The real Terraform plan needs the new API.
 
 1. **Drain.** Record the upgrade ID, release digest and maintenance revision. Pause the UI, schedules and ordinary mutations. [Drain active work](../../apps/control-plane/MAINTENANCE.md). Keep owner recovery and existing checkpoint and unlock paths available.
-2. **Upgrade the core.** The CLI runs cumulative D1 migrations and deploys the control plane, UI, Durable Objects, Workflows and runner with the existing core bindings. Verify the API and a fresh runner. Bootstrap must work without calling the old OIDC Worker. A release must arrange any new mandatory core dependencies before this step.
-3. **Configure.** Refresh the bundled modules and provider lock. Admit only the pinned bootstrap run for this upgrade and configuration digest. Enforce the exception at both API admission and runner dispatch. Plan with read access. The owner approves the exact plan through the CLI. Apply can update memberships, workspaces and the private OIDC Worker. Keep Worker deployment credentials in the operator CLI, which handles only the verified release and approved bindings.
-4. **Verify.** Require final state publication, unlock, the expected Worker versions and binding digest. Verify cloud exchanges before activating grants. Reopen admission and the UI. On failure stay in maintenance. Resume from verified progress and reconcile any uncertain apply before retrying.
+2. **Upgrade the core.** The CLI runs cumulative D1 migrations and deploys the control plane, UI, Durable Objects, Workflows and runner with the existing core bindings. Verify the API. The bootstrap plan exercises the new runner. Bootstrap must work without calling the old OIDC Worker. A release must arrange any new mandatory core dependencies before this step.
+3. **Configure.** Refresh the bundled modules and provider lock. Admit only the pinned bootstrap run for this upgrade and configuration digest. Enforce the exception at both API admission and runner dispatch. Plan with read access. The owner approves the exact plan through the CLI. Apply can update memberships, workspaces and the private gateway manifest. The CLI deploys the gateway from committed state. Keep Worker deployment credentials in the operator CLI, which handles only the verified release and approved bindings.
+4. **Verify.** Require final state publication, unlock, the expected Worker versions and binding digest. Restore previously approved, unchanged grants after a successful exchange. Changed grants need new approval. Reopen admission and the UI. On failure stay in maintenance. Resume from verified progress and reconcile any uncertain apply before retrying.
 
-## Example for the proposed release
+## Example workspace configuration
 
-The generated root imports `acme` as `tfe_organization.this`, manages the reserved bootstrap workspace and pins `local.terroir_version`. Add two application workspaces. Only production plans may use the preconfigured AWS role.
+Replace the generated [workspaces.tf](../../infra/bootstrap/workspaces.tf) with this example after domain setup. The [managed root](../../infra/bootstrap/org.tf) imports the organization and manages the reserved bootstrap workspace. Only production plans request the preconfigured AWS role.
 
 ```hcl
 resource "tfe_project" "apps" {
@@ -44,11 +44,15 @@ resource "tfe_project" "apps" {
 }
 
 locals {
+  bootstrap_github    = {}
+  workspace_consumers = {}
   workspaces = {
     "api-dev" = {
+      project   = tfe_project.apps
       directory = "api/dev"
     }
     "api-prod" = {
+      project   = tfe_project.apps
       directory = "api/prod"
       cloud_grants = {
         plan = {
@@ -58,23 +62,6 @@ locals {
     }
   }
 }
-
-module "workspaces" {
-  source   = "./modules/terroir-workspace"
-  for_each = local.workspaces
-
-  project      = tfe_project.apps
-  name         = each.key
-  directory    = each.value.directory
-  github_oidc  = try(each.value.github_oidc, {})
-  cloud_grants = try(each.value.cloud_grants, {})
-}
-
-module "cloud_grant_gateway" {
-  source  = "./modules/terroir-cloud-grant-gateway"
-  release = local.terroir_version
-  grants  = flatten(values(module.workspaces)[*].gateway_grants)
-}
 ```
 
-`for_each` keeps workspace addresses stable as entries are added. `values` collects the instances in key order. `flatten` combines their phase lists. The [current example](../../infra/examples/README.md#grant-access-to-a-cloud-provider) uses the same expression in `gateway_manifest` until the deployment module ships.
+The root uses `for_each` over workspace names to keep resource addresses stable. The [gateway module](../../infra/bootstrap/modules/terroir-cloud-grant-gateway/main.tf) receives `flatten(values(module.workspaces)[*].gateway_grants)`. Adding an AWS target changes this manifest and the private gateway bindings. The core keeps its existing gateway service binding.

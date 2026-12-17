@@ -1,4 +1,9 @@
-import { dispatchDeadline, needsApply, nextDispatch, type DispatchEvent } from "@terroir-infra/domain";
+import {
+  dispatchDeadline,
+  needsApply,
+  nextDispatch,
+  type DispatchEvent,
+} from "@terroir-infra/domain";
 import {
   DurableObject,
   WorkflowEntrypoint,

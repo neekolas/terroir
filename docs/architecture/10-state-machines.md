@@ -12,6 +12,21 @@ This is the implementation map. [Chapter 09](09-implementation-contracts.md) def
 | May the GitHub job exit? | [Action observer](#job-handoff) | The job ends before a person approves a manual run |
 | Which state may be restored? | [Committed chain and independent proof](../../apps/cli/README.md) | Staging a valid object never makes it current |
 
+## Installation and upgrade
+
+The [installer](../../tools/bootstrap/lifecycle.ts) derives the phase from the backend, configuration, local state and private receipts. Conflicting evidence requires inspection. The [service](../../apps/control-plane/src/upgrade.ts) owns the live maintenance revision and upgrade. The [CLI journal](../../tools/bootstrap/upgrade.ts) records external deployment progress and the reviewed plan.
+
+| Transition | Required evidence |
+| --- | --- |
+| Online → draining | Owner, managed bootstrap workspace, target version and release digest |
+| Draining → core | Complete scan, no blockers and unchanged maintenance revision |
+| Core → configuring | Target API running, pinned configuration digest and settled workspace |
+| Configuring → configuring | Explicit retry after a failed run, recovery checks and a new operation ID |
+| Configuring → verifying | Approved bootstrap run, committed state, unlocked workspace and release-matched gateway manifest |
+| Verifying → online | Expected gateway version and digest, no stale grants and unchanged maintenance revision |
+
+A timeout leaves maintenance in place. Resume with the same owner, target and private directory. Offline core repair requires a matching deployment receipt and explicit retry. See [upgrade recovery](../../apps/docs/src/content/docs/operations/upgrade.md#resume-after-interruption).
+
 ## Run and workspace
 
 [RunDO](../../apps/control-plane/src/runs/actor.ts) persists the result of [nextRun](../../packages/domain/src/run.ts). Invalid events yield no next state. Timestamps and alarms are persisted with the transition. A Workflow starts a phase by receipt. Alarms inspect the same attempt after a lost response. Approval is idle in the actor and requires no open HTTP connection or running container.

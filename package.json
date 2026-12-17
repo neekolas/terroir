@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "release:bump": "node tools/release/version.ts bump",
+    "release:setup": "node tools/release/setup.ts",
     "release:check": "node tools/release/version.ts check",
     "release:pack": "node tools/release/package.ts",
     "dev": "node tools/lane.ts node tools/local.ts",

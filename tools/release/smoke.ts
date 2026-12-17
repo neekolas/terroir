@@ -1,6 +1,6 @@
 // Run against the packed release, outside the repository and without real operator credentials.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -51,6 +51,21 @@ try {
       readFileSync(join(root, "release.tf"), "utf8"),
       readFileSync(join(template, "release.tf"), "utf8"),
     );
+    const managed = join(root, "main.tf");
+    writeFileSync(managed, "# local edit");
+    assert.throws(() => refreshTemplate(root, template, true), /conflict/);
+    assert.equal(readFileSync(managed, "utf8"), "# local edit");
+    if (from === version) {
+      const runtime = join(prefix, "node_modules/@terroir-infra/cli/dist/runtime.tgz");
+      writeFileSync(runtime, "tampered", { flag: "a" });
+      const result = spawnSync(cli, ["status", root, "--json"], {
+        cwd: prefix,
+        env,
+        encoding: "utf8",
+      });
+      assert.equal(result.status, 3);
+      assert.match(JSON.parse(result.stdout).blockers.join(" "), /verify the signed CLI/);
+    }
     console.log(`Verified CLI init ${from} and template refresh to ${version}`);
   }
 } finally {

@@ -59,7 +59,7 @@ flowchart TB
 
 ## 3. Operator and engineering guides
 
-- [Versioned releases](11-versioned-releases.md) proposes one version for the CLI, modules and service, with independent Action upgrades.
+- [Versioned releases](11-versioned-releases.md) describes one version for the CLI, modules and service, with independent Action upgrades.
 - [Try the local setup](../../README.md#try-it-locally). Use only synthetic inputs on a trusted workstation.
 - [Install and migrate](07-bootstrap-and-terraform-module.md). Check [the operator procedure](../../infra/bootstrap/README.md) before issuing credentials, moving state or changing gateway configuration.
 - [Verify a client change](../research/terraform-client-contract.md) against a pinned client. Record the selector and preserve upstream assertions.
