@@ -75,28 +75,37 @@ function teamResource(c: Ctx, t: Team, userIds: string[]) {
 }
 async function directory(c: Ctx) {
   const session = c.var.db;
+  // Terraform owns direct edges. Exposing a group member in the public set
+  // makes tfe_team_organization_members try to remove it on every apply.
+  // The browser shows effective access and labels both independent sources.
+  const browser = new URL(c.req.url).pathname.startsWith("/api/internal/v2/");
   const [members, teams, relations] = await session.batch<Row>([
     session.prepare("SELECT id,email,subject,org_role FROM users WHERE disabled=0 ORDER BY email"),
     session.prepare(`SELECT *, (${linked}) AS linked FROM teams ORDER BY name`),
-    session.prepare(`SELECT team_id,user_id,max(direct) AS direct,max(inherited) AS inherited FROM (
+    session
+      .prepare(`SELECT team_id,user_id,max(direct) AS direct,max(inherited) AS inherited FROM (
       SELECT team_id,user_id,1 AS direct,0 AS inherited FROM team_memberships UNION ALL
       SELECT t.id,u.id,0,1 FROM users u JOIN json_each(u.groups_json) ug
         JOIN teams t JOIN json_each(t.groups_json) tg ON tg.value=ug.value
-      WHERE u.disabled=0 AND u.groups_expiry>unixepoch()
-    ) GROUP BY team_id,user_id`),
+      WHERE ? AND u.disabled=0 AND u.groups_expiry>unixepoch()
+    ) GROUP BY team_id,user_id`)
+      .bind(Number(browser)),
   ]);
   const users = members.results as unknown as Member[];
   const groups = teams.results as unknown as Team[];
-  const teamUsers = (teamId: string) =>
-    relations.results.filter((r) => r.team_id === teamId).map((r) => String(r.user_id));
-  const userTeams = (userId: string) =>
-    relations.results.filter((r) => r.user_id === userId).map((r) => String(r.team_id));
-  function source(teamId: string, userId: string) {
-    const link = relations.results.find((r) => r.team_id === teamId && r.user_id === userId);
-    if (!link) return null;
-    if (!link.direct) return "group";
-    return link.inherited ? "both" : "direct";
+  const byTeam = new Map<string, Map<string, "direct" | "group" | "both">>();
+  const byUser = new Map<string, string[]>();
+  for (const r of relations.results) {
+    const teamId = String(r.team_id);
+    const userId = String(r.user_id);
+    if (!byTeam.has(teamId)) byTeam.set(teamId, new Map());
+    if (!byUser.has(userId)) byUser.set(userId, []);
+    byTeam.get(teamId)!.set(userId, !r.direct ? "group" : r.inherited ? "both" : "direct");
+    byUser.get(userId)!.push(teamId);
   }
+  const teamUsers = (teamId: string) => [...(byTeam.get(teamId)?.keys() ?? [])];
+  const userTeams = (userId: string) => byUser.get(userId) ?? [];
+  const source = (teamId: string, userId: string) => byTeam.get(teamId)?.get(userId);
   return { users, groups, teamUsers, userTeams, source };
 }
 async function teams(c: Ctx) {
@@ -120,7 +129,8 @@ async function teams(c: Ctx) {
             (!names || names.includes(t.name)) && (!query || t.name.toLowerCase().includes(query)),
         );
     const resources = selected.map((t) => teamResource(c, t, teamUsers(t.id)));
-    const members = users.filter((m) => selected.some((t) => teamUsers(t.id).includes(m.id)));
+    const memberIds = new Set(selected.flatMap((t) => teamUsers(t.id)));
+    const members = users.filter((m) => memberIds.has(m.id));
     const included = [
       ...members.map(user),
       ...members.map((m) => membership(c, m, userTeams(m.id))),
@@ -175,8 +185,8 @@ async function teams(c: Ctx) {
   );
 }
 function identifiers(value: unknown) {
-  if (!Array.isArray(value) || value.length > 80) fail(422, "Invalid relationship list");
-  return value.map((v) => string(object(v).id));
+  if (!Array.isArray(value) || value.length > 1000) fail(422, "Invalid relationship list");
+  return [...new Set(value.map((v) => string(object(v).id)))];
 }
 async function members(c: Ctx) {
   const data = c.req.method === "POST" ? object((await payload(c)).data) : {};
@@ -184,7 +194,7 @@ async function members(c: Ctx) {
   const memberId = c.req.param("membership");
   if (!memberId) checkOrg(c);
   const session = c.var.db;
-  const { users, userTeams } = await directory(c);
+  const { users, userTeams, groups } = await directory(c);
   const current = users.find((m) => m.id === memberId);
   if (memberId && !current) fail(404, "Membership not found");
   if (c.req.method === "GET") {
@@ -218,16 +228,17 @@ async function members(c: Ctx) {
   if (users.some((m) => m.email === email)) fail(422, "Already a member");
   const rel = object(data.relationships ?? {});
   const teamIds = rel.teams ? identifiers(object(rel.teams).data) : [];
+  const knownTeams = new Set(groups.map((t) => t.id));
+  if (teamIds.some((t) => !knownTeams.has(t))) fail(422, "Team not found");
   // New membership, new ID. An old durable principal must stay revoked on re-invite.
   // A competing invite that lost the email constraint cannot grant the winner's user any teams.
   const userId = id("user");
   const statements = [
     session.prepare(inviteMember).bind(userId, email),
-    ...teamIds.map((t) =>
-      session
-        .prepare("INSERT INTO team_memberships(team_id,user_id) SELECT ?,id FROM users WHERE id=?")
-        .bind(t, userId),
-    ),
+    session
+      .prepare(`INSERT INTO team_memberships(team_id,user_id)
+        SELECT j.value,u.id FROM json_each(?) j JOIN users u ON u.id=?`)
+      .bind(JSON.stringify(teamIds), userId),
   ];
   const rows = await session.batch<Member>(statements);
   const added = rows[0].results[0];
@@ -242,7 +253,8 @@ async function relationships(c: Ctx) {
   if (!groups.some((t) => t.id === teamId)) fail(404, "Team not found");
   const org = c.req.param("kind") === "organization-memberships";
   if (c.req.method === "GET") {
-    const selected = users.filter((m) => teamUsers(teamId).includes(m.id));
+    const memberIds = new Set(teamUsers(teamId));
+    const selected = users.filter((m) => memberIds.has(m.id));
     return list(
       c,
       selected.map((m) => {
@@ -255,25 +267,40 @@ async function relationships(c: Ctx) {
     );
   }
   const session = c.var.db;
-  const writes = requested.map((key) => {
-    const member = users.find((m) => m.id === key || (!org && m.email === key));
+  const membersByKey = new Map(users.map((m) => [m.id, m]));
+  if (!org) for (const member of users) membersByKey.set(member.email, member);
+  const memberIds = requested.map((key) => {
+    const member = membersByKey.get(key);
     if (!member) fail(422, "Member not found");
     if (c.req.method === "DELETE" && source(teamId, member.id) === "group")
       fail(
         422,
         "Membership comes from an identity provider group. Change the group or its team binding.",
       );
-    return session
-      .prepare(
-        c.req.method === "DELETE"
-          ? "DELETE FROM team_memberships WHERE team_id=? AND user_id=?"
-          : "INSERT OR IGNORE INTO team_memberships(team_id,user_id) SELECT ?,id FROM users WHERE id=? AND disabled=0",
-      )
-      .bind(teamId, member.id);
+    return member.id;
   });
-  if (c.req.method === "PATCH")
-    writes.unshift(session.prepare("DELETE FROM team_memberships WHERE team_id=?").bind(teamId));
-  if (writes.length) await session.batch(writes);
+  // The provider sends the whole set at once. Batch a replacement atomically
+  // and bind one JSON array regardless of the number of requested members.
+  const ids = JSON.stringify(memberIds);
+  if (c.req.method === "DELETE") {
+    await session
+      .prepare(
+        "DELETE FROM team_memberships WHERE team_id=? AND user_id IN (SELECT value FROM json_each(?))",
+      )
+      .bind(teamId, ids)
+      .run();
+  } else {
+    const insert = session
+      .prepare(`INSERT OR IGNORE INTO team_memberships(team_id,user_id)
+        SELECT ?,id FROM users WHERE disabled=0 AND id IN (SELECT value FROM json_each(?))`)
+      .bind(teamId, ids);
+    if (c.req.method === "PATCH")
+      await session.batch([
+        session.prepare("DELETE FROM team_memberships WHERE team_id=?").bind(teamId),
+        insert,
+      ]);
+    else await insert.run();
+  }
   return c.body(null, 204);
 }
 
