@@ -37,7 +37,7 @@ Expect `discovery 200 application/json` and `ping 204`. A redirect or HTML respo
 - **HTTP 413 during configuration upload.** The archive limit is 32 MiB compressed and 48 MiB expanded. Exclude unused files with `.terraformignore`. Raising the 95 MiB default state request limit cannot raise these archive limits.
 - **No Terraform configuration at the workspace working directory.** The GitHub Action reads committed files at `GITHUB_SHA`. For a workspace rooted at `api/prod`, upload from the repository root and keep `api/prod/*.tf` and its shared modules in the archive.
 - **No configuration is available for this workspace.** The browser reuses the configuration from a successful apply. A speculative plan or a no-change plan that skips apply cannot establish it. Start the next reviewed change from Terraform or GitHub.
-- **Speculative configuration not permitted.** For `platform-bootstrap`, follow the [owner verification procedure](/start/migrate/). A plain `terraform plan` requests a speculative run.
+- **Speculative configuration not permitted.** A plain `terraform plan` requests a speculative run. To check an existing `platform-bootstrap`, [sign in as the owner and run the zero-change check](/operations/recovery/#verify-an-existing-bootstrap-workspace).
 
 ## A run appears stuck
 

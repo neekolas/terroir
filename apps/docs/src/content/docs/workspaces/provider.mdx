@@ -34,6 +34,20 @@ module "billing" {
 | `github_oidc` | Empty. Set [inbound rules](/runs/github/) explicitly. Check inherited project grants too. |
 | `cloud_grants` | Empty. Configure [cloud credentials](/runs/credentials/) separately per phase. |
 
+## Select a deployment target
+
+The runner uses Terraform’s HTTP backend for remote plans and applies. Inside the runner, `terraform.workspace` is always `default`. This applies to both `api-dev` and `api-prod` in the [small organization example](/start/organization/), even though they have separate state.
+
+Declare a required input in the **application** configuration. Use `var.deployment_target` to choose environment settings.
+
+```hcl
+variable "deployment_target" {
+  type = string
+}
+```
+
+In each workspace, open **Variables → Workspace variables → New variable**. Choose **Terraform**, set the key to `deployment_target` and enter `dev` in `api-dev` or `prod` in `api-prod`. Leave HCL parsing off and choose **Save variable**. Check [effective variables and precedence](/workspaces/variables/#resolve-a-conflict) before planning. For local execution, supply the input on the machine running Terraform.
+
 ## Refer to the workspace
 
 Use the resource IDs to [grant access](/workspaces/access/) or [connect a trigger](/workspaces/automation/). For example, give the existing developers team access to billing and queue a plan when the network workspace advances its state.
@@ -65,4 +79,4 @@ Choose one Terraform owner for each workspace, rule and setting. Keep organizati
 
 Commit the reviewed root and its provider lock to the protected platform repository. Review a normal run on `platform-bootstrap`. Confirm only expected changes as an organization owner. The runner supplies a temporary Terroir token. Never commit that token or pass an operator credential to a workspace.
 
-After approval, require a clean follow-up run. For manual verification use the [owner procedure](/start/migrate/#4-prove-the-first-remote-run-changes-nothing). A plain `terraform plan` requests a speculative run, which this workspace rejects.
+After approval, require a clean follow-up run. For manual verification, [sign in as the owner and check the existing workspace](/operations/recovery/#verify-an-existing-bootstrap-workspace). A plain `terraform plan` requests a speculative run, which this workspace rejects.

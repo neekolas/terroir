@@ -3,7 +3,7 @@ title: Migrate bootstrap state
 description: Move the first local state into platform-bootstrap, prove the copy and verify a zero-change remote run before enabling GitHub.
 ---
 
-Use this once, after [installing on Cloudflare](/start/install/). The destination is the original, empty `platform-bootstrap` workspace. For an installation that already has cloud state, follow [recovery](/operations/recovery/) or [upgrade](/operations/upgrade/).
+Use this once, after [installing on Cloudflare](/start/install/). The destination is the original, empty `platform-bootstrap` workspace. If you already migrated, [verify the existing workspace](/operations/recovery/#verify-an-existing-bootstrap-workspace) after [recovery](/operations/recovery/) or an [upgrade](/operations/upgrade/).
 
 ## 1. Stop other writers
 
@@ -20,6 +20,8 @@ node "$bootstrap" status "$platform"
 Expect `applied`. Confirm you revoked the temporary Cloudflare operator token at its issuer. Keep the original state and all private receipts intact.
 
 ## 2. Move the state once
+
+Before a new login, note existing **Terraform CLI** entries under **API tokens → Personal** so you can identify this login later.
 
 ```sh
 node "$bootstrap" cutover "$platform"
@@ -73,7 +75,7 @@ Preserve the initialized `$platform/.terraform` locally. Keep independent seed e
 1. Commit only the reviewed generated root to a dedicated repository. Protect `main`, workflow changes and the deployment environment. Keep the push job disabled.
 2. Uncomment the `main` rule inside `module "bootstrap_github"` in `org.tf` and fill it in with the repository, numeric repository and owner IDs, workflow filename and environment. Follow the [GitHub OIDC guide](/runs/github/). Review and merge this change.
 3. From the reviewed revision in the operator root, repeat the remote `apply` above. Expect only the `platform-bootstrap/main` queue grant. Review the linked plan and approve that exact change as the organization owner in Terroir.
-4. Repeat `apply` once more. Require zero changes before enabling the protected push job. Verify its first plan also shows zero changes. Revoke the isolated owner login when done.
+4. Repeat `apply` once more. Require zero changes before enabling the protected push job. Verify its first plan also shows zero changes. [Revoke the isolated owner login](/operations/recovery/#revoke-the-isolated-login) when done.
 
 The job publishes a plan and run link, then exits. An owner approves changes in Terroir. Keep PR trust, speculative runs, unattended triggers and auto-apply disabled for this workspace.
 
