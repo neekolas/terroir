@@ -37,7 +37,7 @@ export async function organization(c: Ctx) {
       "user-tokens-enabled": true,
       permissions: {
         "can-create-project": allowed.has("admin"),
-        "can-create-team": allowed.has("admin"),
+        "can-create-team": allowed.has("owner"),
         "can-create-workspace": allowed.has("create-workspaces"),
         "can-update": allowed.has("admin"),
         "can-update-api-token": allowed.has("tokens"),
@@ -168,8 +168,8 @@ async function workspaceData(env: Env, row: Entry, allowed: Set<Permission>, sta
       permissions: {
         ...permissions,
         "can-manage-sharing": allowed.has("admin") && !ws.bootstrap,
-        "can-destroy": allowed.has("admin") && !ws.bootstrap,
-        "can-force-delete": allowed.has("admin") && !ws.bootstrap,
+        "can-destroy": allowed.has("delete-workspace") && !ws.bootstrap,
+        "can-force-delete": allowed.has("delete-workspace") && !ws.bootstrap,
       },
     },
     relationships: related,
@@ -190,7 +190,7 @@ export async function workspaceResource(env: Env, id: string, principal?: Princi
     ? await permissions(env, principal, id, row.project_id)
     : new Set<Permission>();
   if (principal && (principal.kind === "executor" || !allowed.has("read")))
-    fail(403, "Workspace read permission required.");
+    fail(404, "Workspace not found.");
   return (await workspaceData(env, row, allowed, false)).resource;
 }
 
@@ -235,7 +235,7 @@ export async function present(
             await sharedOutputs(row, relationships);
             return { ...ref("workspaces", row.id), attributes: { name: row.name }, relationships };
           }
-          fail(403, "Workspace read permission required.");
+          fail(404, "Workspace not found.");
         }
         const ws = await workspaceData(env, row, allowed, true);
         resource = ws.resource;
