@@ -31,7 +31,7 @@ export function replaceFile(path: string, data: string | Buffer) {
   renameSync(temp, path);
 }
 
-function regular(root: string, name: string): Buffer | undefined {
+export function regular(root: string, name: string): Buffer | undefined {
   let path = root;
   for (const part of name.split("/")) {
     if (!part || part === "." || part === ".." || /[\\:\p{Cc}]/u.test(part))
@@ -117,9 +117,15 @@ export function refreshTemplate(root: string, template: string, apply: boolean) 
 
 // A strict allowlist keeps state, cached plugins, operator keys, unreviewed
 // variable files and the independent deployment-token root out of the runner.
-export function platformArchive(root: string) {
+export function terraformFiles(root: string) {
   const entries = readdirSync(root).filter((name) => hcl.test(name));
-  entries.push(".terraform.lock.hcl", "installation.auto.tfvars", ...moduleFiles(root));
+  return [...entries, ".terraform.lock.hcl", ...moduleFiles(root)].sort();
+}
+
+export function platformArchive(
+  root: string,
+  entries = [...terraformFiles(root), "installation.auto.tfvars"],
+) {
   if (entries.length > 10_000) throw new Halt("Too many bootstrap files.");
   const chunks: Buffer[] = [];
   let total = 1024;
