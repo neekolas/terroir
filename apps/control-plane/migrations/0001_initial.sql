@@ -221,7 +221,8 @@ CREATE TRIGGER assessment_toggle AFTER UPDATE OF settings ON workspaces
 WHEN NEW.assessments_enabled <> OLD.assessments_enabled
 BEGIN
   UPDATE schedules SET run_checked=coalesce(run_checked,checked),
-    checked=unixepoch(),revision=revision+1 WHERE workspace_id=NEW.id;
+    checked=unixepoch(),failures=CASE WHEN paused THEN failures ELSE 0 END,
+    revision=revision+1 WHERE workspace_id=NEW.id;
 END;
 
 CREATE TABLE run_triggers (

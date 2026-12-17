@@ -104,21 +104,7 @@ async function save(c: Ctx) {
   const [updated] = await db.batch([
     db
       .prepare(editSchedule)
-      .bind(
-        v.cron,
-        v.scheduledCron,
-        +v.autoApply,
-        +v.paused,
-        +v.paused,
-        Number(v.cron !== s.cron || !!s.paused !== v.paused),
-        Number(
-          v.scheduledCron !== s.scheduled_cron ||
-            !!s.paused !== v.paused ||
-            !!s.auto_apply !== v.autoApply,
-        ),
-        s.id,
-        s.revision,
-      ),
+      .bind(v.cron, v.scheduledCron, +v.autoApply, +v.paused, s.id, s.revision),
     db
       .prepare(
         "UPDATE workspaces SET settings=json_set(settings,'$.assessmentsEnabled',json(?)),revision=revision+1 WHERE id=? AND changes()=1",
@@ -221,7 +207,7 @@ export function registerAutomation(app: App) {
     const claim = id("manual");
     const result = await c.var.db.prepare(manualCheck).bind(claim, ws).run();
     if (!result.meta.changes) fail(409, "Drift check unavailable");
-    return c.json({ runId: await dispatch(c.env, ws, claim, "drift", false) }, 202);
+    return c.json({ runId: await dispatch(c.env, ws, claim, "manual-check", false) }, 202);
   });
   app.post("/api/v2/workspaces/:workspaceId/run-triggers", async (c) => {
     const dest = c.req.param("workspaceId");
@@ -350,12 +336,16 @@ async function dispatch(
   env: Env,
   ws: string,
   slot: string,
-  kind: NonNullable<ScheduleClock["pending_kind"]>,
+  kind: NonNullable<ScheduleClock["pending_kind"]> | "manual-check",
   autoApply: boolean,
 ) {
   const db = env.DB.withSession("first-primary");
   try {
     const runId = await startSystemRun(env, ws, kind, slot, kind === "scheduled" && autoApply);
+    if (runId === null) {
+      await complete(db, ws, slot, null, "ignored").run();
+      return;
+    }
     await db
       .prepare(
         "UPDATE schedules SET pending_run=? WHERE workspace_id=? AND pending_slot=? AND pending_run IS NULL",
