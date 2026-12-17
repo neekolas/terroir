@@ -43,7 +43,7 @@ async function read<T>(response: Response) {
 
 // Signed paths are capabilities. Never send the owner's bearer token with them
 // or allow a redirect to forward a configuration archive.
-async function signed(origin: string, address: unknown, path: string, body?: Uint8Array) {
+export async function signed(origin: string, address: unknown, path: string, body?: Uint8Array) {
   const url = typeof address === "string" && URL.canParse(address) ? new URL(address) : null;
   ensure(
     url?.origin === origin &&
