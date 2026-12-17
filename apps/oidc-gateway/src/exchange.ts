@@ -57,7 +57,9 @@ function credential(value: unknown, ...sensitive: string[]): string {
 }
 
 async function aws(roleArn: string, jwt: string, runId: string): Promise<Credential> {
-  requireValid(/^[\w-]{2,64}$/.test(runId));
+  // The idempotent path uses a 64-digit digest. Keep all its bits in CloudTrail.
+  const session = /^run-[a-f0-9]{64}$/.test(runId) ? runId.slice(4) : runId;
+  requireValid(/^[\w-]{2,64}$/.test(session));
   const xml = await post(
     "https://sts.amazonaws.com/",
     new URLSearchParams({
@@ -65,7 +67,7 @@ async function aws(roleArn: string, jwt: string, runId: string): Promise<Credent
       Version: "2011-06-15",
       DurationSeconds: "900",
       RoleArn: roleArn,
-      RoleSessionName: runId,
+      RoleSessionName: session,
       WebIdentityToken: jwt,
     }),
   );

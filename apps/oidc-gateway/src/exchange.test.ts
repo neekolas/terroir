@@ -61,3 +61,42 @@ it("releases only the impersonated Google token and refuses IAM redirects", asyn
     vi.unstubAllGlobals();
   }
 });
+
+// Owner: gateway. Every automatically queued run uses a SHA-256 idempotency key.
+// STS caps the session name at 64 characters, including any prefix.
+it("preserves the whole run digest in an AWS session", async () => {
+  const iss = "https://oidc.cloudflare.com/accounts/example";
+  const aud = "terroir:example:default:prod:plan";
+  const jwt = "test." + btoa(JSON.stringify({ iss, aud, execution: "deployed" })) + ".signature";
+  const aws = { roleArn: "arn:aws:iam::123456789012:role/deploy" };
+  const digest = "0123456789abcdef".repeat(4);
+  const expires = new Date(Date.now() + 900000).toISOString();
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    expect(url).toBe("https://sts.amazonaws.com/");
+    const form = new URLSearchParams(await new Request(url, init).text());
+    expect(form.get("RoleSessionName")).toBe(digest);
+    expect(form.get("RoleArn")).toBe(aws.roleArn);
+    return new Response(
+      `<Credentials><AccessKeyId>test</AccessKeyId><SecretAccessKey>s</SecretAccessKey><SessionToken>temp</SessionToken><Expiration>${expires}</Expiration></Credentials>`,
+    );
+  });
+  try {
+    const result = await exchange(
+      {
+        phase: "plan",
+        workspaceId: "ws-prod",
+        projectId: "prj-project",
+        audience: aud,
+        aws,
+        gcp: null,
+      },
+      "aws",
+      "run-" + digest,
+      iss,
+      { getToken: async () => jwt },
+    );
+    expect(result).toMatchObject({ provider: "aws", value: { Token: "temp" } });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
