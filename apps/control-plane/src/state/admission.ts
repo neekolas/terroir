@@ -49,8 +49,8 @@ export function sameActor(a: Principal, b: Principal) {
   return a.id === b.id && a.kind === b.kind && a.tokenId === b.tokenId;
 }
 
-// Waiting calls poll the same row. Never expire a dispatched mutation into
-// an available slot. Only explicit termination evidence can release it.
+// Waiting calls poll the same row. Expiration revokes executor privileges.
+// It cannot establish that a dispatched plan or apply has stopped.
 export class Admission extends Records {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -132,7 +132,7 @@ export class Admission extends Records {
     this.sql.exec("DELETE FROM admission WHERE expires<=? AND state='closed'", now);
     this.sql.exec(
       `UPDATE admission SET state='closed',tokenHash=NULL,expires=?
-      WHERE expires<=? AND (state IN ('waiting','granted') OR phase='plan') AND state!='closed'`,
+      WHERE expires<=? AND state IN ('waiting','granted')`,
       now + TOMBSTONE,
       now,
     );

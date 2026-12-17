@@ -138,11 +138,18 @@ registerEvents(app);
 registerAutomation(app);
 registerMaintenance(app);
 
+function stateUpload(method: string, path: string) {
+  // A workspace can itself be named "state-versions". Only the actual
+  // upload endpoint may stream past the permission snapshot.
+  return (
+    method === "POST" && /^\/api\/(?:internal\/)?v2\/workspaces\/[^/]+\/state-versions$/.test(path)
+  );
+}
 function limit(req: Request, env: Env) {
   const maximum = Number(env.MAX_BODY_BYTES ?? 95 * 1024 * 1024);
   if (!Number.isSafeInteger(maximum) || maximum <= 0) throw Error("Invalid request limit");
   const path = new URL(req.url).pathname;
-  if (/^\/(signed|internal)\//.test(path) || path.endsWith("/state-versions")) return maximum;
+  if (/^\/(signed|internal)\//.test(path) || stateUpload(req.method, path)) return maximum;
   return Math.min(1024 * 1024, maximum);
 }
 export default {
@@ -170,7 +177,7 @@ export default {
     );
     // Never hold a directory or permission snapshot while a client is still
     // sending its mutation. Streaming transfers check authority at commit.
-    if (url.pathname.startsWith("/api/") && !url.pathname.endsWith("/state-versions")) {
+    if (url.pathname.startsWith("/api/") && !stateUpload(request.method, url.pathname)) {
       let buffered;
       try {
         buffered = await new Response(body).arrayBuffer();

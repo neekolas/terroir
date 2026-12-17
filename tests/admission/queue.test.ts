@@ -54,7 +54,7 @@ function workspace(db: DatabaseSync) {
 // Cancellation can target any live position or arrive before admission.
 const operation = fc.oneof(
   fc.constant("enqueue"),
-  fc.constantFrom("complete", "force-stop", "cancel-early", "drain"),
+  fc.constantFrom("complete", "force-stop", "plan-timeout", "cancel-early", "drain"),
   fc.record({ cancel: fc.nat({ max: 10 }) }),
 );
 
@@ -106,7 +106,16 @@ test("only the FIFO head can mutate, and canceled or superseded receipts stay cl
           const item = command === "cancel-early" ? job() : fifo.splice(index, 1)[0];
           const { run, plan, apply } = item;
           terminal.push(item);
-          if (command === "complete" || command === "force-stop") {
+          if (command === "plan-timeout") {
+            assert.equal(await dispatch(item, "plan"), true);
+            db.exec("UPDATE admission SET expires=0 WHERE state='dispatched'");
+            assert.equal(q.executor(run, "plan-token"), null);
+            assert.equal(q.busy(), true);
+            q.close(run, "plan", plan);
+            assert.equal(q.busy(), true);
+            q.close(run, "apply", apply);
+            q.release(run, "plan", plan, false);
+          } else if (command === "complete" || command === "force-stop") {
             if (generation > 0) assert.equal(await dispatch(item, "plan", generation - 1), false);
             assert.equal(await dispatch(item, "plan"), true);
             assert.equal(q.transfer(run, plan, apply), true);

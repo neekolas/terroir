@@ -542,6 +542,12 @@ export class RunDO extends DurableObject<Env> {
           .catch(() => false);
       }
     }
+    // A plan has no apply recovery record. Keep the closing slot visible
+    // to maintenance until the runner confirms it has stopped.
+    if (phase === "plan" && !stopped) {
+      await this.wake(5_000);
+      return;
+    }
     const uncertain =
       phase === "apply" &&
       !!receipt.dispatched &&

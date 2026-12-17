@@ -8,3 +8,5 @@ Apply migration 0011 before using the gate. Use a human organization owner's bea
 4. Keep the gate enabled through verification. Send `PUT /api/v1/admin/maintenance` with `{"enabled":false}` to resume. Confirm the response has `enabled:false`.
 
 The gate persists across restarts. It blocks new dispatches, state locks, rollbacks and staged adoptions. Existing writers can checkpoint and unlock. Cancellation and stop verification remain available. An unverified stop blocks deployment. A stopped, uncertain apply still requires explicit recovery before that workspace can run again. Never force-unlock a live writer to clear a blocker.
+
+Before migrating a development build that predates timestamped receipt IDs, finish or discard all outstanding plans and empty the queue. Those prerelease receipts cannot safely be admitted for the first time under the new replay guard. Replan after upgrading. Never edit a receipt or clear an interruption in storage.
