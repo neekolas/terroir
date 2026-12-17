@@ -23,6 +23,8 @@ Terroir serves **one organization per installation**. The organization exists at
 | Setting | Default |
 | --- | --- |
 | Single request | 95 MiB including encoding overhead. Verify the zone and all intermediaries before raising it. |
+| Inline state | 12 MiB for the JSON request, 8 MiB per decoded file. For larger files, use the state version upload URL. |
+| Root outputs | 2 MiB of compact JSON and 150,000 parser tokens in total, including sensitive values. [Resolve an output limit](/operations/troubleshooting/#state-upload-fails-with-http-413). |
 | Configuration archive | 32 MiB compressed and 48 MiB expanded. Separate from the request limit. |
 | Plan timeout | 60 minutes |
 | Apply timeout | 120 minutes, configurable from 1 to 1,440 |
@@ -48,10 +50,15 @@ One [provider assertion](https://github.com/hashicorp/terraform-provider-tfe/blo
 
 Two Terraform scenarios timed out waiting for an older tag migration prompt and plaintext variable overrides. Separate CLI checks verified the migrated state and final values. A tags-to-name case also failed once at workspace creation and passed on seven subsequent runs. Its initial failure remains unexplained.
 
+## What ran on Cloudflare
+
+An isolated deployment at `1423f2a` imported the organization and created the 19 resources in the [example](/start/organization/). A temporary service team could run Terraform in `api-dev` only. Stock Terraform completed remote plans, interactive apply, destroy and an apply with a pinned provider. A scheduled drift check left the state unchanged. Two states recovered after shutdown matched the original bytes and produced clean local plans.
+
+The deployment used the Cloudflare CLI to provision infrastructure. The bootstrap variable held a synthetic value. The checks covered Access redirects. A genuine GitHub OIDC job completed a hosted plan on an earlier revision. The [full performance workload](/reference/performance/) and a later fix for rolling back large output lists ran locally.
+
 ## What still needs a live check
 
-- **Owner sign-in and self-management.** An isolated Cloudflare deployment exercised routing, Access redirects, real encrypted state publication, offline recovery and teardown. Repeat a clean install with the release revision, complete interactive owner login, move bootstrap state and approve the first platform change on that host. The local rehearsal used stock providers and a simulated Cloudflare API. It also replaced a disabled infrastructure token and verified clean plans before and after retiring the old binding.
+- **Owner sign-in and self-management.** Complete the managed installation on a dedicated deployment. Sign in through Access, transfer the initial local state and approve the first platform change. The local rehearsal used stock providers and a simulated Cloudflare API. It also replaced a disabled infrastructure token and verified clean plans before and after retiring the old binding.
 - **Cloud identities.** Verify exchange, scope, refresh and revocation on dedicated AWS and Google Cloud targets. A Cloudflare-managed proof and provider refresh with simulated responses have separate evidence.
-- **Deployment differences.** A genuine GitHub OIDC job completed a plan in a Cloudflare container on an earlier build. The first attempt exposed an empty lock-file issue, fixed before the successful retry. A separate live database check verified the fresh schema and the guard against deleting a workspace during automatic approval. The full [performance workload](/reference/performance/) ran locally.
 
 See the [validation record](https://github.com/neekolas/terroir/blob/main/docs/sprint/validation.md) for revisions, exclusions and the [provider inventory](https://github.com/neekolas/terroir/blob/main/docs/architecture/07-bootstrap-and-terraform-module.md#3-official-hashicorptfe-provider-inventory) for individual resources.

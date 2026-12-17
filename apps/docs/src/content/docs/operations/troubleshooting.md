@@ -32,6 +32,17 @@ Expect `discovery 200 application/json` and `ping 204`. A redirect or HTML respo
 | Workspace missing or HTTP 404 | Verify the organization and workspace names. Terroir also hides workspaces without read access. Sign in again in the browser to refresh group membership. |
 | HTTP 403 on a specific operation | Check [team grants and project inheritance](/workspaces/access/). A member who can plan may lack permission to queue an apply. |
 
+## State upload fails with HTTP 413
+
+Check which limit the response names. Terroir keeps the existing version current when it rejects an upload. If Terraform changed infrastructure, keep any local recovery file private and [reconcile the interrupted apply](/operations/recovery/) before retrying.
+
+| What failed | What to check |
+| --- | --- |
+| State request | The default request limit is 95 MiB. An API client sending inline state also has a 12 MiB JSON limit and an 8 MiB limit per decoded file. Use the upload URL for larger snapshots. |
+| Output projection | All root outputs together must fit in 2 MiB of compact JSON and 150,000 parser tokens. Marking an output sensitive still counts its value. Export the IDs consumers need instead of entire provider objects. |
+
+For an import, reduce oversized outputs in the source workspace and produce a fresh snapshot. Large values can stay in resource state without being exported. Raising the request limit leaves the output limits unchanged.
+
 ## Configuration fails to upload or run
 
 - **HTTP 413 during configuration upload.** The archive limit is 32 MiB compressed and 48 MiB expanded. Exclude unused files with `.terraformignore`. Raising the 95 MiB default state request limit cannot raise these archive limits.

@@ -7,6 +7,8 @@ Use a **drift check** to detect changes outside Terraform, a **scheduled run** t
 
 You can set schedules before a remote workspace's first successful apply. Until then, Terroir skips both schedules without counting a failure. **Check now** and run triggers require an applied configuration. The reserved `platform-bootstrap` workspace cannot receive scheduled or triggered runs.
 
+After installation, allow up to 15 minutes for the [Cloudflare Cron Trigger](https://developers.cloudflare.com/workers/configuration/cron-triggers/) to propagate. Terroir checks for due work on each tick. A missed slot can still run later. Check the run history before starting a second run manually. Editing a workspace schedule uses the existing trigger.
+
 ## Investigate drift
 
 The [small organization example](/start/organization/) checks `api-prod` daily at 06:00 UTC. Its `drift_cron` setting schedules a refresh-only plan.
