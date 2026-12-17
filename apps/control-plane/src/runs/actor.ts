@@ -18,6 +18,7 @@ import { checkPins } from "./dispatch";
 import { LogStore } from "./log";
 import { LogSockets } from "./log-socket";
 import {
+  acceptsCaller,
   indexReference,
   read,
   sha256,
@@ -132,6 +133,7 @@ export class RunDO extends DurableObject<Env> {
   async confirm(actor: Principal, reason?: string) {
     const r = this.current();
     if (
+      !acceptsCaller(r, actor) ||
       !tryTransition(r, {
         type: "approve",
         now: Date.now(),
@@ -154,7 +156,11 @@ export class RunDO extends DurableObject<Env> {
     reason?: string,
   ) {
     const r = this.current();
-    if (r[r.phase].result || !tryTransition(r, { type: "stop", reason: kind, now: Date.now() }))
+    if (
+      !acceptsCaller(r, actor) ||
+      r[r.phase].result ||
+      !tryTransition(r, { type: "stop", reason: kind, now: Date.now() })
+    )
       return false;
     (r.decisions ??= []).push({
       actor,
@@ -611,7 +617,12 @@ export class RunDO extends DurableObject<Env> {
   }
   async approveRetry(next: RunRecord, reason: string, headId: string | null) {
     const r = this.current();
-    if (!r.recovery?.stopped || r.recovery.retryId || this.ctx.storage.kv.get("retry"))
+    if (
+      !acceptsCaller(r, next.creator) ||
+      !r.recovery?.stopped ||
+      r.recovery.retryId ||
+      this.ctx.storage.kv.get("retry")
+    )
       return false;
     // Persist the authorized, fresh manual plan before clearing the workspace
     // fence. Only this actor can claim the decision for the interrupted run.
