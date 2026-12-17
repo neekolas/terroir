@@ -82,6 +82,8 @@ const local = {
 const worker = {
   ...base,
   ...local,
+  CLOUDFLARE_CF_FETCH_ENABLED: "false",
+  WORKER_NAME: process.env.TERROIR_LANE,
   TERROIR_INSPECTOR_PORT: process.env.TERROIR_INSPECTOR_PORT,
   D1_DATABASE_ID: "00000000-0000-4000-8000-000000000001",
   ACCESS_TEAM_DOMAIN: issuer,
@@ -169,6 +171,7 @@ async function ready(url: string, process: ChildProcess) {
   throw Error("Failed to start " + url);
 }
 try {
+  if (browser) execFileSync("pnpm", ["--filter", "@terroir/web", "build"], { stdio: "inherit" });
   execFileSync(
     cf,
     [

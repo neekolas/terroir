@@ -6,24 +6,7 @@ import type { VariableSetDO } from "./variables";
 import type { RunnerDO } from "./runner";
 import type { OrgHubDO, AuditSinkDO } from "./events";
 
-export type Permission =
-  | "read"
-  | "plan"
-  | "queue"
-  | "apply"
-  | "admin"
-  | "state:read"
-  | "state:write"
-  | "outputs"
-  | "variables"
-  | "lock"
-  | "tokens"
-  | "settings"
-  | "create-workspaces"
-  | "manage-access"
-  | "variables:read"
-  | "runs:read"
-  | "owner";
+export type Permission = import("@terroir/rbac").Capability;
 export interface Principal {
   id: string;
   name: string;
