@@ -43,8 +43,8 @@ export async function stageState(
 ) {
   // On a first interrupted apply Terraform may write errored.tfstate
   // before assigning a lineage. Preserve that evidence for manual repair.
-  return withUpload(env, ws, source, false, async (file) =>
-    stagePrepared(env, ws, runId, receiptId, file, await file.evidence(true)),
+  return withUpload(env, ws, source, "recovery", async (file) =>
+    stagePrepared(env, ws, runId, receiptId, file, await file.evidence()),
   );
 }
 async function stagePrepared(
@@ -124,7 +124,7 @@ export function registerBackend(app: App) {
     const lockId = c.req.query("ID");
     if (!lockId || c.req.queries("ID")?.length !== 1) fail(409, "Lock ID required");
     const expectedGeneration = await stub.lockGeneration();
-    return withUpload(c.env, ws, c.req.raw, false, async (file) => {
+    return withUpload(c.env, ws, c.req.raw, "state", async (file) => {
       const evidence = await file.evidence();
       const contentMd5 = c.req.header("Content-MD5");
       const md5 = contentMd5

@@ -6,6 +6,7 @@ import { type Evidence, type StateHead, encoder, outputKey, saveJson } from "./s
 
 const MAX_RAW = 95 * 1024 * 1024;
 const BLOCK = 2 * 1024 * 1024;
+type Purpose = "show" | "recovery" | "state";
 export type Source = Request | Uint8Array | AsyncIterable<Uint8Array>;
 
 export async function discardScratch(env: Env, prefix: string) {
@@ -64,9 +65,9 @@ export class Upload {
   constructor(
     private readonly env: Env,
     private readonly ws: string,
-    aux: boolean,
+    purpose: Purpose,
   ) {
-    this.scan = new StateScan(aux ? "show" : "state");
+    this.scan = new StateScan(purpose);
   }
   private async append(data: Uint8Array) {
     while (data.length) {
@@ -106,12 +107,12 @@ export class Upload {
     this.sha256 = sha.hex();
     this.md5 = md5.hex();
   }
-  async evidence(recoveryOnly = false): Promise<Evidence> {
+  async evidence(): Promise<Evidence> {
     return {
       size: this.size,
       md5: this.md5,
       sha256: this.sha256,
-      ...(await this.scan.metadataFields(recoveryOnly)),
+      ...(await this.scan.metadataFields()),
     };
   }
   private async *parts() {
@@ -143,10 +144,10 @@ export async function withUpload<T>(
   env: Env,
   ws: string,
   source: Source,
-  aux: boolean,
+  purpose: Purpose,
   fn: (file: Upload) => Promise<T>,
 ) {
-  const file = new Upload(env, ws, aux);
+  const file = new Upload(env, ws, purpose);
   try {
     await file.receive(source);
     return await fn(file);

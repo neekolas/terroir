@@ -11,6 +11,7 @@ import {
   saveJson,
   type StateHead,
   type Ticket,
+  type WritingTicket,
   type Evidence,
   rejection,
 } from "./snapshot";
@@ -59,12 +60,27 @@ export class WorkspaceDO extends Admission {
       "CREATE TABLE IF NOT EXISTS state_requests(declaration TEXT PRIMARY KEY,id TEXT NOT NULL)",
     );
   }
+  deploymentBlocker(): { reason: string; runId?: string } | null {
+    const runner = this.sql
+      .exec<{ runId: string; phase: string }>(
+        "SELECT runId,phase FROM admission WHERE state IN ('dispatched','closing') ORDER BY position LIMIT 1",
+      )
+      .toArray()[0];
+    if (runner) return { reason: runner.phase, runId: runner.runId };
+    const recovery = this.recovery();
+    if (recovery && !recovery.stopped) return { reason: "awaiting-stop", runId: recovery.runId };
+    const lock = this.holder;
+    if (lock) return { reason: this.hasPending(lock.generation) ? "state-upload" : "state-lock" };
+    return this.kv.get(publishing) ? { reason: "publication" } : null;
+  }
   lock(actor: Principal, reason: string) {
-    return this.tx(() => {
-      if (this.busy()) return false;
-      this.holder = { holder: actor, reason, generation: id("lock"), receiptId: null };
-      return true;
-    });
+    return this.guardAdmission((draining) =>
+      this.tx(() => {
+        if (draining || this.busy()) return false;
+        this.holder = { holder: actor, reason, generation: id("lock"), receiptId: null };
+        return true;
+      }),
+    );
   }
   private hasPending(generation: string) {
     for (const [, ticket] of this.kv.list<Ticket>({ prefix: "pending:" })) {
@@ -171,6 +187,7 @@ export class WorkspaceDO extends Admission {
         maintenance: false,
         force: false,
         recoveryOnly: true,
+        state: "writing",
         md5: evidence.md5,
         serial: evidence.serial,
         lineage: evidence.lineage,
@@ -185,62 +202,68 @@ export class WorkspaceDO extends Admission {
     // Arm recovery before making a reservation visible. It survives eviction
     // even if the client disappears during the subsequent object write.
     await this.arm();
-    return this.tx(() => {
-      if (this.blocked) return null;
-      if (input.maintenance) {
-        const recovery = this.recovery();
+    const reserve = () =>
+      this.tx(() => {
+        if (this.blocked) return null;
+        if (input.maintenance) {
+          const recovery = this.recovery();
+          if (
+            (recovery &&
+              (!recovery.stopped || recovery.receiptId !== input.maintenance.adoptReceiptId)) ||
+            (this.current?.id ?? null) !== input.maintenance.expectedHeadId ||
+            this.holder ||
+            (this.active && this.active.state !== "waiting")
+          )
+            return null;
+          this.holder = {
+            generation: id("maintenance"),
+            holder: input.actor,
+            reason: "State recovery",
+            receiptId: null,
+            expires: Date.now() + TTL,
+          };
+        }
+        const lock = this.holder;
+        if (!lock || !sameActor(lock.holder, input.actor) || lock.receiptId !== input.receiptId)
+          return null;
+        if (!input.maintenance && (lock.expires || input.expectedGeneration !== lock.generation))
+          return null;
         if (
-          (recovery &&
-            (!recovery.stopped || recovery.receiptId !== input.maintenance.adoptReceiptId)) ||
-          (this.current?.id ?? null) !== input.maintenance.expectedHeadId ||
-          this.holder ||
-          (this.active && this.active.state !== "waiting")
+          input.receiptId &&
+          (!this.liveReceipt(input.receiptId, "apply") || lock.info?.ID !== input.lockId)
         )
           return null;
-        this.holder = {
-          generation: id("maintenance"),
-          holder: input.actor,
-          reason: "State recovery",
-          receiptId: null,
-          expires: Date.now() + TTL,
-        };
-      }
-      const lock = this.holder;
-      if (!lock || !sameActor(lock.holder, input.actor) || lock.receiptId !== input.receiptId)
-        return null;
-      if (!input.maintenance && (lock.expires || input.expectedGeneration !== lock.generation))
-        return null;
-      if (
-        input.receiptId &&
-        (!this.liveReceipt(input.receiptId, "apply") || lock.info?.ID !== input.lockId)
-      )
-        return null;
-      const request = declaration(input);
-      const previous =
-        input.receiptId || input.maintenance
-          ? undefined
-          : this.sql
-              .exec<{ id: string }>("SELECT id FROM state_requests WHERE declaration=?", request)
-              .toArray()[0];
-      if (!previous) {
-        for (const [, ticket] of this.kv.list<Ticket>({ prefix: "pending:" })) {
-          if (ticket.generation !== lock.generation || ticket.expires <= Date.now()) continue;
-          return declaration(ticket) === request ? ticket : null;
+        const request = declaration(input);
+        const previous =
+          input.receiptId || input.maintenance
+            ? undefined
+            : this.sql
+                .exec<{ id: string }>("SELECT id FROM state_requests WHERE declaration=?", request)
+                .toArray()[0];
+        if (!previous) {
+          for (const [, ticket] of this.kv.list<Ticket>({ prefix: "pending:" })) {
+            if (ticket.generation !== lock.generation || ticket.expires <= Date.now()) continue;
+            return declaration(ticket) === request ? ticket : null;
+          }
         }
-      }
-      const ticket: Ticket = {
-        ...input,
-        id: previous?.id ?? id("sv-" + input.workspaceId),
-        generation: lock.generation,
-        expectedHeadId: this.current?.id ?? null,
-        expires: Date.now() + TTL,
-        maintenance: !!input.maintenance,
-        adoptReceiptId: input.maintenance?.adoptReceiptId,
-      };
-      // A repeat gets no pending row, so it cannot call finalize again.
-      if (!previous) this.kv.put(pending(ticket.id), ticket);
-      return ticket;
-    });
+        const ticket: Ticket = {
+          ...input,
+          state: "pending",
+          id: previous?.id ?? id("sv-" + input.workspaceId),
+          generation: lock.generation,
+          expectedHeadId: this.current?.id ?? null,
+          expires: Date.now() + TTL,
+          maintenance: !!input.maintenance,
+          adoptReceiptId: input.maintenance?.adoptReceiptId,
+        };
+        // A repeat gets no pending row, so it cannot call finalize again.
+        if (!previous) this.kv.put(pending(ticket.id), ticket);
+        return ticket;
+      });
+    // Restores acquire their own writer lock. Normal uploads already hold one.
+    return input.maintenance
+      ? this.guardAdmission((draining) => (draining ? null : reserve()))
+      : reserve();
   }
   ticket(stateId: string) {
     return this.kv.get<Ticket>(pending(stateId)) ?? null;
@@ -248,26 +271,26 @@ export class WorkspaceDO extends Admission {
   beginWrite(stateId: string, evidence: Evidence, actor: Principal) {
     return this.tx(() => {
       const ticket = this.ticket(stateId);
-      if (
-        !ticket ||
-        !sameActor(ticket.actor, actor) ||
-        (ticket.writing && ticket.writing.sha256 !== evidence.sha256)
-      )
-        return false;
-      this.kv.put(pending(stateId), { ...ticket, writing: evidence });
+      if (!ticket || !sameActor(ticket.actor, actor)) return false;
+      if (ticket.state === "writing") return ticket.writing.sha256 === evidence.sha256;
+      this.kv.put(pending(stateId), {
+        ...ticket,
+        state: "writing",
+        writing: evidence,
+      } satisfies WritingTicket);
       return true;
     });
   }
   cancelUpload(stateId: string, actor: Principal) {
     this.tx(() => {
       const ticket = this.ticket(stateId);
-      if (!ticket || ticket.writing || !sameActor(ticket.actor, actor)) return;
+      if (ticket?.state !== "pending" || !sameActor(ticket.actor, actor)) return;
       this.kv.delete(pending(stateId));
       if (ticket.maintenance && this.holder?.generation === ticket.generation) this.holder = null;
     });
   }
-  private finalize(ticket: Ticket, evidence: Evidence, authorized: boolean) {
-    const { actor, id, workspaceId, runId, receiptId } = ticket;
+  private finalize(ticket: WritingTicket, authorized: boolean) {
+    const { actor, id, workspaceId, runId, receiptId, writing: evidence } = ticket;
     const lock = this.holder;
     const current = this.current;
     const recovery = this.recovery();
@@ -328,7 +351,7 @@ export class WorkspaceDO extends Admission {
     const head = this.tx(() => {
       const ticket = this.ticket(stateId);
       if (!ticket?.writing || ticket.writing.sha256 !== sha256) return null;
-      return this.finalize(ticket, ticket.writing, authorized);
+      return this.finalize(ticket, authorized);
     });
     if (head) await this.publish(head);
     return head;
@@ -453,7 +476,7 @@ export class WorkspaceDO extends Admission {
             throw new Error("State envelope mismatch");
           this.tx(() => {
             const latest = this.ticket(ticket.id);
-            if (latest?.writing) this.finalize(latest, latest.writing, true);
+            if (latest?.writing) this.finalize(latest, true);
           });
           continue;
         }

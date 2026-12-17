@@ -1,3 +1,4 @@
+import { maintenanceEnabled } from "./gate";
 import { Records } from "../records";
 import type { Env, Principal, Row } from "../platform";
 import type { StateHead } from "./snapshot";
@@ -12,6 +13,7 @@ type Slot = {
   tokenHash: string | null;
   expires: number;
   headId: string | null;
+  transferredFrom: string | null;
 };
 export interface Lock {
   generation: string;
@@ -29,6 +31,19 @@ type Retry = {
   generation: number;
 };
 const DAY = 86_400_000;
+// Receipts are created by RunDO before either phase can start. Keep
+// tombstones longer than the latest admissible first delivery, including
+// clock skew. Eviction of a terminal row can therefore never reopen it.
+const FIRST_DELIVERY = 65 * DAY;
+const TOMBSTONE = 66 * DAY;
+function issuedAt(id: string) {
+  return Number(/^receipt-[1-9A-HJ-NP-Za-km-z]{16}-(\d{13})$/.exec(id)?.[1] ?? 0);
+}
+function freshReceipt(id: string) {
+  const issued = issuedAt(id);
+  const age = Date.now() - issued;
+  return issued > 0 && age >= -300_000 && age < FIRST_DELIVERY;
+}
 const HOLDER = "state:holder";
 export function sameActor(a: Principal, b: Principal) {
   return a.id === b.id && a.kind === b.kind && a.tokenId === b.tokenId;
@@ -44,7 +59,37 @@ export class Admission extends Records {
       speculative INTEGER NOT NULL,state TEXT NOT NULL,tokenHash TEXT,expires INTEGER NOT NULL,headId TEXT
     ); CREATE INDEX IF NOT EXISTS admission_expiry ON admission(expires);
     CREATE INDEX IF NOT EXISTS admission_run ON admission(runId);
+    CREATE INDEX IF NOT EXISTS admission_executing ON admission(position) WHERE state IN ('dispatched','closing');
     CREATE INDEX IF NOT EXISTS admission_live ON admission(position) WHERE state!='closed' AND speculative=0;`);
+    if (
+      !this.sql
+        .exec("PRAGMA table_info(admission)")
+        .toArray()
+        .some((column) => column.name === "transferredFrom")
+    )
+      this.sql.exec("ALTER TABLE admission ADD COLUMN transferredFrom TEXT");
+    // Transfer is the sole identity change: replace a dispatched plan
+    // with its apply grant at the same position and tombstone the plan.
+    this.sql.exec(`CREATE TRIGGER IF NOT EXISTS admission_initial BEFORE INSERT ON admission
+      WHEN NEW.state NOT IN ('waiting','closed') OR NEW.phase NOT IN ('plan','apply')
+        OR (NEW.speculative != 0 AND NEW.phase != 'plan')
+      BEGIN SELECT RAISE(ABORT, 'Invalid initial admission'); END;
+    CREATE TRIGGER IF NOT EXISTS admission_step BEFORE UPDATE ON admission
+      WHEN NOT (
+        OLD.runId = NEW.runId AND OLD.speculative = NEW.speculative AND (
+          (OLD.receiptId = NEW.receiptId AND OLD.phase = NEW.phase AND (
+            OLD.state = NEW.state OR
+            (OLD.state = 'waiting' AND NEW.state IN ('granted','closed')) OR
+            (OLD.state = 'granted' AND NEW.state IN ('waiting','dispatched','closed')) OR
+            (OLD.state = 'dispatched' AND NEW.state IN ('closing','closed')) OR
+            (OLD.state = 'closing' AND NEW.state = 'closed')
+          )) OR (
+            OLD.receiptId != NEW.receiptId AND OLD.receiptId IS NEW.transferredFrom AND
+            OLD.speculative = 0 AND OLD.phase = 'plan' AND NEW.phase = 'apply' AND
+            OLD.state = 'dispatched' AND NEW.state = 'granted'
+          )
+        )
+      ) BEGIN SELECT RAISE(ABORT, 'Invalid admission transition'); END;`);
   }
   protected get kv() {
     return this.ctx.storage.kv;
@@ -54,6 +99,15 @@ export class Admission extends Records {
   }
   protected tx<T>(fn: () => T) {
     return this.ctx.storage.transactionSync(fn);
+  }
+  // The short gate lookup and local transaction must serialize with the
+  // deployment scan. If admission sees the gate open, a later inspection
+  // waits for its durable decision. Existing checkpoint writes skip this.
+  protected guardAdmission<T>(decide: (draining: boolean) => T) {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const draining = await maintenanceEnabled(this.env).catch(() => true);
+      return decide(draining);
+    });
   }
   protected get current() {
     return this.kv.get<StateHead>("state:head") ?? null;
@@ -79,7 +133,7 @@ export class Admission extends Records {
     this.sql.exec(
       `UPDATE admission SET state='closed',tokenHash=NULL,expires=?
       WHERE expires<=? AND (state IN ('waiting','granted') OR phase='plan') AND state!='closed'`,
-      now + 30 * DAY,
+      now + TOMBSTONE,
       now,
     );
   }
@@ -147,66 +201,76 @@ export class Admission extends Records {
     phase: Phase,
     receiptId: string,
     speculative = false,
-  ): "granted" | "waiting" | "closed" {
-    return this.tx(() => {
-      if (this.kv.get("state:deletion") || (speculative && phase !== "plan")) return "closed";
-      this.sweep();
-      this.sql.exec(
-        "INSERT OR IGNORE INTO admission(receiptId,runId,phase,speculative,state,expires) VALUES(?,?,?,?,'waiting',?)",
-        receiptId,
-        runId,
-        phase,
-        +speculative,
-        Date.now() + DAY,
-      );
-      const item = this.slot(receiptId);
-      if (
-        item.runId !== runId ||
-        item.phase !== phase ||
-        item.speculative !== +speculative ||
-        item.state === "closed" ||
-        item.state === "closing"
-      )
-        return "closed";
-      if (item.state === "dispatched") return "granted";
-      const granted =
-        speculative ||
-        (!this.holder && !this.blocked && !this.recovery() && this.active?.receiptId === receiptId);
-      const state = granted ? "granted" : "waiting";
-      this.sql.exec(
-        "UPDATE admission SET state=?,expires=max(expires,?) WHERE receiptId=?",
-        state,
-        Date.now() + DAY,
-        receiptId,
-      );
-      return state;
-    });
+  ): Promise<"granted" | "waiting" | "closed"> {
+    return this.guardAdmission((draining) =>
+      this.tx(() => {
+        if (this.kv.get("state:deletion") || (speculative && phase !== "plan")) return "closed";
+        this.sweep();
+        if (!freshReceipt(receiptId) && !this.slot(receiptId)) return "closed";
+        this.sql.exec(
+          "INSERT OR IGNORE INTO admission(receiptId,runId,phase,speculative,state,expires) VALUES(?,?,?,?,'waiting',?)",
+          receiptId,
+          runId,
+          phase,
+          +speculative,
+          Date.now() + DAY,
+        );
+        const item = this.slot(receiptId);
+        if (
+          item.runId !== runId ||
+          item.phase !== phase ||
+          item.speculative !== +speculative ||
+          item.state === "closed" ||
+          item.state === "closing"
+        )
+          return "closed";
+        if (item.state === "dispatched") return "granted";
+        const granted =
+          !draining &&
+          (speculative ||
+            (!this.holder &&
+              !this.blocked &&
+              !this.recovery() &&
+              this.active?.receiptId === receiptId));
+        const state = granted ? "granted" : "waiting";
+        this.sql.exec(
+          "UPDATE admission SET state=?,expires=max(expires,?) WHERE receiptId=?",
+          state,
+          Date.now() + DAY,
+          receiptId,
+        );
+        return state;
+      }),
+    );
   }
-  transfer(runId: string, planReceiptId: string, applyReceiptId: string) {
+  transfer(runId: string, planReceiptId: string, applyReceiptId: string, approvalDays = 7) {
     return this.tx(() => {
       const prior = this.slot(applyReceiptId);
       if (prior)
         return (
           prior.runId === runId &&
           prior.phase === "apply" &&
-          prior.state === "granted" &&
+          prior.transferredFrom === planReceiptId &&
+          (prior.state === "granted" || prior.state === "waiting") &&
+          prior.expires > Date.now() &&
           this.slot(planReceiptId)?.state === "closed"
         );
+      if (!freshReceipt(applyReceiptId)) return false;
       const plan = this.liveReceipt(planReceiptId, "plan");
       if (plan?.runId !== runId || plan.speculative || this.active?.receiptId !== planReceiptId)
         return false;
       // Preserve position (and thus FIFO position) and tombstone the old receipt.
       this.sql.exec(
-        "UPDATE admission SET receiptId=?,phase='apply',state='granted',tokenHash=NULL,expires=? WHERE receiptId=?",
+        "UPDATE admission SET transferredFrom=receiptId,receiptId=?,phase='apply',state='granted',tokenHash=NULL,expires=? WHERE receiptId=?",
         applyReceiptId,
-        Date.now() + 7 * DAY + 300_000,
+        Date.now() + approvalDays * DAY + 300_000,
         planReceiptId,
       );
       this.sql.exec(
         "INSERT INTO admission(receiptId,runId,phase,speculative,state,expires) VALUES(?,?,'plan',0,'closed',?)",
         planReceiptId,
         runId,
-        Date.now() + 30 * DAY,
+        Date.now() + TOMBSTONE,
       );
       return true;
     });
@@ -218,31 +282,35 @@ export class Admission extends Records {
     expectedHeadId: string | null,
     tokenHash: string,
     expectedGeneration: number,
+    timeoutMinutes = 120,
   ) {
-    return this.tx(() => {
-      if (this.generation() !== expectedGeneration) return false;
-      const item = this.slot(receiptId);
-      if (!item || item.runId !== runId || item.phase !== phase || item.expires <= Date.now())
-        return false;
-      if (item.state === "dispatched")
-        return item.tokenHash === tokenHash && item.headId === expectedHeadId;
-      if (
-        item.state !== "granted" ||
-        this.blocked ||
-        (!item.speculative &&
-          (this.holder || this.recovery() || this.active?.receiptId !== receiptId)) ||
-        (this.current?.id ?? null) !== expectedHeadId
-      )
-        return false;
-      this.sql.exec(
-        "UPDATE admission SET state='dispatched',tokenHash=?,headId=?,expires=? WHERE receiptId=?",
-        tokenHash,
-        expectedHeadId,
-        Date.now() + 125 * 60_000,
-        receiptId,
-      );
-      return true;
-    });
+    return this.guardAdmission((draining) =>
+      this.tx(() => {
+        if (this.generation() !== expectedGeneration) return false;
+        const item = this.slot(receiptId);
+        if (!item || item.runId !== runId || item.phase !== phase || item.expires <= Date.now())
+          return false;
+        if (item.state === "dispatched")
+          return item.tokenHash === tokenHash && item.headId === expectedHeadId;
+        if (
+          draining ||
+          item.state !== "granted" ||
+          this.blocked ||
+          (!item.speculative &&
+            (this.holder || this.recovery() || this.active?.receiptId !== receiptId)) ||
+          (this.current?.id ?? null) !== expectedHeadId
+        )
+          return false;
+        this.sql.exec(
+          "UPDATE admission SET state='dispatched',tokenHash=?,headId=?,expires=? WHERE receiptId=?",
+          tokenHash,
+          expectedHeadId,
+          Date.now() + (timeoutMinutes + 5) * 60_000,
+          receiptId,
+        );
+        return true;
+      }),
+    );
   }
   protected liveReceipt(receiptId: string, phase: Phase) {
     const item = this.slot(receiptId);
@@ -279,7 +347,7 @@ export class Admission extends Records {
   }
   close(runId: string, phase: Phase, receiptId: string) {
     this.tx(() => {
-      const expires = Date.now() + 30 * DAY;
+      const expires = Math.max(issuedAt(receiptId), Date.now()) + TOMBSTONE;
       this.sql.exec(
         "INSERT OR IGNORE INTO admission(receiptId,runId,phase,speculative,state,expires) VALUES(?,?,?,0,'closed',?)",
         receiptId,
@@ -319,7 +387,7 @@ export class Admission extends Records {
       }
       this.sql.exec(
         "UPDATE admission SET state='closed',tokenHash=NULL,expires=? WHERE receiptId=?",
-        Date.now() + 30 * DAY,
+        Date.now() + TOMBSTONE,
         receiptId,
       );
     });

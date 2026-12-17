@@ -22,6 +22,7 @@ export interface StateHead {
   failure: string | null;
   outputsMatch: boolean;
   outputsHash?: string;
+  projectionTooLarge?: boolean;
   maxSerial: number;
 }
 export type Evidence = Pick<
@@ -34,8 +35,10 @@ export type Evidence = Pick<
   | "outputsCount"
   | "resourceCount"
   | "terraformVersion"
-> & { outputsHash: string };
-export interface Ticket {
+  | "outputsHash"
+  | "projectionTooLarge"
+>;
+interface ReservationFields {
   id: string;
   workspaceId: string;
   actor: Principal;
@@ -51,9 +54,14 @@ export interface Ticket {
   lineage: string | null;
   md5: string | null;
   outputsHash: string | null;
-  writing?: Evidence;
   recoveryOnly?: boolean;
 }
+
+// Only these two states are eligible for an upload. Cancellation removes a
+// pending ticket; a write terminates by atomically replacing the ticket with
+// its committed/refused outbox entry or an irrevocable abort marker.
+export type WritingTicket = ReservationFields & { state: "writing"; writing: Evidence };
+export type Ticket = WritingTicket | (ReservationFields & { state: "pending"; writing?: never });
 
 export const encoder = new TextEncoder();
 export const decoder = new TextDecoder("utf-8", { fatal: true });
