@@ -12,5 +12,5 @@
       }
     }
   ],
-  "ignorePatterns": ["**/dist/**", "docs/**", "**/.cloudflare/**"]
+  "ignorePatterns": ["**/dist/**", "docs/**", "**/.astro/**", "**/.cloudflare/**"]
 }

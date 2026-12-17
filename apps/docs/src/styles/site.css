@@ -1,0 +1,260 @@
+@font-face {
+  font-family: Inter;
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url("@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2")
+    format("woff2");
+}
+
+:root {
+  --sl-font: Inter;
+  --sl-font-mono: "JetBrains Mono";
+  --sl-content-width: 46rem;
+  --sl-content-pad-x: clamp(1.2rem, 3.45vw, 3.5rem);
+  --sl-nav-pad-x: clamp(1rem, 2.3vw, 2rem);
+  --sl-sidebar-width: 16.2rem;
+  --sl-nav-height: 3.9rem;
+  --sl-nav-gap: 1.45rem;
+  --sl-text-h1: clamp(1.9rem, 3.1vw, 2.5rem);
+  --sl-text-h2: 1.45rem;
+  --sl-text-h3: 1.2rem;
+  --sl-text-h4: 1.05rem;
+  --sl-text-body: 1rem;
+  --sl-line-height: 1.68;
+  --sl-line-height-headings: 1.25;
+  --sl-color-bg-nav: var(--surface);
+  --sl-color-bg-sidebar: var(--panel);
+  --sl-color-hairline-shade: var(--line);
+  --sl-color-hairline: var(--line);
+  --sl-color-hairline-light: var(--line);
+  --sl-color-bg-inline-code: var(--sl-color-gray-6);
+  --sl-color-text-accent: var(--mint);
+  --sl-color-bg-accent: var(--sl-color-accent);
+}
+:root[data-theme="dark"] {
+  --sl-color-white: #f6f6f7;
+  --sl-color-gray-1: #e7e7eb;
+  --sl-color-gray-2: #c2c2cb;
+  --sl-color-gray-3: #a3a4b0;
+  --sl-color-gray-4: #676875;
+  --sl-color-gray-5: #38383f;
+  --sl-color-gray-6: #1d1d22;
+  --sl-color-black: #09090b;
+  --sl-color-accent-low: #0d2d24;
+  --sl-color-accent: #46dfae;
+  --sl-color-accent-high: #86f0cd;
+  --sl-color-text-invert: #08241c;
+  --mint: #46dfae;
+  --surface: #0e0e11;
+  --panel: #121215;
+  --line: #29292f;
+}
+:root[data-theme="light"] {
+  --sl-color-white: #18181b;
+  --sl-color-gray-1: #29292f;
+  --sl-color-gray-2: #43434e;
+  --sl-color-gray-3: #5d5e69;
+  --sl-color-gray-4: #a1a1aa;
+  --sl-color-gray-5: #d4d4db;
+  --sl-color-gray-6: #f1f1f4;
+  --sl-color-gray-7: #fafafa;
+  --sl-color-black: #fff;
+  --sl-color-accent-low: #dcf8ed;
+  --sl-color-accent: #047357;
+  --sl-color-accent-high: #025a44;
+  --sl-color-text-invert: #fff;
+  --mint: #047357;
+  --surface: #fff;
+  --panel: #fafafa;
+  --line: #e4e4e9;
+}
+body {
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings: "cv11" 1;
+}
+:focus-visible {
+  outline: 2px solid var(--mint);
+  outline-offset: 0.18rem;
+}
+::selection {
+  background-color: color-mix(in srgb, var(--mint) 24%, transparent);
+}
+html[data-has-hero] {
+  --sl-content-width: 71rem;
+}
+[data-has-hero] .main-frame {
+  overflow: clip;
+}
+[data-has-hero] main {
+  padding-top: 0;
+}
+[data-has-hero] .content-panel {
+  padding-block: 0 2rem;
+}
+[data-has-hero] header > .header {
+  max-width: var(--sl-content-width);
+  margin-inline: auto;
+}
+@media (min-width: 50rem) {
+  [data-has-hero] header > .header {
+    grid-template-columns: 1fr minmax(12rem, 23rem) 1fr;
+  }
+  [data-has-hero] .right-group {
+    justify-self: end;
+  }
+  site-search button[data-open-modal] {
+    height: 2.2rem;
+    border: 1px solid var(--line);
+    background: var(--panel);
+    border-radius: 0.48rem;
+    color: var(--sl-color-gray-3);
+  }
+  site-search button[data-open-modal]:hover {
+    border-color: var(--sl-color-gray-4);
+  }
+}
+@media (max-width: 49.99rem) {
+  :root {
+    --sl-nav-height: 3.5rem;
+    --sl-nav-gap: 0.65rem;
+  }
+  [data-has-hero] .header .right-group {
+    display: flex;
+  }
+  [data-has-hero] .title-wrapper {
+    margin-right: auto;
+  }
+  [data-has-hero] .social-icons {
+    display: none;
+  }
+}
+header .social-icons a {
+  color: var(--sl-color-gray-2);
+}
+.sidebar-pane .sidebar-content {
+  padding-block-start: 1.55rem;
+}
+.sidebar .top-level .large,
+starlight-toc h2 {
+  font-weight: 600;
+  font-size: 0.86rem;
+  letter-spacing: -0.01em;
+}
+.sidebar .top-level > li + li {
+  margin-top: 1rem;
+}
+.sidebar ul ul li {
+  border: none;
+  padding-inline: 0;
+  margin-inline: 0;
+}
+.sidebar .top-level a {
+  border-radius: 0.4rem;
+  font-size: 0.855rem;
+  padding-block: 0.4rem;
+  letter-spacing: -0.006em;
+}
+.sidebar .top-level summary {
+  padding-block: 0.35rem;
+}
+.sidebar .top-level .caret {
+  color: var(--sl-color-gray-3);
+}
+.sidebar .top-level a:hover {
+  background-color: var(--sl-color-gray-6);
+}
+.sidebar .top-level a[aria-current="page"] {
+  color: var(--mint);
+  background: var(--sl-color-accent-low);
+  font-weight: 580;
+}
+.right-sidebar-container .right-sidebar {
+  border: 0;
+}
+.kicker {
+  color: var(--mint);
+  font-size: 0.77rem;
+  font-weight: 610;
+  line-height: 1.25;
+  margin-block-start: 0.9rem;
+}
+.kicker + h1 {
+  letter-spacing: -0.045em;
+  margin-top: 0.65rem;
+  font-weight: 650;
+  text-wrap: balance;
+}
+main > .content-panel + .content-panel {
+  border: none;
+  padding-block-start: 0;
+}
+.sl-markdown-content {
+  letter-spacing: -0.008em;
+  overflow-wrap: anywhere;
+}
+.sl-markdown-content :is(h2, h3, h4) {
+  letter-spacing: -0.03em;
+  font-weight: 630;
+}
+.sl-markdown-content a {
+  text-underline-offset: 0.18em;
+  text-decoration-thickness: 1px;
+  text-decoration-color: color-mix(in srgb, currentColor 44%, transparent);
+}
+.sl-markdown-content a:hover {
+  text-decoration-color: currentColor;
+}
+.sl-markdown-content strong {
+  color: var(--sl-color-white);
+  font-weight: 610;
+}
+.sl-markdown-content :not(pre) > code {
+  border: 1px solid var(--line);
+  border-radius: 0.3rem;
+  padding: 0.07em 0.29em;
+  font-size: 0.86em;
+}
+.sl-markdown-content table {
+  line-height: 1.55;
+  font-size: 0.91rem;
+  border-spacing: 0;
+  border-radius: 0.55rem;
+}
+.sl-markdown-content :is(th, td) {
+  padding: 0.75rem 0.8rem;
+  border-color: var(--line);
+  min-width: 6rem;
+}
+.sl-markdown-content th {
+  background: var(--panel);
+  color: var(--sl-color-white);
+  font-weight: 580;
+}
+.sl-markdown-content .expressive-code {
+  letter-spacing: 0;
+}
+.sl-markdown-content .expressive-code .frame {
+  box-shadow: none;
+}
+.sl-markdown-content .starlight-aside {
+  border-radius: 0.15rem 0.6rem 0.6rem 0.15rem;
+}
+.pagination-links a {
+  border-radius: 0.7rem;
+  border-color: var(--line);
+  box-shadow: none;
+}
+.pagination-links .link-title {
+  font-size: 1rem;
+  font-weight: 590;
+  letter-spacing: -0.018em;
+}

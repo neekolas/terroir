@@ -2,6 +2,7 @@ node_modules/
 .cloudflare/
 .wrangler/
 .terroir/
+.astro/
 .terraform/
 *.tfstate
 *.tfstate.*

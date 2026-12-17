@@ -1,0 +1,30 @@
+---
+/** Contour rings drawn once at build time. Nearby curves share a few smooth bends. */
+const rings = Array.from({ length: 35 }, (_, i) => {
+  const r = i * 9;
+  return `M ${434 + r} 244
+    C ${425 + r} ${320 + r} ${365 - r} ${335 + 0.65*r} ${325 - 1.07*r} ${312 + 0.76*r}
+    S ${210 - 1.3*r} ${305 + r} ${212 - 1.48*r} ${237 + 0.3*r}
+    C ${213 - 1.55*r} ${195 - r} ${285 - 1.08*r} ${227 - 0.8*r} ${298 - 0.9*r} ${166 - 0.81*r}
+    C ${327 - 0.4*r} ${61 - r} ${491 + 0.58*r} ${72 - 0.93*r} ${460 + 0.94*r} ${151 - 0.7*r}
+    C ${443 + 0.96*r} ${195 - 0.48*r} ${441 + r} ${185 - 0.21*r} ${434 + r} 244 Z`;
+});
+---
+
+<svg aria-hidden="true" class="contours" viewBox="0 0 670 460" fill="none">
+  {rings.map((d, i) => <path d={d} opacity={i % 5 === 0 ? .44 : .22} stroke="currentColor" stroke-width={i % 5 === 0 ? 1.15 : .85} />)}
+</svg>
+
+<style>
+  .contours {
+    position: absolute;
+    width: 151%;
+    max-width: none;
+    color: var(--mint);
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    mask-image: radial-gradient(ellipse closest-side, black 42%, transparent 99%);
+    pointer-events: none;
+  }
+</style>

@@ -1,0 +1,288 @@
+---
+import { Code } from "@astrojs/starlight/components";
+import ArrowRight from "@lucide/astro/icons/arrow-right";
+import Boxes from "@lucide/astro/icons/boxes";
+import ChevronRight from "@lucide/astro/icons/chevron-right";
+import FileCode from "@lucide/astro/icons/file-code";
+import GitBranch from "@lucide/astro/icons/git-branch";
+import LibraryBig from "@lucide/astro/icons/library-big";
+import ServerCog from "@lucide/astro/icons/server-cog";
+import ShieldCheck from "@lucide/astro/icons/shield-check";
+import SquareTerminal from "@lucide/astro/icons/square-terminal";
+import Terminal from "@lucide/astro/icons/terminal";
+import Workflow from "@lucide/astro/icons/workflow";
+import { sections } from "../navigation";
+import Contours from "./Contours.astro";
+
+const icons = [SquareTerminal, Boxes, GitBranch, ServerCog, LibraryBig];
+const cloud = `terraform {
+  cloud {
+    hostname     = "tf.example.org"
+    organization = "acme"
+    workspaces { name = "api-prod" }
+  }
+}`;
+const commands = `terraform login tf.example.org
+terraform init
+terraform plan`;
+---
+
+<section class="intro">
+  <div class="copy">
+    <a class="version" href="/reference/compatibility/">
+      <span>Release candidate</span>
+      Terraform 1.17.3
+      <ChevronRight size={14} aria-hidden="true" />
+    </a>
+    <h1 id="_top">Run Terraform<br />on Cloudflare<span>.</span></h1>
+    <p>Keep state in your own account, run plans remotely and review changes with your team. Use the Terraform CLI you already have.</p>
+    <div class="actions">
+      <a href="/start/local/">Try it locally <ArrowRight size={16} aria-hidden="true" /></a>
+      <a href="/start/install/">Install Terroir</a>
+    </div>
+  </div>
+  <div class="sample">
+    <Contours />
+    <div class="editor">
+      <fieldset>
+        <legend class="sr-only">Connect the Terraform CLI to an existing workspace</legend>
+        <label>
+          <input type="radio" name="example" value="config" class="sr-only" checked />
+          <FileCode size={16} aria-hidden="true" />main.tf
+        </label>
+        <label>
+          <input type="radio" name="example" value="cli" class="sr-only" />
+          <Terminal size={16} aria-hidden="true" />Terminal
+        </label>
+      </fieldset>
+      <div class="source"><Code code={cloud} lang="hcl" frame="none" /></div>
+      <div class="cli"><Code code={commands} lang="sh" frame="none" /></div>
+    </div>
+  </div>
+</section>
+
+<nav aria-label="Documentation" class="library">
+  {sections.map(({ label, items }, i) => {
+    const Icon = icons[i]!;
+    return (
+      <section>
+        <h2><Icon size={19} stroke-width={1.8} aria-hidden="true" />{label}</h2>
+        <ul role="list">
+          {items.map((page) => (
+            <li><a href={`/${page.slug}/`}>{page.label}</a></li>
+          ))}
+        </ul>
+      </section>
+    );
+  })}
+</nav>
+
+<section class="demos" aria-label="Interactive examples">
+  <a href="/runs/lifecycle/">
+    <Workflow aria-hidden="true" />
+    <div>
+      <h2>Follow a run</h2>
+      <p>Step through a plan, approval and interrupted apply.</p>
+    </div>
+    <ArrowRight aria-hidden="true" size={18} />
+  </a>
+  <a href="/runs/github/#test-a-caller">
+    <ShieldCheck aria-hidden="true" />
+    <div>
+      <h2>Test GitHub trust</h2>
+      <p>See which requests a workspace rule allows.</p>
+    </div>
+    <ArrowRight aria-hidden="true" size={18} />
+  </a>
+</section>
+
+<style>
+  .intro {
+    display: grid;
+    align-items: center;
+    grid-template-columns: 1fr minmax(0, .95fr);
+    gap: 3.5rem;
+    padding: clamp(2.5rem,6vw,5.25rem) 0;
+  }
+  .copy { z-index: 1; }
+  a {
+    color: var(--sl-color-white);
+    text-decoration: none;
+  }
+  .version,
+  .actions,
+  .actions a,
+  .library h2,
+  .editor label,
+  .demos a {
+    display: flex;
+    gap: .55rem;
+    align-items: center;
+  }
+  .version {
+    font-size: .8rem;
+    color: var(--sl-color-gray-3);
+    width: fit-content;
+    gap: .58rem;
+    font-weight: 490;
+  }
+  .version span {
+    padding: .14rem .57rem;
+    background: var(--sl-color-accent-low);
+    color: var(--sl-color-text-accent);
+    border-radius: 20rem;
+    font-size: .75rem;
+    font-weight: 570;
+  }
+  .version :global(svg) { margin-left: -.33rem; }
+  .intro h1 {
+    font-weight: 660;
+    font-size: clamp(3rem, 5.15vw, 4.4rem);
+    letter-spacing: -.062em;
+    line-height: 1.055;
+    color: var(--sl-color-white);
+    margin: 1.25rem 0 1.2rem;
+  }
+  .intro h1 span { color: var(--mint); }
+  .copy p {
+    font-size: clamp(1rem, 1.42vw, 1.105rem);
+    max-width: 27em;
+    line-height: 1.6;
+    letter-spacing: -.012em;
+    text-wrap: pretty;
+  }
+  .actions {
+    margin-top: 1.7rem;
+    gap: .75rem;
+    flex-wrap: wrap;
+  }
+  .actions a {
+    border: 1px solid var(--sl-color-gray-5);
+    padding: .64rem 1.05rem;
+    border-radius: .5rem;
+    font-weight: 595;
+    font-size: .9rem;
+    letter-spacing: -.01em;
+  }
+  .actions a:first-child {
+    background: var(--sl-color-accent);
+    color: var(--sl-color-text-invert);
+    border-color: transparent;
+  }
+  .actions a:first-child:hover { filter: brightness(1.07); }
+  .actions a:last-child:hover { border-color: var(--sl-color-gray-3); background: var(--panel); }
+
+  .sample { position: relative; display: grid; align-items: center; justify-items: center; }
+  .editor {
+    position: relative;
+    width: min(100%, 27.5rem);
+    min-width: 0;
+    overflow: hidden;
+    border: 1px solid var(--sl-color-gray-5);
+    border-radius: .8rem;
+    box-shadow: 0 20px 42px -16px rgb(0 0 0 / 26%), 0 3px 10px -4px rgb(0 0 0 / 10%);
+    background-color: var(--surface);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  fieldset {
+    display: flex;
+    border: 0;
+    background: var(--panel);
+    border-bottom: 1px solid var(--line);
+  }
+  .editor label {
+    position: relative;
+    font: 500 .8rem/1.4 var(--__sl-font-mono);
+    padding: .82rem 1.05rem;
+    color: var(--sl-color-gray-3);
+    cursor: pointer;
+  }
+  .editor label:has(:checked) {
+    box-shadow: inset 0 -2px var(--mint);
+    color: var(--sl-color-white);
+  }
+  .editor label:has(:checked) :global(svg) { color: var(--mint); }
+  label:has(:focus-visible) {
+    outline: 2px solid var(--mint);
+    outline-offset: -3px;
+  }
+  .editor .source,
+  .editor .cli { grid-area: 2/1; }
+  .cli,
+  .editor:has([value="cli"]:checked) .source { visibility: hidden; }
+  .editor:has([value="cli"]:checked) .cli { visibility: visible; }
+  .editor :global(.expressive-code pre) {
+    border: none;
+    border-radius: 0;
+    background: var(--surface);
+    padding-block: 1.25rem;
+    font-size: .91rem;
+    line-height: 1.7;
+    box-shadow: none;
+  }
+  .library {
+    display: grid;
+    grid-template-columns: 1fr 1.13fr .92fr 1fr .85fr;
+    gap: 2rem 1rem;
+    border-top: 1px solid var(--line);
+    padding-block: 2.15rem 2.6rem;
+  }
+  .library h2, .demos h2 {
+    color: var(--sl-color-white);
+    font-weight: 620;
+    font-size: 1rem;
+    letter-spacing: -.022em;
+  }
+  .library :global(svg), .demos a > :global(svg:first-child) { color: var(--mint); }
+  .library h2 { margin-bottom: .65rem; }
+  .library ul { list-style: none; padding: 0; }
+  .library a {
+    font-size: .9rem;
+    display: inline-block;
+    padding-block: .27rem;
+    color: var(--sl-color-gray-2);
+    letter-spacing: -.012em;
+  }
+  .library a:hover, .version:hover { color: var(--sl-color-text-accent); }
+  .demos {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1.15rem;
+  }
+  .demos a {
+    background: var(--panel);
+    border-radius: .75rem;
+    border: 1px solid var(--line);
+    padding: 1.25rem 1.45rem;
+    gap: 1rem;
+  }
+  .demos a > :global(svg) { flex-shrink: 0; }
+  .demos a > :global(svg:last-child) { margin-left: auto; color: var(--sl-color-gray-3); }
+  .demos p {
+    font-size: .87rem;
+    color: var(--sl-color-gray-2);
+    margin-top: .12rem;
+  }
+  .demos a:hover { border-color: var(--mint); }
+  @media(max-width: 62rem) {
+    .library { grid-template-columns: repeat(3,1fr); }
+    .intro { gap: 1.5rem; }
+    .demos a { padding: 1.1rem; }
+    .editor :global(.expressive-code pre) { font-size: .82rem; }
+  }
+  @media(max-width: 49.99rem) {
+    .intro { grid-template-columns: minmax(0,1fr); gap: 3rem; }
+    .intro h1 { font-size: clamp(2.45rem,10.25vw,3.6rem); }
+    .editor { width: 100%; }
+    .editor :global(.expressive-code pre) { font-size: clamp(.71rem,3.1vw,.9rem); }
+    .demos { grid-template-columns: 1fr; }
+    .library { grid-template-columns: 1fr 1fr; }
+    .library a { padding-block: .38rem; }
+  }
+  @media(max-width: 22.5rem) {
+    .actions { gap: .5rem; }
+    .actions a { padding-inline: .74rem; }
+    .library { grid-template-columns: 1fr; gap: 1.5rem; }
+  }
+</style>

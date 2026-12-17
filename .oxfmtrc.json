@@ -1,6 +1,8 @@
 {
   "ignorePatterns": [
     "docs/**",
+    "apps/docs/src/content/**",
+    "**/.astro/**",
     "**/.cloudflare/**",
     "**/dist/**",
     "pnpm-lock.yaml",

@@ -1,0 +1,9 @@
+---
+import Title from "@astrojs/starlight/components/PageTitle.astro";
+import { sections } from "../navigation";
+const { id } = Astro.locals.starlightRoute.entry;
+const group = sections.find((s) => s.items.some(({ slug }) => slug === id));
+---
+
+{group && <p class="kicker" data-pagefind-ignore>{group.label}</p>}
+<Title />
