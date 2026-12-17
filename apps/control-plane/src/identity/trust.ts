@@ -9,6 +9,7 @@ import {
 import { audit } from "../events";
 import { fail, id, type App, type Ctx, type Row, type Principal } from "../platform";
 import { requirePermission } from "./authorization";
+import { createPolicy, updatePolicy } from "./lifecycle";
 import { digest, now, object, payload, string, strings, verify } from "./common";
 import { db, newToken, rulesFor, type Admission } from "./credentials";
 
@@ -69,7 +70,15 @@ async function ruleRoute(c: Ctx) {
     );
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(ruleId)) fail(422, "Invalid rule identifier");
   if (c.req.method === "PUT") {
-    const r = policy(ruleId, await payload(c));
+    // A full PUT can create a policy. Capture the revision before waiting for
+    // the body so a delayed replacement cannot recreate a deleted trust rule.
+    const previous = await session
+      .prepare("SELECT policy FROM github_oidc_trust_rules WHERE id=?")
+      .bind(ruleId)
+      .first<{ policy: string }>();
+    const input = await payload(c);
+    await requirePermission(c, "owner");
+    const r = policy(ruleId, input);
     if (!r.project_id && !r.workspace_id) fail(422, "Specify a project or workspace");
     if (
       r.project_id &&
@@ -92,21 +101,22 @@ async function ruleRoute(c: Ctx) {
       )
         fail(422, "Bootstrap requires queue access on a specific push ref and workflow");
     }
-    const previous = await session
-      .prepare("SELECT policy FROM github_oidc_trust_rules WHERE id=?")
-      .bind(ruleId)
-      .first<{ policy: string }>();
-    if (previous) {
-      const current = parseRule(previous);
-      if (JSON.stringify({ ...r, revision: current.revision }) === previous.policy)
-        return c.json(current);
+    const current = previous && parseRule(previous);
+    if (current && JSON.stringify({ ...r, revision: current.revision }) === previous?.policy) {
+      const live = await session
+        .prepare("SELECT 1 FROM github_oidc_trust_rules WHERE id=? AND revision=?")
+        .bind(ruleId, current.revision)
+        .first();
+      if (!live) fail(409, "Trust rule changed. Reload and try again.");
+      return c.json(current);
     }
-    await session
-      .prepare(`INSERT INTO github_oidc_trust_rules(id,project_id,workspace_id,policy,revision) VALUES(?,?,?,?,?)
-   ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id, workspace_id=excluded.workspace_id,
-   policy=excluded.policy, revision=excluded.revision`)
-      .bind(ruleId, r.project_id, r.workspace_id, JSON.stringify(r), r.revision)
-      .run();
+    if (input.revision !== undefined && input.revision !== current?.revision)
+      fail(409, "Trust rule changed. Reload and try again.");
+    const fields = [r.project_id, r.workspace_id, JSON.stringify(r), r.revision, ruleId];
+    const write = current
+      ? session.prepare(updatePolicy).bind(...fields, current.revision)
+      : session.prepare(createPolicy).bind(...fields);
+    if (!(await write.first())) fail(409, "Trust rule changed. Reload and try again.");
     return c.json(r);
   }
   if (c.req.method === "DELETE") {

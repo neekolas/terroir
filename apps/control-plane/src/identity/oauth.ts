@@ -3,6 +3,7 @@ import { audit } from "../events";
 import { fail, type App, type Ctx, type Principal } from "../platform";
 import { body, digest, equal, hash, now, secret } from "./common";
 import { activeUser, authenticate, db, newToken } from "./credentials";
+import { authorizeCode, consumeCode } from "./lifecycle";
 
 const client = "terraform-cli";
 const headers = {
@@ -42,6 +43,7 @@ function escapeHtml(value: string) {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 async function consent(c: Ctx) {
+  const fields = c.req.method === "GET" ? null : await form(c);
   const user = await authenticate(c.req.raw, c.env);
   if (!user || user.kind !== "user") fail(401, "Sign in to continue");
   const params = new URL(c.req.url).searchParams;
@@ -61,7 +63,7 @@ async function consent(c: Ctx) {
     state.length > 512
   )
     return error("invalid_request");
-  if (c.req.method === "GET") {
+  if (!fields) {
     const csrf = await nonce(c, user, now() + 600);
     return new Response(
       `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -82,7 +84,6 @@ async function consent(c: Ctx) {
       },
     );
   }
-  const fields = await form(c);
   const csrf = fields.get("csrf") ?? "";
   const expires = Number(csrf.split(".")[0]);
   if (
@@ -98,17 +99,24 @@ async function consent(c: Ctx) {
   if (fields.get("decision") === "allow") {
     const code = secret();
     const session = db(c.env);
-    await session.batch([
+    const [, granted] = await session.batch([
       session.prepare("DELETE FROM oauth_authorization_codes WHERE expires<=unixepoch()"),
-      session
-        .prepare(
-          "INSERT INTO oauth_authorization_codes(hash,user_id,challenge,redirect_uri,expires) VALUES(?,?,?,?,unixepoch()+60)",
-        )
-        .bind(await digest(code), user.id, challenge, redirect),
+      session.prepare(authorizeCode).bind(await digest(code), challenge, redirect, user.id),
     ]);
+    if (!granted.results.length) fail(403, "Account is no longer active");
     location.searchParams.set("code", code);
   } else location.searchParams.set("error", "access_denied");
   return new Response(null, { status: 302, headers: { ...headers, Location: location.href } });
+}
+
+async function invalidGrant(c: Ctx) {
+  await audit(
+    c.env,
+    { id: "terraform-cli", kind: "user", name: "Terraform CLI", owner: false },
+    "auth.cli_login_failed",
+    client,
+  );
+  return error("invalid_grant");
 }
 
 async function exchange(c: Ctx) {
@@ -136,11 +144,11 @@ async function exchange(c: Ctx) {
   )
     return error("invalid_request");
   const session = db(c.env);
+  const codeHash = await digest(code);
+  const consume = session.prepare(consumeCode).bind(codeHash);
   const grant = await session
-    .prepare(
-      "DELETE FROM oauth_authorization_codes WHERE hash=? AND expires>unixepoch() RETURNING *",
-    )
-    .bind(await digest(code))
+    .prepare("SELECT * FROM oauth_authorization_codes WHERE hash=? AND expires>unixepoch()")
+    .bind(codeHash)
     .first<{ user_id: string; challenge: string; redirect_uri: string }>();
   const user = grant && (await activeUser(c.env, grant.user_id));
   if (
@@ -149,18 +157,20 @@ async function exchange(c: Ctx) {
     grant.redirect_uri !== redirect ||
     !equal(base64url.encode(await hash(verifier)), grant.challenge)
   ) {
-    await audit(
-      c.env,
-      { id: "terraform-cli", kind: "user", name: "Terraform CLI", owner: false },
-      "auth.cli_login_failed",
-      client,
-    );
-    return error("invalid_grant");
+    await consume.run();
+    return invalidGrant(c);
   }
-  const issued = await newToken(session, "user", user.id, now() + 90 * 86400, "Terraform CLI", {
-    tokens: user.owner,
-  });
-  await issued.insert.run();
+  const issued = await newToken(
+    session,
+    "user",
+    user.id,
+    now() + 90 * 86400,
+    "Terraform CLI",
+    { tokens: user.owner },
+    codeHash,
+  );
+  const [minted] = await session.batch([issued.insert, consume]);
+  if (!minted.results.length) return invalidGrant(c);
   await audit(c.env, user, "auth.cli_login", issued.tokenId);
   return Response.json({ access_token: issued.token, token_type: "bearer" }, { headers });
 }
