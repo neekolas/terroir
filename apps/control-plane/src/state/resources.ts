@@ -1,3 +1,4 @@
+import { pageMeta } from "@terroir/tfe-protocol";
 import { type Env, type Principal, type Row, type Ctx, fail, workspace, json } from "../platform";
 import { can } from "../identity";
 import { runResource } from "../runs";
@@ -221,18 +222,7 @@ export async function versionResponse(c: Ctx, v: StateHead, status = 200) {
   return json(data, status, { included });
 }
 export function pagination(page: number, size: number, total: number) {
-  const pages = Math.ceil(total / size);
-  return {
-    meta: {
-      pagination: {
-        "current-page": page,
-        "prev-page": page > 1 ? page - 1 : null,
-        "next-page": page < pages ? page + 1 : null,
-        "total-pages": pages,
-        "total-count": total,
-      },
-    },
-  };
+  return { meta: pageMeta(page, size, total) };
 }
 
 export function outputPage(c: Ctx, rows: Row[]) {

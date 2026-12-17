@@ -1,3 +1,4 @@
+import { pageMeta } from "@terroir/tfe-protocol";
 import { fail, type Ctx, type Row } from "../platform";
 
 export function object(value: unknown): Row {
@@ -38,17 +39,8 @@ export function page<T>(c: Ctx, items: T[]) {
   const size = Math.min(100, Number(c.req.query("page[size]") ?? 100));
   if (![current, size].every((n) => Number.isSafeInteger(n) && n > 0))
     fail(422, "Invalid pagination");
-  const total = Math.ceil(items.length / size);
   return {
     items: items.slice((current - 1) * size, current * size),
-    meta: {
-      pagination: {
-        "current-page": current,
-        "total-pages": total,
-        "total-count": items.length,
-        "prev-page": current > 1 ? current - 1 : null,
-        "next-page": current < total ? current + 1 : null,
-      },
-    },
+    meta: pageMeta(current, size, items.length),
   };
 }

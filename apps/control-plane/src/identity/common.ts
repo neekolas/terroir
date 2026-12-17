@@ -1,3 +1,4 @@
+import { mediaType, pageMeta } from "@terroir/tfe-protocol";
 import { base64url, createRemoteJWKSet, jwtVerify, decodeProtectedHeader } from "jose";
 import { fail, type Ctx, type Env, type Row } from "../platform";
 
@@ -77,23 +78,14 @@ export function list<T>(c: Ctx, items: T[], included?: unknown[]) {
   const size = Number(c.req.query("page[size]") ?? 20);
   if (!Number.isSafeInteger(page) || page < 1 || !Number.isInteger(size) || size < 1 || size > 1000)
     fail(400, "Invalid page");
-  const pages = Math.ceil(items.length / size);
   return c.json(
     {
       data: items.slice((page - 1) * size, page * size),
-      meta: {
-        pagination: {
-          "current-page": page,
-          "next-page": page < pages ? page + 1 : null,
-          "prev-page": page > 1 ? page - 1 : null,
-          "total-pages": pages,
-          "total-count": items.length,
-        },
-      },
+      meta: pageMeta(page, size, items.length),
       included,
     },
     200,
-    { "Content-Type": "application/vnd.api+json" },
+    { "Content-Type": mediaType },
   );
 }
 const jwks = new Map<string, ReturnType<typeof createRemoteJWKSet>>();

@@ -1,3 +1,4 @@
+import { pageMeta } from "@terroir/tfe-protocol";
 import { fail, type Ctx } from "../platform";
 export function page(c: Ctx) {
   const number = Number(c.req.query("page[number]") ?? 1),
@@ -7,23 +8,12 @@ export function page(c: Ctx) {
     number < 1 ||
     !Number.isSafeInteger(limit) ||
     limit < 1 ||
-    limit > 100
+    limit > 100 ||
+    !Number.isSafeInteger(number * limit)
   )
     fail(422, "Invalid page");
   return { offset: (number - 1) * limit, limit };
 }
 export function pagination(offset: number, limit: number, total: number) {
-  const number = offset / limit + 1,
-    pages = Math.max(1, Math.ceil(total / limit));
-  return {
-    meta: {
-      pagination: {
-        "current-page": number,
-        "prev-page": number > 1 ? number - 1 : null,
-        "next-page": number < pages ? number + 1 : null,
-        "total-pages": pages,
-        "total-count": total,
-      },
-    },
-  };
+  return { meta: pageMeta(offset / limit + 1, limit, total, 1) };
 }

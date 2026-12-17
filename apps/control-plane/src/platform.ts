@@ -90,12 +90,7 @@ export class ApiError extends Error {
 export function fail(status: number, message: string): never {
   throw new ApiError(status, message);
 }
-export function json(data: unknown, status = 200, extra: Row = {}) {
-  return Response.json(
-    { data, ...extra },
-    { status, headers: { "content-type": "application/vnd.api+json" } },
-  );
-}
+export { json } from "@terroir/tfe-protocol";
 export function workspace(env: Env, wsId: string) {
   return env.WORKSPACES.getByName("workspace:" + wsId);
 }

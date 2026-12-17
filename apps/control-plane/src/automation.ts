@@ -1,3 +1,4 @@
+import { pageMeta } from "@terroir/tfe-protocol";
 import {
   next,
   scheduleStep,
@@ -266,18 +267,9 @@ export function registerAutomation(app: App) {
     const page = positive(c.req.query("page[number]"), 1);
     const size = Math.min(100, positive(c.req.query("page[size]"), 20));
     const rows = all.slice((page - 1) * size, page * size);
-    const pages = Math.ceil(all.length / size);
     return json(rows.map(trigger), 200, {
       included: await include(c, rows),
-      meta: {
-        pagination: {
-          "current-page": page,
-          "prev-page": page > 1 ? page - 1 : null,
-          "next-page": page < pages ? page + 1 : null,
-          "total-pages": pages,
-          "total-count": all.length,
-        },
-      },
+      meta: pageMeta(page, size, all.length),
     });
   });
   app.get("/api/v2/run-triggers/:edgeId", async (c) => {

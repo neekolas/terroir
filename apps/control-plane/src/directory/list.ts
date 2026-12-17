@@ -1,3 +1,4 @@
+import { pageMeta } from "@terroir/tfe-protocol";
 import { visibility } from "../identity";
 import { latestRunId } from "../runs";
 import { fail, json, run, type Ctx } from "../platform";
@@ -19,16 +20,7 @@ export function pagination(c: Ctx) {
     size,
     offset: (page - 1) * size,
     meta(count: number) {
-      const total = Math.ceil(count / size);
-      return {
-        pagination: {
-          "current-page": page,
-          "total-pages": total,
-          "total-count": count,
-          "next-page": page < total ? page + 1 : null,
-          "prev-page": page > 1 ? page - 1 : null,
-        },
-      };
+      return pageMeta(page, size, count);
     },
   };
 }

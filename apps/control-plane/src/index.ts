@@ -1,3 +1,4 @@
+import { errorResponse } from "@terroir/tfe-protocol";
 import { Hono } from "hono";
 import { routePath } from "hono/route";
 import { ApiError, fail, requestLimit, type AppEnv, type Env } from "./platform";
@@ -28,15 +29,6 @@ const app = new Hono<AppEnv>({
       .replace(/^\/api\/internal\/v2\//, "/api/v2/")
       .replace(/^\/api\/internal\/admin\//, "/api/v1/admin/"),
 });
-function errorResponse(status: number, detail: string) {
-  return Response.json(
-    { errors: [{ status: String(status), detail, title: detail }] },
-    {
-      status,
-      headers: { "Content-Type": "application/vnd.api+json", "Cache-Control": "no-store" },
-    },
-  );
-}
 app.onError((e, c) => {
   if (e instanceof ApiError) return errorResponse(e.status, e.message);
   if (e instanceof SyntaxError) return errorResponse(400, "Invalid request body");
