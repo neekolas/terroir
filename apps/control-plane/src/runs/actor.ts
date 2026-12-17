@@ -10,7 +10,7 @@ import { deleteObject, openSecret } from "../artifacts";
 import { onRunComplete } from "../automation";
 import { audit } from "../events";
 import { issueManagement, revokeManagement } from "../identity";
-import { runner } from "../runner";
+import { planArtifacts, runner } from "../runner";
 import { resolveVariables } from "../variables";
 import { workspace, run, type Env, type Principal } from "../platform";
 import { checkPins } from "./dispatch";
@@ -684,11 +684,12 @@ export class RunDO extends DurableObject<Env> {
       await this.wake(1_000);
       return;
     }
-    const plan = r.plan.result?.savedPlan;
-    if (plan)
-      for (const key of [plan.planKey, plan.planJsonKey, plan.lockKey]) {
-        if (key) await deleteObject(this.env, this.env.ARTIFACTS_BUCKET, key);
-      }
+    // A failed publication can leave objects without a savedPlan result.
+    // Delete only the three keys belonging to this expired plan receipt.
+    if (r.plan.dispatched) {
+      for (const key of Object.values(planArtifacts(r.workspaceId, r.id, r.plan.id)))
+        await deleteObject(this.env, this.env.ARTIFACTS_BUCKET, key);
+    }
     await this.ctx.storage.deleteAlarm();
   }
 }

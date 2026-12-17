@@ -276,6 +276,11 @@ async function readBody(request: Request, limit: number) {
   return bytes;
 }
 
+export function planArtifacts(workspaceId: string, runId: string, receiptId: string) {
+  const prefix = `runs/${workspaceId}/${runId}/${receiptId}/`;
+  return { plan: prefix + "plan", "plan-json": prefix + "plan-json", lock: prefix + "lock" };
+}
+
 export function registerRunner(app: App) {
   app.all("/internal/executor/v1/:kind", async (c) => {
     const request = c.req.raw;
@@ -327,12 +332,13 @@ export function registerRunner(app: App) {
     if (
       phase === "plan" &&
       request.method === "PUT" &&
-      ["plan", "plan-json", "lock"].includes(kind)
+      (kind === "plan" || kind === "plan-json" || kind === "lock")
     ) {
       const bytes = await readBody(request, 32 * 1024 * 1024);
+      if (!bytes.length) fail(422, "Empty artifact");
       if (!(await livePhase(c.env, workspaceId, runId, phase, receiptId)))
         fail(403, "Inactive phase");
-      const key = `runs/${workspaceId}/${runId}/${receiptId}/${kind}`;
+      const key = planArtifacts(workspaceId, runId, receiptId)[kind];
       await putObject(c.env, bucket, key, bytes);
       return Response.json({ key, digest: await digest(bytes) });
     }

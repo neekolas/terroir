@@ -15,7 +15,8 @@ export interface SavedPlan {
   planKey: string;
   planDigest: string;
   planJsonKey: string;
-  lockKey: string;
+  // Built-in providers need no lock file. Its empty digest is still pinned.
+  lockKey: string | null;
   lockDigest: string;
   platform: string;
   imageDigest: string;

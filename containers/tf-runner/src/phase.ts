@@ -237,8 +237,12 @@ export async function phase(command: PhaseCommand, signal: AbortSignal): Promise
       if (!saved || saved.imageDigest !== command.imageDigest || saved.platform !== platform)
         throw new Error("Runner pin changed");
       await writeFile(file, await io.download("plan", saved.planDigest), privateFile);
-      const providerLock = await io.download("lock", saved.lockDigest);
-      if (providerLock.length > 0) await writeFile(lock, providerLock, { mode: 0o600 });
+      if (saved.lockKey !== null) {
+        const providerLock = await io.download("lock", saved.lockDigest);
+        if (providerLock.length > 0) await writeFile(lock, providerLock, { mode: 0o600 });
+      } else if (saved.lockDigest !== digest(new Uint8Array())) {
+        throw new Error("Missing provider lock");
+      }
     }
 
     // Deep local worktrees can exceed the kernel's Unix socket path limit.
@@ -383,15 +387,18 @@ export async function phase(command: PhaseCommand, signal: AbortSignal): Promise
         maxBuffer: 32 * 1024 * 1024,
       });
       count(result, stdout);
+      stage = "saved plan upload";
       const plan = await io.upload("plan", await readFile(file));
+      stage = "plan JSON upload";
       const json = await io.upload("plan-json", Buffer.from(stdout));
-      const provider = await io.upload("lock", lockBytes);
+      stage = "provider lock upload";
+      const provider = lockBytes.length ? await io.upload("lock", lockBytes) : null;
       result.savedPlan = {
         planKey: plan.key,
         planDigest: plan.digest,
         planJsonKey: json.key,
-        lockKey: provider.key,
-        lockDigest: provider.digest,
+        lockKey: provider?.key ?? null,
+        lockDigest: provider?.digest ?? digest(lockBytes),
         platform,
         imageDigest: command.imageDigest,
       };
