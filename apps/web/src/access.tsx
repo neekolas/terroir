@@ -16,6 +16,7 @@ import {
 } from "./api";
 import {
   Action,
+  Badge,
   CheckBox,
   CopyButton,
   Data,
@@ -122,7 +123,7 @@ function Members({ team }: { team: Resource }) {
         </Action>
       }
     >
-      <GroupMapping team={team} />
+      {session.principal.owner && <GroupMapping team={team} />}
       <Data result={members} empty="No members">
         {(rows) =>
           rows.map((user) => {
@@ -313,6 +314,64 @@ function Grants({ teams }: { teams: Resource[] }) {
     </Panel>
   );
 }
+function OrganizationMember({ membership }: { membership: Resource }) {
+  const { session } = useOrg();
+  const userId = rel(membership, "user");
+  const { email, status, "org-role": role } = membership.attributes;
+  const editable =
+    session.principal.owner &&
+    userId &&
+    userId !== session.principal.id &&
+    (role === "member" || role === "admin");
+  const label = role
+    ? { owner: "Owner", admin: "Admin", member: "Member" }[role]
+    : "Role unavailable";
+  const promote = role === "member";
+  const nextRole = promote ? "admin" : "member";
+  return (
+    <div className="line spread">
+      <div>
+        <strong>{email}</strong>
+        <code className="sub">{userId}</code>
+      </div>
+      <div className="row">
+        <Badge status={status === "invited" ? "Invited" : label} />
+        {editable && status === "active" && (
+          <Action
+            label="Change role"
+            title={"Change role for " + email + "?"}
+            save={promote ? "Grant admin access" : "Change to member"}
+            submit={() => api("/users/" + userId + "/role", "PUT", { role: nextRole })}
+          >
+            {promote ? (
+              <p>
+                Admins can manage projects, workspaces, teams and access grants, and read the audit
+                log. Only owners can change organization roles, membership and trust settings.
+              </p>
+            ) : (
+              <p>
+                This removes organization-wide admin privileges. Access granted through team
+                memberships stays in place.
+              </p>
+            )}
+          </Action>
+        )}
+        {editable && (
+          <Action
+            label="Remove"
+            danger
+            title="Remove member?"
+            confirm={email}
+            submit={() => api("/v2/organization-memberships/" + membership.id, "DELETE")}
+          >
+            <p>This revokes access, tokens and team memberships for {email}.</p>
+          </Action>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function Permissions({ tab = "" }: { tab?: string }) {
   const { session, projects } = useOrg();
   const base = org(session);
@@ -347,7 +406,11 @@ export function Permissions({ tab = "" }: { tab?: string }) {
                         Members
                       </button>
                       <TeamForm item={row} />
-                      <Remove path={"/v2/teams/" + row.id} name={row.attributes.name} />
+                      {row.attributes.permissions?.["can-destroy"] === false ? (
+                        <p>Only an owner can delete a team with active tokens or group mappings.</p>
+                      ) : (
+                        <Remove path={"/v2/teams/" + row.id} name={row.attributes.name} />
+                      )}
                     </div>
                   </div>
                 ))
@@ -360,43 +423,25 @@ export function Permissions({ tab = "" }: { tab?: string }) {
         <Panel
           title="Organization members"
           tools={
-            <Action
-              title="Add organization member"
-              label="Add member"
-              submit={(form) =>
-                api(
-                  base + "/organization-memberships",
-                  "POST",
-                  body("organization-memberships", { email: text(form, "email") }),
-                )
-              }
-            >
-              <Field name="email" type="email" label="Email" />
-            </Action>
+            session.principal.owner && (
+              <Action
+                title="Add organization member"
+                label="Add member"
+                submit={(form) =>
+                  api(
+                    base + "/organization-memberships",
+                    "POST",
+                    body("organization-memberships", { email: text(form, "email") }),
+                  )
+                }
+              >
+                <Field name="email" type="email" label="Email" />
+              </Action>
+            )
           }
         >
           <Data result={members}>
-            {(rows) =>
-              rows.map((row) => (
-                <div key={row.id} className="line spread">
-                  {row.attributes.email}
-                  <code>{rel(row, "user")}</code>
-                  {rel(row, "user") !== session.principal.id && (
-                    <Action
-                      label="Remove"
-                      danger
-                      title="Remove member?"
-                      confirm={row.attributes.email}
-                      submit={() => api("/v2/organization-memberships/" + row.id, "DELETE")}
-                    >
-                      <p>
-                        This revokes access, tokens and team memberships for {row.attributes.email}.
-                      </p>
-                    </Action>
-                  )}
-                </div>
-              ))
-            }
+            {(rows) => rows.map((row) => <OrganizationMember key={row.id} membership={row} />)}
           </Data>
         </Panel>
       ) : tab === "access" ? (
