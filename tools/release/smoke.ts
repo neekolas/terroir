@@ -58,6 +58,19 @@ try {
     assert.match(readFileSync(join(root, "backend.tf"), "utf8"), /platform-bootstrap/);
     const status = JSON.parse(run(from, "status", root, "--json"));
     assert.equal(status.desired, from);
+    if (from === version) {
+      const instructions = JSON.parse(run(from, "instructions", "--json"));
+      assert.equal(instructions.message, readFileSync(join(root, "AGENTS.md"), "utf8"));
+      assert.equal(status.phase, "prepared");
+      const preview = spawnSync(bin(from), ["install", root, "--dry-run", "--json"], {
+        cwd: staging,
+        env,
+        encoding: "utf8",
+      });
+      assert.equal(preview.status, 3);
+      assert.match(JSON.parse(preview.stdout).blockers.join(" "), /CLOUDFLARE_API_TOKEN/);
+      assert.deepEqual(JSON.parse(run(from, "upgrade", root, "--dry-run", "--json")).changes, []);
+    }
     const custom = join(root, "operator.tf");
     writeFileSync(custom, "locals { operator = true }\n");
     if (from !== version) {

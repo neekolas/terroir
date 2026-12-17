@@ -25,6 +25,9 @@
     "recovery": "node src/recovery.ts",
     "build:release": "node ../../tools/release/package.ts"
   },
+  "dependencies": {
+    "cf": "1.1.0"
+  },
   "devDependencies": {
     "@aws-sdk/client-s3": "3.1192.0",
     "stream-chain": "4.4.2",

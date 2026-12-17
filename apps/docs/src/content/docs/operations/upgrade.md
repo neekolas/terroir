@@ -5,11 +5,22 @@ description: Preview release changes, deploy under maintenance and approve the e
 
 Use the **target** CLI version on a reviewed checkout of your platform project. The backend, organization and state history stay in place. For a project with a `.private` sibling, use [legacy upgrades](/operations/legacy-upgrade/).
 
-## Preflight
+## Run the upgrade
+
+For example, to upgrade to `0.0.2` once published, run the following from the parent directory. Substitute the published target and keep that version through verification.
+
+```sh
+target=0.0.2
+npx "@terroir-infra/cli@$target" upgrade ./platform
+```
+
+The CLI updates the bundled Terraform modules and provider lock in place. Your own Terraform stays intact. Sign in as the owner, review the remote plan in your terminal and confirm the exact run when prompted. The same command waits for the apply and checks the service. You do not need a local Terraform installation.
+
+## Before you start
 
 Schedule downtime with the owner available. Pause repository automation, resolve [interrupted writes](/operations/recovery/) and [save recovery evidence](/operations/backup/#save-the-recovery-evidence). Check that you can still sign in to Cloudflare independently. Review the [release status](/reference/compatibility/) and use a [temporary deployment credential](/reference/setup/#authorize-deployment).
 
-The example uses `0.0.2` as a placeholder. Substitute the published target. Keep that version through verification.
+To preview file changes offline first, add `--dry-run`.
 
 ```sh
 target=0.0.2
@@ -18,17 +29,11 @@ npx "@terroir-infra/cli@$target" upgrade ./platform --dry-run
 
 Review generated file changes. Keep your resources in `workspaces.tf` or separate Terraform files. Resolve conflicts before starting. Terraform can produce the real plan only after the new service is running.
 
-## Start maintenance and review the plan
-
-```sh
-npx "@terroir-infra/cli@$target" upgrade ./platform
-```
+## Review the plan
 
 The service pauses ordinary work and drains writers. The CLI deploys the core, refreshes generated files and admits one bootstrap run. The normal UI stays paused. Check the reported upgrade ID, run ID and plan alongside the reviewed configuration diff. Pay attention to changes in access, workspace identities and [cloud grants](/runs/credentials/). Even a run without resource changes can need approval.
 
-## Approve the exact run
-
-When the CLI requests approval, substitute the reviewed run ID.
+If you stopped at the prompt or ran without a terminal, the owner can approve separately. Use the reviewed run ID and the same directory.
 
 ```sh
 npx "@terroir-infra/cli@$target" upgrade ./platform --resume --approve run-REPLACE

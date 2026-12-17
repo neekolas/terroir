@@ -8,6 +8,12 @@ export interface BootstrapOptions {
   resume: boolean;
   approve?: string;
   retry?: string;
+  flags?: Record<string, string | undefined>;
+  confirm?: string;
+  deployOnly?: boolean;
+  reason?: string;
+  account?: string;
+  idp?: string;
 }
 
 export interface CliStatus {
@@ -20,6 +26,10 @@ export interface CliStatus {
   runId?: string;
   upgradeId?: string;
   changes?: string[];
+  files?: string[];
+  url?: string;
+  instructions?: string;
+  configurationDigest?: string;
   digest?: string;
   fingerprint?: string;
 }

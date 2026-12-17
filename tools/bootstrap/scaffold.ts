@@ -350,6 +350,10 @@ export async function initialize(
       ["workspace", "empty", "small-org"].includes(choice),
       "Choose --starter workspace, empty or small-org.",
     );
+    if (interactive && !flags.recovery)
+      console.error(
+        "Cloudflare stores the key that unlocks your state. Keep a recovery copy in a separate vault. Only recovery administrators should have access.",
+      );
     const recovery = await ask(
       "recovery",
       "Recovery vault (infisical, external, cloudflare-only for trials)",

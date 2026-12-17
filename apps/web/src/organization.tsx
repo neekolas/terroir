@@ -43,8 +43,8 @@ export function General() {
             <>
               <dl>
                 <div>
-                  <dt>Bootstrap</dt>
-                  <dd>{session.bootstrap === "cutover" ? "Cutover" : "Local bootstrap"}</dd>
+                  <dt>Installation</dt>
+                  <dd>{session.bootstrap === "cutover" ? "Managed" : "Setup in progress"}</dd>
                 </div>
                 <div>
                   <dt>Owner</dt>

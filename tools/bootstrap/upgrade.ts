@@ -20,6 +20,9 @@ export interface UpgradeOptions extends Connection {
   version: string;
   releaseDigest: string;
   vault: string;
+  platformRoot?: string;
+  fromCheckout?: boolean;
+  confirmPlan?(runId: string): Promise<void>;
   statusOnly?: boolean;
   dryRun: boolean;
   resume: boolean;
@@ -90,8 +93,12 @@ function journal(options: UpgradeOptions) {
 }
 
 function command(options: UpgradeOptions, suffix = "") {
-  const root = options.vault.slice(0, -".private".length).replaceAll("'", "'\\''");
-  return "npx @terroir-infra/cli@" + options.version + " upgrade '" + root + "'" + suffix;
+  const root = (options.platformRoot ?? options.vault.slice(0, -".private".length)).replaceAll(
+    "'",
+    "'\\''",
+  );
+  const cli = options.fromCheckout ? "terroir" : "npx @terroir-infra/cli@" + options.version;
+  return cli + " upgrade '" + root + "'" + suffix;
 }
 const release = /^0\.0\.[1-9]\d{0,14}$/;
 const hex = /^[a-f0-9]{64}$/;
@@ -183,19 +190,24 @@ async function waitForRun(
         options.report("Run " + run.id + " · saved plan SHA-256 " + hash);
         if (!options.approve) {
           local.save(op, { reviewed: { runId: run.id, plan: hash } });
-          return {
-            ...summarize(
-              options,
-              status,
-              ["An organization owner must review and approve the saved plan."],
-              " --resume --approve " + run.id,
-            ),
-            reviewedPlan: plan,
-          };
+          if (!options.resume && options.confirmPlan) {
+            await options.confirmPlan(run.id);
+          } else
+            return {
+              ...summarize(
+                options,
+                status,
+                ["An organization owner must review and approve the saved plan."],
+                " --resume --approve " + run.id,
+              ),
+              reviewedPlan: plan,
+            };
         }
         const reviewed = local.record?.reviewed;
         ensure(
-          options.approve === run.id && reviewed?.runId === run.id && reviewed.plan === hash,
+          (!options.approve || options.approve === run.id) &&
+            reviewed?.runId === run.id &&
+            reviewed.plan === hash,
           "Review this exact saved plan first with --resume and no approval flag.",
         );
         await api.approve(op, hash);
@@ -463,7 +475,7 @@ export async function upgrade(options: UpgradeOptions): Promise<UpgradeResult> {
     writeFileSync(lock, String(process.pid), { mode: 0o600, flag: "wx" });
   } catch {
     throw new Halt(
-      "Cannot acquire upgrade.lock in the private directory. Remove a stale lock only after verifying the previous process has stopped.",
+      "Cannot acquire upgrade.lock in the upgrade directory. Remove a stale lock only after verifying the previous process has stopped.",
     );
   }
   try {

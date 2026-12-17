@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 export function runtimeInput(file: string) {
   return [
     /^(?:VERSION|package\.json|pnpm-workspace\.yaml|pnpm-lock\.yaml|tsconfig\.json|\.dockerignore)$/,
-    /^tools\/bootstrap\/deploy-config\.ts$/,
+    /^tools\/bootstrap\/deploy-(?:gateway-)?config\.ts$/,
     /^tools\/release\/runtime-version\.ts$/,
     /^infra\/examples\/small-org\.tf\.example$/,
     /^infra\/bootstrap\/(?:[\w-]+\/)*(?:[\w-]+\.tf|\.terraform\.lock\.hcl|\.gitignore|\.terraformignore|installation\.auto\.tfvars\.example)$/,

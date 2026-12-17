@@ -1,10 +1,7 @@
-// The generated repository is a
-// separate Terraform root. Keep all operator secrets in its private sibling.
+// Legacy local-backend installations only. New roots use platform.ts.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
-  copyFileSync,
-  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -13,7 +10,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { publicKeyForSeed } from "../../packages/crypto/src/index.ts";
 import { deployment } from "../../apps/oidc-gateway/build.ts";
@@ -32,13 +29,7 @@ import {
 import type { BootstrapOptions, CliStatus } from "../../apps/cli/src/cli-types.ts";
 import { runtimeRoot, installRuntime } from "../release/package-runtime.ts";
 import { releaseIdentity, authorizeRelease } from "./runtime.ts";
-import {
-  templateHashes,
-  installedRelease,
-  refreshTemplate,
-  replaceFile,
-  platformArchive,
-} from "./refresh.ts";
+import { installedRelease, refreshTemplate, replaceFile, platformArchive } from "./refresh.ts";
 import { upgrade } from "./upgrade.ts";
 
 export async function bootstrap(options: BootstrapOptions): Promise<CliStatus> {
@@ -84,45 +75,6 @@ export async function bootstrap(options: BootstrapOptions): Promise<CliStatus> {
     if (!existsSync(directory)) mkdirSync(directory, { mode: 0o700 });
     checkPrivate(directory, "directory");
     if (has(credentials)) checkPrivate(privatePath(credentials), "file");
-  }
-
-  function init() {
-    if (existsSync(root) || existsSync(vault))
-      throw new Halt("Choose a new path for the repository and its private sibling.");
-    mkdirSync(root, { mode: 0o700 });
-    mkdirSync(vault, { mode: 0o700 });
-    prepareLogin();
-    save(".gitignore", "*\n");
-    cpSync(template, root, {
-      recursive: true,
-      filter: (path) => {
-        const name = basename(path);
-        return (
-          name !== ".terraform" &&
-          (name === "bootstrap" ||
-            name === "modules" ||
-            name === "release" ||
-            name.startsWith("terroir-") ||
-            name === "account-token" ||
-            [
-              ".gitignore",
-              ".terraformignore",
-              ".terraform.lock.hcl",
-              "installation.auto.tfvars.example",
-            ].includes(name) ||
-            name.endsWith(".tf"))
-        );
-      },
-    });
-    for (const file of ["domain.tf", "org.tf"]) renameSync(join(root, file), privatePath(file));
-    copyFileSync(
-      join(root, "installation.auto.tfvars.example"),
-      join(root, "installation.auto.tfvars"),
-    );
-    const seed = randomBytes(32).toString("base64");
-    save("pq-seed", seed);
-    save("release.json", JSON.stringify({ ...identity, files: templateHashes(template) }));
-    return publicId(seed);
   }
 
   function terraform(args: string[], env: NodeJS.ProcessEnv = local) {
@@ -808,12 +760,8 @@ export async function bootstrap(options: BootstrapOptions): Promise<CliStatus> {
     return result;
   }
 
-  if (step !== "init") checkPrivate(vault, "directory");
+  checkPrivate(vault, "directory");
   authorizeRelease(root, step, identity);
-  if (step === "init") {
-    init();
-    return localStatus("Escrow the private pq-seed offline and fill in installation.auto.tfvars.");
-  }
   const { phase, workspace, next, summary } = observe();
   const managed = phase === "managed" || phase === "managed without backup";
   if (managed && (step === "status" || step === "upgrade")) return managedOperation();

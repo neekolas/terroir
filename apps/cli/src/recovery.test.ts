@@ -140,8 +140,23 @@ test("pull-state verifies interrupted uploads and the checkpoint chain to the pr
     // Valid JSON, same length and identity. Only the final byte changes.
     objects.set(key, Buffer.from(bytes.toString().trimEnd() + " "));
     await expect(pull()).rejects.toThrow("does not match its receipt");
-    expect(await readdir(dir)).toEqual(["seed"]);
+    let delivered: Buffer | undefined;
+    const remote = () =>
+      recover(
+        client,
+        bucket,
+        proof,
+        async () => seed,
+        (payload) => {
+          delivered = Buffer.from(payload);
+        },
+      );
+    await expect(remote()).rejects.toThrow("does not match its receipt");
+    expect(delivered).toBeUndefined();
     objects.set(key, bytes);
+    await remote();
+    expect(delivered).toEqual(bytes);
+    expect(await readdir(dir)).toEqual(["seed"]);
     await pull();
     expect(await readFile(out)).toEqual(bytes);
     expect((await stat(out)).mode & 0o077).toBe(0);

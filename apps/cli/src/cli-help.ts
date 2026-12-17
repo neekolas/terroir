@@ -15,15 +15,49 @@ interface Help {
 
 const catalog = {
   init: {
-    title: "Create the Terraform root and private operator directory",
-    prepare: "Choose a new path on encrypted storage outside Git and synced folders.",
+    title: "Create a shareable organization directory offline",
+    args: "<directory> [--hostname HOST --org NAME --owner EMAIL] [--starter workspace|empty|small-org] [--recovery infisical|external|cloudflare-only] [--vault-project ID --vault-env ENV --vault-path PATH]",
+    prepare:
+      "Choose your hostname, owner, starter and recovery vault. Cloudflare alone is for trials.",
     effect:
-      "Writes <directory> and <directory>.private. Escrow the private pq-seed offline, record its public fingerprint and edit installation.auto.tfvars.",
-    recover: "If either path already exists, inspect it first. Never overwrite an existing seed.",
+      "Creates Terraform files, release pins and agent instructions. No cloud writes or secrets.",
+    recover: "Edit workspaces.tf and run terroir install with the same directory.",
+    example:
+      "init ./platform --hostname tf.example.org --org acme --owner owner@example.org --starter workspace --recovery infisical --vault-project <project-id>",
+  },
+  install: {
+    title: "Deploy to Cloudflare and open the first remote plan",
+    args: "<directory> [--account ID] [--idp ID] [--dry-run | --confirm SHA256] [--deploy-only] [--retry RUN --reason TEXT]",
+    prepare:
+      "Use a temporary Cloudflare API token and the chosen vault. Use --dry-run --json to review a headless deployment.",
+    effect:
+      "Confirms deployment before writes. --deploy-only stops before owner sign-in. The owner approves Terraform in the browser.",
+    recover:
+      "Rerun install from the same directory. Only retry a failed run after checking the outcome.",
+  },
+  apply: {
+    title: "Queue an organization change for owner review",
+    prepare: "Review the Terraform changes and sign in as the owner.",
+    effect: "Uploads the configuration and queues a remote run. Never approves a plan.",
+    recover: "Inspect the existing run before making more changes.",
+  },
+  "teardown-plan": {
+    title: "Inspect the Cloudflare inventory and plan manual retirement",
+    prepare: "Use a temporary Cloudflare token and the installed directory.",
+    effect: "Shows ordered removal steps without deleting resources, archives or keys.",
+    recover: "Preserve recovery evidence and verify the inventory before manual removal.",
+  },
+  instructions: {
+    title: "Print operating instructions for a local or cloud agent",
+    args: "",
+    example: "instructions --json",
+    prepare: "Use a trusted, pinned CLI.",
+    effect: "Works offline without an installation.",
+    recover: "No files are written.",
   },
   status: {
     title: "Check installation progress and find the next step",
-    prepare: "Use the original operator directory and its adjacent .private directory.",
+    prepare: "Use the generated directory. A legacy installation also needs its private sibling.",
     effect:
       "Reports known versions, the current phase and any blockers. An unknown version is null in JSON.",
     recover:
@@ -110,7 +144,8 @@ const catalog = {
   upgrade: {
     title: "Upgrade the core and run one owner-approved bootstrap apply",
     args: "<directory> [--dry-run | --resume [--approve <run-id> | --retry <upgrade-id>]]",
-    prepare: "Select the target CLI version. " + owner + " " + operator,
+    prepare:
+      "Run the target CLI version against the existing platform directory. Review proposed file changes with --dry-run.",
     effect:
       "Pauses the UI and normal runs, drains writers, upgrades the service and plans the updated root. Review the exact plan before approving. The CLI verifies the deployment before reopening.",
     recover:
@@ -153,11 +188,11 @@ const catalog = {
   },
   "pull-state": {
     title: "Recover a verified state copy from R2 without the service",
-    args: "--account-id ID --bucket NAME --workspace-id ID --version-id ID\n  --sha256 HEX --pq-seed-file FILE --out FILE --writers-fenced [--max-body-bytes BYTES]",
+    args: "--workspace-id ID --version-id ID --sha256 HEX --writers-fenced [--max-body-bytes BYTES]\n  (--installation DIR --destination-helper PATH | --account-id ID --bucket NAME --pq-seed-file FILE --out FILE)",
     prepare:
       "Stop all writers independently. Prove the latest version ID and SHA-256 from receipts. Verify the seed fingerprint. Set read-only R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY and optional R2_SESSION_TOKEN in the environment.",
     effect:
-      "Reads encrypted history and writes a new private file. --writers-fenced confirms you stopped writers. The command cannot stop them. The default limit is 95 MiB.",
+      "Verifies the committed state before sending it to a trusted remote storage helper. The legacy --out path explicitly writes a private file. --writers-fenced confirms you stopped writers. The command cannot stop them. The default limit is 95 MiB.",
     recover:
       "Keep writers stopped if evidence conflicts. Check commit receipts and pending checkpoints before repair.",
     example:
@@ -187,13 +222,27 @@ export function help(step?: Command) {
       "        terroir --version",
       "",
       "Start   terroir init ./platform",
-      "        terroir status ./platform --json",
+      "        terroir install ./platform",
       "",
-      ...Object.entries(catalog).map(([name, entry]) => "  " + name.padEnd(17) + entry.title),
+      ...Object.entries(catalog)
+        .filter(([name]) =>
+          [
+            "init",
+            "install",
+            "apply",
+            "instructions",
+            "status",
+            "upgrade",
+            "pull-state",
+            "gateway-digest",
+            "teardown-plan",
+          ].includes(name),
+        )
+        .map(([name, entry]) => "  " + name.padEnd(17) + entry.title),
       "",
       ...options,
       "",
-      "Use a pinned CLI version. Supply credentials through the environment or a private file.",
+      "Use a pinned CLI version. Inject credentials through the host or hidden prompts.",
     ].join("\n");
   }
   const entry: Help = catalog[step];

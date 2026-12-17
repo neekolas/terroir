@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { Halt } from "../../../tools/bootstrap/probes.ts";
@@ -7,6 +7,18 @@ import { help, known, type Command } from "./cli-help.ts";
 import type { BootstrapOptions, CliStatus } from "./cli-types.ts";
 
 class Usage extends Error {}
+
+const initFlags = [
+  "hostname",
+  "org",
+  "owner",
+  "starter",
+  "recovery",
+  "vault-project",
+  "vault-env",
+  "vault-path",
+];
+const installFlags = ["dry-run", "deploy-only", "account", "idp", "confirm", "reason", "retry"];
 
 function options(step: Command, args: string[], json: boolean): BootstrapOptions {
   let parsed;
@@ -16,6 +28,12 @@ function options(step: Command, args: string[], json: boolean): BootstrapOptions
       allowPositionals: true,
       tokens: true,
       options: {
+        ...Object.fromEntries(initFlags.map((name) => [name, { type: "string" as const }])),
+        "deploy-only": { type: "boolean" },
+        account: { type: "string" },
+        idp: { type: "string" },
+        confirm: { type: "string" },
+        reason: { type: "string" },
         "dry-run": { type: "boolean" },
         resume: { type: "boolean" },
         approve: { type: "string" },
@@ -42,6 +60,40 @@ function options(step: Command, args: string[], json: boolean): BootstrapOptions
     throw new Usage(
       step === "seed" ? "Supply the directory and public fingerprint." : "Supply exactly one path.",
     );
+  const common = { step, target, json, dryRun, resume };
+  if (step === "init" || step === "install") {
+    const allowed = step === "init" ? initFlags : installFlags;
+    if (flags.some((name) => !allowed.includes(name)))
+      throw new Usage("Unexpected option for this command.");
+    if (step === "init") {
+      const inputs = Object.fromEntries(
+        tokens.flatMap((t) =>
+          t.kind === "option" && t.value !== undefined ? [[t.name, t.value]] : [],
+        ),
+      );
+      return { ...common, flags: inputs };
+    }
+    const { confirm, reason, account, idp, "deploy-only": deployOnly } = values;
+    if (confirm !== undefined && (!/^[a-f0-9]{64}$/.test(confirm) || dryRun))
+      throw new Usage("Supply the reviewed deployment digest without --dry-run.");
+    if (
+      (retry !== undefined || reason !== undefined) &&
+      (!retry ||
+        !/^run-[a-zA-Z0-9]+$/.test(retry) ||
+        !reason?.trim() ||
+        reason.length > 500 ||
+        dryRun ||
+        deployOnly ||
+        confirm !== undefined)
+    )
+      throw new Usage("A retry requires a stopped run ID and --reason. Inspect the outcome first.");
+    return { ...common, confirm, deployOnly, retry, reason, account, idp };
+  }
+  if (
+    step === "upgrade" &&
+    flags.some((f) => !["resume", "approve", "retry", "dry-run"].includes(f))
+  )
+    throw new Usage("Unexpected upgrade option.");
   if (step === "seed" && !/^[a-f0-9]{64}$/.test(fingerprint))
     throw new Usage("Use the public SHA-256 from init, in lowercase hexadecimal.");
   if (file !== undefined || (step !== "upgrade" && flags.length))
@@ -80,10 +132,26 @@ async function execute(step: Command, args: string[], json: boolean): Promise<Cl
       throw error;
     }
   }
+  if (step === "instructions") {
+    if (args.length) throw new Usage("Instructions take no arguments.");
+    const { agentInstructions } = await import("../../../tools/bootstrap/agent-instructions.ts");
+    return { ...status("instructions"), message: agentInstructions };
+  }
   const input = options(step, args, json);
   if (step === "gateway-digest") {
     const { deployment } = await import("../../oidc-gateway/build.ts");
     return { ...status(step), digest: deployment(input.target).digest };
+  }
+  if (
+    step === "init" ||
+    step === "install" ||
+    step === "apply" ||
+    step === "teardown-plan" ||
+    existsSync(resolve(input.target, "terroir.json")) ||
+    existsSync(resolve(input.target, "terroir.lock.json"))
+  ) {
+    const { platform } = await import("../../../tools/bootstrap/platform.ts");
+    return platform(input);
   }
   const { bootstrap } = await import("../../../tools/bootstrap/index.ts");
   return bootstrap(input);
@@ -92,7 +160,8 @@ async function execute(step: Command, args: string[], json: boolean): Promise<Cl
 function render(result: CliStatus) {
   if (result.phase === "fingerprint") return result.fingerprint;
   if (result.phase === "gateway-digest") return result.digest;
-  if (result.phase === "help" || result.phase === "version") return result.message;
+  if (result.phase === "help" || result.phase === "version" || result.phase === "instructions")
+    return result.message;
   return [
     "Phase   " + result.phase,
     result.desired && "Desired release   " + result.desired,
@@ -101,6 +170,9 @@ function render(result: CliStatus) {
     result.runId && "Run   " + result.runId,
     result.fingerprint && "Public key SHA-256   " + result.fingerprint,
     result.message,
+    result.url && "Open    " + result.url,
+    ...(result.files ?? []).map((f) => "  " + f),
+    result.digest && "Review SHA-256   " + result.digest,
     ...(result.changes ?? []).map((line) => "  " + line),
     ...result.blockers.map((line) => "Blocked   " + line),
     result.nextCommand && "Next   " + result.nextCommand,

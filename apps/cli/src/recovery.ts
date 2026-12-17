@@ -1,7 +1,9 @@
 import { GetObjectCommand, ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
 import { openObjectKey, publicKeyForSeed, sha256Hex } from "../../../packages/crypto/src/index.ts";
 import { createHash, randomUUID } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, realpathSync } from "node:fs";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { spawnSync } from "node:child_process";
 import { link, open, unlink } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
@@ -236,8 +238,8 @@ export async function recover(
   client: S3Client,
   bucket: string,
   proof: Proof,
-  seedPath: string,
-  out: string,
+  seedPath: string | (() => Promise<string>),
+  out: string | ((bytes: Buffer) => void),
   maxBodyBytes = defaultMaxBody,
 ) {
   if (
@@ -246,7 +248,7 @@ export async function recover(
     maxBodyBytes > Number.MAX_SAFE_INTEGER - serialGrowth
   )
     throw new RecoveryError("Supply a positive integer for --max-body-bytes.");
-  const seed = await readSeed(seedPath);
+  const seed = typeof seedPath === "string" ? await readSeed(seedPath) : await seedPath();
   async function* get(key: string, max: number, ssecKey?: Uint8Array) {
     const response = await client.send(
       new GetObjectCommand({
@@ -402,7 +404,17 @@ export async function recover(
       );
     if (sha256 !== head.sha256)
       throw new RecoveryError("State envelope conflicts with the proven head.");
-    await save(out, verifiedState(get(head.key, size, ssecKey), head));
+    const stream = verifiedState(get(head.key, size, ssecKey), head);
+    if (typeof out === "string") await save(out, stream);
+    else {
+      // Never release bytes until the final marker and payload checks pass.
+      const payload = await buffer(Readable.from(stream));
+      try {
+        out(payload);
+      } finally {
+        payload.fill(0);
+      }
+    }
   } finally {
     ssecKey.fill(0);
   }
@@ -421,6 +433,8 @@ function parseRecovery(args: string[]) {
     tokens: true,
     allowPositionals: true,
     options: {
+      installation: { type: "string" },
+      "destination-helper": { type: "string" },
       "account-id": { type: "string" },
       bucket: { type: "string" },
       "workspace-id": { type: "string" },
@@ -447,15 +461,63 @@ export async function pullState(args: string[]) {
   if (new Set(flags).size !== flags.length) throw new RecoveryUsageError(usage);
   if (values.help) return usage;
   const {
-    "account-id": account,
-    bucket,
+    installation,
+    "destination-helper": helper,
     "workspace-id": workspace,
     "version-id": id,
     sha256,
-    "pq-seed-file": seedPath,
+
     "max-body-bytes": limit,
-    out,
   } = values;
+  let account = values["account-id"];
+  let bucket = values.bucket;
+  let seedPath: string | undefined | (() => Promise<string>) = values["pq-seed-file"];
+  let out: string | undefined | ((bytes: Buffer) => void) = values.out;
+  if (installation !== undefined || helper !== undefined) {
+    if (
+      !installation ||
+      !helper ||
+      !isAbsolute(helper) ||
+      account !== undefined ||
+      bucket !== undefined ||
+      out !== undefined ||
+      seedPath !== undefined
+    )
+      throw new RecoveryUsageError(usage);
+    const { readInstallation } = await import("../../../tools/bootstrap/scaffold.ts");
+    const { recoverSeed } = await import("../../../tools/bootstrap/vault.ts");
+    const root = realpathSync(resolve(installation));
+    const binary = realpathSync(helper);
+    if (!relative(root, binary).startsWith(".." + (process.platform === "win32" ? "\\" : "/")))
+      throw new RecoveryError(
+        "Choose a trusted destination helper outside the installation directory.",
+      );
+    const config = readInstallation(root);
+    const fingerprint = config.cloud?.fingerprint;
+    if (!config.cloud?.account || !fingerprint || config.recovery === "cloudflare-only")
+      throw new RecoveryError("This directory has no independent recovery key reference.");
+    account = config.cloud.account;
+    bucket = config.prefix + "-state";
+    seedPath = () => recoverSeed(config, fingerprint, root);
+    out = (payload) => {
+      const env = Object.fromEntries(
+        Object.entries(process.env).filter(
+          ([k]) => k === "PATH" || k === "HOME" || k.startsWith("TERROIR_DESTINATION_"),
+        ),
+      );
+      const child = spawnSync(binary, [], {
+        env,
+        cwd: dirname(binary),
+        input: payload,
+        stdio: ["pipe", "ignore", "ignore"],
+        timeout: 120000,
+      });
+      if (child.error || child.status !== 0)
+        throw new RecoveryError(
+          "The destination helper did not confirm storage. Inspect the remote destination before retrying.",
+        );
+    };
+  }
   if (
     positionals.length !== 1 ||
     positionals[0] !== "pull-state" ||
@@ -504,7 +566,9 @@ export async function pullState(args: string[]) {
       out,
       limit ? Number(limit) : defaultMaxBody,
     );
-    return recoveryComplete;
+    return helper
+      ? "Delivered verified state to the destination helper. Keep writers fenced during repair."
+      : recoveryComplete;
   } finally {
     client.destroy();
   }

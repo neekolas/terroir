@@ -85,7 +85,7 @@ Both plan modes (`plan`, `speculative-plan`) produce a speculative configuration
 
 The merge job requests **queue only**. Review the linked plan and confirm that exact run in Terroir. Only for an ordinary, protected merge with explicit automation approval, change the merge rule to `apply` and set `auto-approve: "true"` to confirm automatically. A destroy always needs `apply`.
 
-**Bootstrap** uses a separate repository and workspace. Use only the protected push trigger and `propose` job above, with the bootstrap repository, IDs, workflow, workspace and exact queue grant. Disable speculative runs, PR trust, auto-apply and unattended triggers. Only an organization owner can confirm after reviewing the linked plan. Anyone who can run merged plan code can read write credentials in bootstrap state. Protect the merge before planning. Keep deployment credentials out of the runner.
+**Bootstrap** uses a separate repository and workspace. Use only the protected push trigger and `propose` job above, with the bootstrap repository, IDs, workflow, workspace and exact queue grant. Disable speculative runs, PR trust, auto-apply and unattended triggers. Only an organization owner can confirm after reviewing the linked plan. Merged plan code can read bootstrap state and use the run’s temporary management credentials. Protect the merge before planning. Keep deployment credentials out of the runner.
 
 ## Read the result
 

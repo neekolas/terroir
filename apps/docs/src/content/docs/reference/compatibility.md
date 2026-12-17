@@ -50,6 +50,10 @@ One [provider assertion](https://github.com/hashicorp/terraform-provider-tfe/blo
 
 Two Terraform scenarios timed out waiting for an older tag migration prompt and plaintext variable overrides. Separate CLI checks verified the migrated state and final values. A tags-to-name case also failed once at workspace creation and passed on eight subsequent runs. Its initial failure remains unexplained.
 
+## What ran locally
+
+The new installer ran against a local service with Terraform 1.17.3. The first organization plan waited for owner approval, published state and passed a second plan with no proposed changes. Repeating the install left it managed. A separate approved run added a second workspace. The first refresh of a new workspace reported differences in the optional `trigger_patterns` and `trigger_prefixes` fields with no proposed changes.
+
 ## What ran on Cloudflare
 
 An isolated deployment at `1423f2a` imported the organization and created the 19 resources in the [example](/start/organization/). A temporary service team could run Terraform in `api-dev` only. Stock Terraform completed remote plans, interactive apply, destroy and an apply with a pinned provider. A scheduled drift check left the state unchanged. Two states recovered after shutdown matched the original bytes and produced clean local plans.

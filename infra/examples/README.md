@@ -1,10 +1,8 @@
 # Build a small organization
 
-Start with the [installed root](../bootstrap/README.md#provision-the-service). The service creates one organization at startup. The first organization apply [imports it](../bootstrap/org.tf) as `tfe_organization.this`. Projects, teams and variable sets each reference `tfe_organization.this.name`. Each workspace names its organization and references its project by ID.
+Choose `--starter small-org` during [initialization](../../apps/docs/src/content/docs/start/install.md) to copy [small-org.tf.example](small-org.tf.example) to `platform/workspaces.tf`. Edit it before running `install`. Keep `local.bootstrap_github` empty until the first apply and verification finish.
 
-After checking the domain, just before running `npx @terroir-infra/cli@0.0.1 org "$platform"`, replace the initial [workspaces.tf](../bootstrap/workspaces.tf) with [small-org.tf.example](small-org.tf.example). Preserve any custom edits. Keep `local.bootstrap_github` empty through migration and verification.
-
-Keep the generated `org.tf` in place. The installer activates it when it runs `org`. Expect one import and 19 creates, including the four reserved bootstrap resources. To start with just the platform, leave `workspaces.tf` unchanged and expect one import and four creates. You can add other `.tf` files later.
+The first plan imports the existing organization as `tfe_organization.this`. The service creates and manages the reserved workspace. Keep the generated `org.tf` intact. For an existing organization, merge the resources you need into your Terraform and run `npx @terroir-infra/cli@0.0.1 apply ./platform`. Review the plan as the owner.
 
 ## Follow the references
 
@@ -16,7 +14,7 @@ Keep the generated `org.tf` in place. The installer activates it when it runs `o
 | `tfe_workspace.api_prod.id` | Grant the team read access with `tfe_team_access` or identify a run trigger destination.    |
 | `tfe_team.developers.id`           | Use the same team for multiple grants. Membership is independent of the grants.             |
 
-Declare a `tfe_workspace` for each root and a `tfe_workspace_settings` for its execution and sharing policy. Reference the resource directly, for example `workspace_id = tfe_workspace.api_prod.id`. Keep the reserved bootstrap workspace in [org.tf](../bootstrap/org.tf).
+Declare a `tfe_workspace` for each root and a `tfe_workspace_settings` for its execution and sharing policy. Reference the resource directly, for example `workspace_id = tfe_workspace.api_prod.id`. The generated `org.tf` looks up the reserved workspace.
 
 The example pins Terraform 1.17.3, remote execution, manual approval and private state. Set `working_directory` relative to the uploaded repository, or omit it for a root-level configuration. The production workspace checks for drift daily at 06:00 UTC.
 

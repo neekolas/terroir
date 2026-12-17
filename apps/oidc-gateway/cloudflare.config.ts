@@ -1,5 +1,5 @@
 import { version } from "../../tools/release/runtime-version.ts";
-import { gatewayConfig } from "../../tools/bootstrap/deploy-config.ts";
+import { gatewayConfig } from "../../tools/bootstrap/deploy-gateway-config.ts";
 import { defineConfig } from "cf/config";
 import { deployment } from "./build.ts";
 
