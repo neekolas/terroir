@@ -351,15 +351,12 @@ export function registerRunner(app: App) {
       // The image, Terraform binary and providers can all take time to load.
       if (
         !(await livePhase(c.env, workspaceId, runId, phase, receiptId)) ||
-        (await gatewayRevision(c.env, workspaceId)) !== inputs.gatewayRevision
+        grant.gatewayRevision !== inputs.gatewayRevision ||
+        (phase === "plan" && (await gatewayRevision(c.env, workspaceId)) !== inputs.gatewayRevision)
       )
         fail(403, "Phase authorization changed");
-      if (
-        grant.bootstrap &&
-        phase === "apply" &&
-        !(await run(c.env, runId).activateManagement(receiptId))
-      )
-        fail(403, "Bootstrap apply is no longer active");
+      if (phase === "apply" && !(await run(c.env, runId).preflightApply(receiptId)))
+        fail(403, "The approved plan is stale or the apply is no longer active");
       return new Response(null, { status: 204 });
     }
     if (request.method === "POST" && kind === "logs") {

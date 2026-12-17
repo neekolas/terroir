@@ -415,7 +415,11 @@ export async function phase(
     if (protectedLog) await io.log(protectedLog.success(result), true);
     result.exitCode = 0;
   } catch {
-    result.error = signal.aborted ? "Runner stopped" : "Runner failed during " + stage;
+    result.error = signal.aborted
+      ? "Runner stopped"
+      : stage === "phase authorization"
+        ? "Could not verify the current inputs and permissions. Check the workspace and queue a fresh plan."
+        : "Runner failed during " + stage;
     await io.log(result.error + "\n", true).catch(() => {});
   } finally {
     if (io.logsIncomplete) result.logsIncomplete = true;

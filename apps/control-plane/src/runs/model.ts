@@ -141,7 +141,6 @@ export async function authorizeExecutor(env: Env, token: string) {
     phase: grant.phase,
     receiptId: grant.receiptId,
     gatewayRevision: active.pins.gateway,
-    bootstrap: active.bootstrap,
   };
 }
 

@@ -247,19 +247,23 @@ export class RunDO extends DurableObject<Env> {
       this.save(fresh);
     }
   }
-  activateManagement(receiptId: string) {
+  async preflightApply(receiptId: string) {
+    // Providers may take minutes to initialize. Recheck the saved plan's
+    // inputs before Terraform starts, then observe any concurrent stop.
+    const prior = this.current();
+    if (prior.apply.id !== receiptId || !(await checkPins(this.env, prior, "apply"))) return false;
     const r = this.current();
     if (
-      !r.bootstrap ||
       r.phase !== "apply" ||
       r.status !== "applying" ||
       r.stop ||
+      Date.now() >= executionDeadline(r) ||
       r.apply.id !== receiptId ||
       !r.apply.sent ||
       r.apply.result
     )
       return false;
-    if (!r.apply.managementReady) {
+    if (r.bootstrap && !r.apply.managementReady) {
       r.apply.managementReady = true;
       this.save(r);
     }
