@@ -23,7 +23,7 @@ output "gateway_manifest" {
       workspaceId = tfe_workspace.tenant[g.workspace].id
       projectId   = tfe_project.project[var.workspaces[g.workspace].project].id
       phase       = g.phase
-      audience    = "terroir:${var.organization}:${var.workspaces[g.workspace].project}:${g.workspace}:${g.phase}"
+      audience    = "terroir:${var.organization}:${replace(var.workspaces[g.workspace].project, " ", ".")}:${g.workspace}:${g.phase}"
       aws         = g.aws
       gcp         = g.gcp
     }]

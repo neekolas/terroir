@@ -16,8 +16,12 @@ variable "projects" {
   type    = map(object({ description = optional(string, "") }))
   default = {}
   validation {
-    condition     = !contains(keys(var.projects), "platform-bootstrap")
-    error_message = "The platform-bootstrap project is reserved."
+    # Dots are reserved for spaces in gateway audiences.
+    condition = alltrue([for project in keys(var.projects) :
+      project != "platform-bootstrap" && trimspace(project) == project &&
+      can(regex("^[A-Za-z0-9 _-]{1,100}$", project))
+    ])
+    error_message = "Use a valid project name. The platform-bootstrap project is reserved."
   }
 }
 
@@ -78,13 +82,14 @@ resource "tfe_workspace" "tenant" {
   project_id        = tfe_project.project[each.value.project].id
   terraform_version = "1.17.3"
   working_directory = each.value.directory
-  auto_apply        = each.value.auto_apply
 }
 
 resource "tfe_workspace_settings" "tenant" {
   for_each            = var.workspaces
   workspace_id        = tfe_workspace.tenant[each.key].id
   execution_mode      = each.value.execution_mode
+  auto_apply          = each.value.auto_apply
+  assessments_enabled = each.value.cron != null
   global_remote_state = false
 }
 
@@ -96,12 +101,19 @@ resource "tfe_run_trigger" "tenant" {
   workspace_id  = tfe_workspace.tenant[each.value.to].id
 }
 
+# The settings provider writes assessments-enabled even on an unrelated edit.
+# Keep a single desired value and finish its PATCH before applying the cron.
 resource "restapi_object" "schedule" {
   for_each    = { for k, w in var.workspaces : k => w if w.cron != null }
   path        = "/api/v1/admin/schedules"
-  object_id   = tfe_workspace.tenant[each.key].id
-  create_path = "/api/v1/admin/schedules/${tfe_workspace.tenant[each.key].id}"
-  data        = jsonencode({ enabled = true, cron = each.value.cron, paused = false })
+  object_id   = tfe_workspace_settings.tenant[each.key].workspace_id
+  create_path = "/api/v1/admin/schedules/${tfe_workspace_settings.tenant[each.key].workspace_id}"
+  data        = jsonencode({ enabled = true, cron = each.value.cron })
+  # DELETE would also clear any independent scheduled runs.
+  destroy_method = "PUT"
+  destroy_data   = jsonencode({ enabled = false, cron = "0 3 * * *" })
+  # Preserve automatic pauses, operational status and separate scheduled runs.
+  ignore_changes_to = ["id", "name", "failures", "lastCheckedAt", "status", "runId", "paused", "scheduledCron", "autoApply"]
 }
 
 output "workspace_ids" {
