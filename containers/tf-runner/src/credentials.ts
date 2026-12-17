@@ -9,6 +9,7 @@ export async function credentials(
 ) {
   const { providers, token, runId, origin } = command;
   if (!providers.aws && !providers.gcp) return () => {};
+  const phase = new AbortController();
   const auth = randomBytes(32).toString("hex");
   const base = "/computeMetadata/v1/";
   const account = "instance/service-accounts/default/";
@@ -45,7 +46,7 @@ export async function credentials(
         {
           method: "POST",
           redirect: "error",
-          signal: AbortSignal.timeout(20_000),
+          signal: AbortSignal.any([phase.signal, AbortSignal.timeout(20_000)]),
           headers: {
             authorization: "Bearer " + token,
             "x-terroir-run": runId,
@@ -53,8 +54,12 @@ export async function credentials(
           },
         },
       );
-      if (!response.ok) return res.writeHead(403).end();
+      if (!response.ok) {
+        await response.body?.cancel();
+        return res.writeHead(403).end();
+      }
       const data = (await response.json()) as Record<string, string | number>;
+      phase.signal.throwIfAborted();
       if (!aws && data.serviceAccount !== email) return res.writeHead(403).end();
       const keys = aws
         ? ["AccessKeyId", "SecretAccessKey", "Token", "Expiration"]
@@ -83,6 +88,8 @@ export async function credentials(
   }
   if (email) env.GCE_METADATA_HOST = host;
   return () => {
+    // Closing the listener alone leaves in-flight gateway requests alive.
+    phase.abort();
     server.close();
     server.closeAllConnections();
   };
