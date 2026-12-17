@@ -384,7 +384,10 @@ export function RunDetail({ workspace, id }: { workspace: Resource; id: string }
                       title={"Apply changes to " + workspace.attributes.name + "?"}
                       confirm={a["is-destroy"] ? workspace.attributes.name : undefined}
                       submit={(form) =>
-                        api(base + "apply", "POST", { comment: text(form, "comment") })
+                        api(base + "apply", "POST", {
+                          comment: text(form, "comment"),
+                          ...(form.has("manageTokens") && { "manage-tokens": true }),
+                        })
                       }
                     >
                       <code>{id}</code>
@@ -393,6 +396,15 @@ export function RunDetail({ workspace, id }: { workspace: Resource; id: string }
                         Review this plan before approving. Applying changes can destroy resources.
                       </p>
                       {deadline && <p>Decide by {when(deadline)}.</p>}
+                      {a.permissions?.["can-delegate-token-management"] && (
+                        <>
+                          <CheckBox
+                            name="manageTokens"
+                            label="Allow this apply to manage team and organization tokens"
+                          />
+                          <p>Enable only for token changes. Terraform saves new tokens in state.</p>
+                        </>
+                      )}
                       <Field
                         label={commentRequired ? "Approval comment" : "Approval comment (optional)"}
                         name="comment"

@@ -17,6 +17,7 @@ export interface Principal {
   tokenId?: string;
   workspaceId?: string;
   scope?: string;
+  manageTokens?: boolean;
 }
 export interface Env {
   DB: D1Database;

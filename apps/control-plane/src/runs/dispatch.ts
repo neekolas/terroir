@@ -27,7 +27,9 @@ export async function checkPins(env: Env, r: RunRecord, phase: Phase): Promise<P
       if (
         !r.confirmedBy ||
         !acceptsCaller(r, r.confirmedBy) ||
-        !(await canContinue(env, r.confirmedBy, r.bootstrap ? "owner" : "apply", ws.id))
+        !(await canContinue(env, r.confirmedBy, r.bootstrap ? "owner" : "apply", ws.id)) ||
+        (r.manageTokens &&
+          (!r.bootstrap || !(await canContinue(env, r.confirmedBy, "tokens", ws.id))))
       )
         return null;
     }

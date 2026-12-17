@@ -231,6 +231,7 @@ async function resolveToken(env: Env, token: Token): Promise<Principal | null> {
       name: "Bootstrap " + phase,
       workspaceId,
       scope: phase,
+      manageTokens: phase === "apply" && metadata.tokens === true,
       owner: false,
     };
   }
@@ -397,7 +398,8 @@ export async function issueManagement(
   runId: string,
   phase: "plan" | "apply",
   receiptId: string,
-  timeoutMinutes = phase === "plan" ? 60 : 120,
+  timeoutMinutes: number,
+  manageTokens: boolean,
 ) {
   const session = db(env);
   const workspace = await session
@@ -420,6 +422,7 @@ export async function issueManagement(
       workspaceId,
       runId,
       phase,
+      tokens: phase === "apply" && manageTokens,
     },
   );
   await issued.insert.run();

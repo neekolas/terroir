@@ -56,6 +56,8 @@ export interface RunRecord extends RunState {
     published?: boolean;
   }[];
   confirmedBy?: Principal;
+  // Optional on existing records. Each new approval starts without this scope.
+  manageTokens?: boolean;
   automation?: "drift" | "scheduled" | "trigger";
   triggerRevision?: number;
   bootstrap: boolean;

@@ -101,13 +101,13 @@ function effective(
   if (p.kind === "management") {
     if (p.scope === "plan")
       return new Set(["read", "variables:read", "variable-sets:read", "settings"]);
-    return new Set([
+    if (p.scope !== "apply") return new Set();
+    const permitted = new Set<Capability>([
       "read",
       "variables:read",
       "variables",
       "owner",
       "settings",
-      "tokens",
       "read-access",
       "delete-project",
       "delete-workspace",
@@ -119,6 +119,8 @@ function effective(
       "admin",
       "create-workspaces",
     ]);
+    if (p.manageTokens) permitted.add("tokens");
+    return permitted;
   }
   if (p.kind === "boot") {
     const permitted = new Set<Capability>([...admin, "owner", "manage-teams"]);

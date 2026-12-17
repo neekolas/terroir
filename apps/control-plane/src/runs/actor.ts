@@ -141,9 +141,10 @@ export class RunDO extends DurableObject<Env> {
     kv.put("indexed", true);
     kv.delete("index-attempt");
   }
-  async confirm(actor: Principal, reason?: string) {
+  async confirm(actor: Principal, reason?: string, manageTokens = false) {
     const r = this.current();
     if (
+      (manageTokens && (!r.bootstrap || actor.kind !== "user" || !actor.owner)) ||
       !acceptsCaller(r, actor) ||
       !tryTransition(r, {
         type: "approve",
@@ -154,6 +155,7 @@ export class RunDO extends DurableObject<Env> {
     )
       return false;
     r.confirmedBy = actor;
+    if (r.bootstrap) r.manageTokens = manageTokens;
     (r.decisions ??= []).push({ actor, action: "confirmed", reason });
     this.save(r);
     await this.wake(30_000);
@@ -208,6 +210,7 @@ export class RunDO extends DurableObject<Env> {
         workspaceId: r.workspaceId,
         receiptId: pending.action === "confirmed" ? r.apply.id : r[r.phase].id,
         reason: pending.reason,
+        manageTokens: pending.action === "confirmed" ? r.manageTokens : undefined,
       });
       const fresh = this.current();
       fresh.decisions!.find((d) => d.action === pending.action)!.published = true;
@@ -341,7 +344,15 @@ export class RunDO extends DurableObject<Env> {
       active[phase].dispatchedAt = Date.now();
       this.save(active);
       const managementToken = r.bootstrap
-        ? await issueManagement(this.env, r.workspaceId, runId, phase, receiptId, timeoutMinutes)
+        ? await issueManagement(
+            this.env,
+            r.workspaceId,
+            runId,
+            phase,
+            receiptId,
+            timeoutMinutes,
+            r.manageTokens === true,
+          )
         : undefined;
       const policy = await store.executionPolicy(runId, phase, receiptId);
       if (!policy || this.current().stop) {

@@ -11,6 +11,7 @@ import { checkPins } from "./runs/dispatch";
 import {
   acceptsCaller,
   authorize,
+  bool,
   configuration,
   getRun,
   sha256,
@@ -89,19 +90,15 @@ async function retry(c: Ctx, r: RunRecord) {
   return present(c, next, 201);
 }
 
-async function actionReason(c: Ctx) {
-  if (!c.req.raw.body) return;
-  const text = await c.req.text();
-  if (!text.trim()) return;
-  const body = JSON.parse(text) as {
-    reason?: unknown;
-    comment?: unknown;
+async function actionOptions(c: Ctx) {
+  const text = (await c.req.text()).trim();
+  const body = (text ? JSON.parse(text) : {}) as Row & {
     data?: { attributes?: { comment?: unknown } };
   };
   const reason = body?.reason ?? body?.comment ?? body?.data?.attributes?.comment;
-  if (reason === undefined) return;
-  if (typeof reason !== "string" || reason.length > 2048) fail(422, "Invalid action reason");
-  return reason.trim() || undefined;
+  if (reason !== undefined && (typeof reason !== "string" || reason.length > 2048))
+    fail(422, "Invalid action reason");
+  return { reason: reason?.trim() || undefined, manageTokens: bool(body ?? {}, "manage-tokens") };
 }
 
 export function registerRuns(app: App) {
@@ -167,7 +164,12 @@ export function registerRuns(app: App) {
     await requirePermission(c, "runs:read", r.workspaceId);
     if (!acceptsCaller(r, p)) fail(403, "This workflow did not create the run");
     if (action === "retry") return retry(c, r);
-    const reason = await actionReason(c);
+    const { reason, manageTokens } = await actionOptions(c);
+    if (manageTokens) {
+      if (action !== "apply" || !r.bootstrap)
+        fail(422, "Only bootstrap approvals can delegate token management");
+      await requirePermission(c, "tokens", r.workspaceId);
+    }
     let ok;
     if (action === "apply" || action === "discard") {
       await requirePermission(c, r.bootstrap ? "owner" : "apply", r.workspaceId);
@@ -175,9 +177,12 @@ export function registerRuns(app: App) {
       if (action === "apply") {
         if (c.env.REQUIRE_APPROVAL_COMMENT === "true" && !reason)
           fail(422, "An approval comment is required.");
-        if (!waiting(r) || !(await checkPins(c.env, { ...r, confirmedBy: p }, "apply")))
+        if (
+          !waiting(r) ||
+          !(await checkPins(c.env, { ...r, confirmedBy: p, manageTokens }, "apply"))
+        )
           fail(409, "Plan is stale or unavailable. Queue a fresh plan.");
-        ok = await actor.confirm(p, reason);
+        ok = await actor.confirm(p, reason, manageTokens);
       } else ok = await actor.cancel("discarded", p, reason);
     } else if (action === "cancel") {
       await requirePermission(c, r.planOnly ? "plan" : "queue", r.workspaceId);

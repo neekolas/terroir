@@ -82,6 +82,7 @@ export async function resource(
         r.status === "canceled" || r.status === "force_canceled" ? r.status : undefined,
       "status-timestamps": r.timestamps,
       "trigger-reason": r.automation ?? "manual",
+      "manage-tokens": r.manageTokens,
       error: r.error,
       recovery:
         recovery?.receiptId === r.recovery?.receiptId && recovery
@@ -91,6 +92,7 @@ export async function resource(
             : null,
       permissions: {
         "can-apply": canApprove,
+        "can-delegate-token-management": r.bootstrap && canApprove && rights.has("tokens"),
         "can-recover":
           rights.has(r.bootstrap ? "owner" : "admin") && (!r.bootstrap || p.kind === "user"),
         "can-cancel": canCancel,

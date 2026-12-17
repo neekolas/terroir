@@ -43,6 +43,7 @@ export async function audit(
     "provider",
     "expiresAt",
     "reason",
+    "manageTokens",
     "headId",
     "status",
     "method",
