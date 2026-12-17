@@ -166,6 +166,7 @@ export function registerBackend(app: App) {
           workspaceId: ws,
           actor,
           receiptId,
+          checkpoint: evidence,
           runId,
           lockId,
           expectedGeneration,

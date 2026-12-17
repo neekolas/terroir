@@ -168,7 +168,11 @@ async function signedUpload(c: Ctx, id: string, aux: boolean) {
     await withUpload(c.env, ws, c.req.raw, "state", async (file) =>
       replay(c.env, ws, id, actor, (await file.evidence()).sha256),
     );
-  return new Response(null, { status: 200 });
+  // An identical retry can acknowledge an older version. Preserve go-tfe's
+  // empty success response and distinguish it from the current head.
+  const headers = new Headers();
+  if (!aux) headers.set("X-Terroir-State-Current", String((await stub.head())?.id === id));
+  return new Response(null, { status: 200, headers });
 }
 
 async function download(

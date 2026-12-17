@@ -21,9 +21,10 @@ export type Reservation = Pick<
   "workspaceId" | "actor" | "serial" | "lineage" | "md5" | "outputsHash" | "force" | "runId"
 > &
   (
-    | { receiptId: null; expectedGeneration: string; maintenance?: never }
+    | { receiptId: null; expectedGeneration: string; maintenance?: never; checkpoint?: never }
     | {
         receiptId: string;
+        checkpoint: Evidence;
         expectedGeneration: string;
         expectedHeadId: string | null;
         lockId: string;
@@ -31,12 +32,17 @@ export type Reservation = Pick<
       }
     | {
         receiptId: null;
+        checkpoint?: never;
         maintenance: { expectedHeadId: string | null; adoptReceiptId: string | null };
       }
   );
 type AbortedUpload = Pick<StateHead, "workspaceId" | "id" | "sha256">;
 const TTL = 900_000;
 const pending = (id: string) => "pending:" + id;
+const displaced = (id: string) => "displaced:" + id;
+// Released with the receipt's other recovery references. A retried POST
+// for displaced bytes may finish staging, but can never compete again.
+const displacedKey = (receipt: string, sha256: string) => `recovery:${receipt}:displaced:${sha256}`;
 const outbox = (id: string) => "outbox:" + id;
 const refused = "state:refused";
 const publishing = "state:publishing";
@@ -192,6 +198,8 @@ export class WorkspaceDO extends Admission {
     await this.arm();
     return this.tx(() => {
       if (!this.canStage(actor.id, receiptId)) return null;
+      const old = this.kv.get<string | null>(displacedKey(receiptId, evidence.sha256));
+      if (old) return this.kv.get<WritingTicket>(displaced(old)) ?? { publishedId: old };
       const staged = this.kv.get<string>(`recovery:${receiptId}:${evidence.sha256}`);
       if (staged) return { publishedId: staged };
       for (const [, prior] of this.kv.list<Ticket>({ prefix: "pending:" })) {
@@ -224,6 +232,33 @@ export class WorkspaceDO extends Admission {
       this.kv.put(pending(ticket.id), ticket);
       return ticket;
     });
+  }
+  private displace(prior: Ticket, next: Ticket) {
+    // Only validated bytes from the same live apply can prove progress.
+    // Manual uploads and declarations without a body remain exclusive.
+    if (
+      !next.receiptId ||
+      next.force ||
+      !next.writing ||
+      !prior.writing ||
+      prior.receiptId !== next.receiptId ||
+      prior.expectedHeadId !== next.expectedHeadId ||
+      prior.writing.lineage !== next.writing.lineage ||
+      prior.writing.serial >= next.writing.serial ||
+      rejection(next, next.writing, this.current)
+    )
+      return false;
+    // Fence the old writer in the same transaction as its replacement.
+    // Late bytes can still be staged. An absent body gets the usual
+    // abort grace period. Keep this backlog off the reservation path.
+    this.kv.delete(pending(prior.id));
+    this.kv.put(displaced(prior.id), {
+      ...prior,
+      recoveryOnly: true,
+      expires: Date.now(),
+    } satisfies WritingTicket);
+    this.kv.put(displacedKey(next.receiptId, prior.writing.sha256), prior.id);
+    return true;
   }
   async reserve(input: Reservation): Promise<Ticket | null> {
     // Arm recovery before making a reservation visible. It survives eviction
@@ -259,7 +294,8 @@ export class WorkspaceDO extends Admission {
           input.receiptId !== null &&
           (!this.liveReceipt(input.receiptId, "apply") ||
             lock.info?.ID !== input.lockId ||
-            input.expectedHeadId !== (this.current?.id ?? null))
+            input.expectedHeadId !== (this.current?.id ?? null) ||
+            this.kv.get(displacedKey(input.receiptId, input.checkpoint.sha256)) !== undefined)
         )
           return null;
         const request = declaration(input);
@@ -269,15 +305,10 @@ export class WorkspaceDO extends Admission {
             : this.sql
                 .exec<{ id: string }>("SELECT id FROM state_requests WHERE declaration=?", request)
                 .toArray()[0];
-        if (!previous) {
-          for (const [, ticket] of this.kv.list<Ticket>({ prefix: "pending:" })) {
-            if (ticket.generation !== lock.generation || ticket.expires <= Date.now()) continue;
-            return declaration(ticket) === request ? ticket : null;
-          }
-        }
+        const { checkpoint, ...fields } = input;
         const ticket: Ticket = {
-          ...input,
-          state: "pending",
+          ...fields,
+          ...(checkpoint ? { state: "writing", writing: checkpoint } : { state: "pending" }),
           id: previous?.id ?? id("sv-" + input.workspaceId),
           generation: lock.generation,
           expectedHeadId: this.current?.id ?? null,
@@ -286,7 +317,14 @@ export class WorkspaceDO extends Admission {
           adoptReceiptId: input.maintenance?.adoptReceiptId,
         };
         // A repeat gets no pending row, so it cannot call finalize again.
-        if (!previous) this.kv.put(pending(ticket.id), ticket);
+        if (previous) return ticket;
+        for (const [, prior] of this.kv.list<Ticket>({ prefix: "pending:" })) {
+          if (prior.generation !== lock.generation || prior.expires <= Date.now()) continue;
+          if (declaration(prior) === request) return prior;
+          if (!this.displace(prior, ticket)) return null;
+          break;
+        }
+        this.kv.put(pending(ticket.id), ticket);
         return ticket;
       });
     // Restores acquire their own writer lock. Normal uploads already hold one.
@@ -295,7 +333,11 @@ export class WorkspaceDO extends Admission {
       : reserve();
   }
   ticket(stateId: string) {
-    return this.kv.get<Ticket>(pending(stateId)) ?? null;
+    return (
+      this.kv.get<Ticket>(pending(stateId)) ??
+      this.kv.get<WritingTicket>(displaced(stateId)) ??
+      null
+    );
   }
   beginWrite(stateId: string, evidence: Evidence, actor: Principal) {
     return this.tx(() => {
@@ -323,8 +365,10 @@ export class WorkspaceDO extends Admission {
     const lock = this.holder;
     const current = this.current;
     const recovery = this.recovery();
+    const wasDisplaced = ticket.recoveryOnly && this.kv.delete(displaced(id));
     let failure: string | null;
-    if (ticket.recoveryOnly) failure = recoveryFailure;
+    if (wasDisplaced) failure = "Superseded by a newer checkpoint";
+    else if (ticket.recoveryOnly) failure = recoveryFailure;
     else if (decision === "expired") failure = "Upload expired";
     else if (decision === "revoked") failure = "Write authorization revoked";
     else if (
@@ -373,7 +417,7 @@ export class WorkspaceDO extends Admission {
       if (recovery) this.resolveRecovery();
       this.kv.put(publishing, id);
     }
-    if (ticket.recoveryOnly && receiptId && this.canStage(actor.id, receiptId))
+    if (ticket.recoveryOnly && !wasDisplaced && receiptId && this.canStage(actor.id, receiptId))
       this.kv.put(`recovery:${receiptId}:${evidence.sha256}`, id);
     this.kv.put(outbox(id), head);
     this.kv.delete(pending(id));
@@ -513,6 +557,12 @@ export class WorkspaceDO extends Admission {
       const latest = this.ticket(ticket.id);
       if (!latest?.writing || latest.expires + TTL > Date.now()) return;
       this.kv.delete(pending(latest.id));
+      if (this.kv.delete(displaced(latest.id)) && latest.receiptId) {
+        const key = displacedKey(latest.receiptId, latest.writing.sha256);
+        // Both uploads might have failed. Until the receipt closes, an
+        // identical POST can only stage fresh evidence for the older one.
+        if (this.kv.get(key) === latest.id) this.kv.put(key, null);
+      }
       this.kv.put("abort:" + latest.id, {
         workspaceId: latest.workspaceId,
         id: latest.id,
@@ -549,6 +599,7 @@ export class WorkspaceDO extends Admission {
       await this.publish(head).catch(() => console.warn("State publication deferred"));
     }
     await this.visitPage<Ticket>("pending:", (_, ticket) => this.expire(ticket));
+    await this.visitPage<WritingTicket>("displaced:", (_, ticket) => this.expire(ticket));
     await this.visitPage<StateHead>("outbox:", async (_, item) => {
       if (item.id !== current) await this.publish(item);
     });
@@ -572,7 +623,7 @@ export class WorkspaceDO extends Admission {
       this.kv.delete(key);
     });
     if (
-      !["aux-failure:", "scratch:", "abort:", "outbox:", "pending:"].some(
+      !["aux-failure:", "scratch:", "abort:", "outbox:", "pending:", "displaced:"].some(
         (prefix) => [...this.kv.list({ prefix, limit: 1 })].length,
       )
     )

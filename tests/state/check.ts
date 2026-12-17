@@ -45,7 +45,7 @@ type Ticket = {
   serial: number;
   force: boolean;
   body: string;
-  put: (status: number, changed?: boolean) => Promise<unknown>;
+  put: (status: number, changed?: boolean) => Promise<string | null>;
 };
 const digest = (algorithm: string, body: string) =>
   createHash(algorithm).update(body).digest("hex");
@@ -108,7 +108,11 @@ async function history(commands: Command[]) {
       serial,
       force,
       body,
-      put: (status, changed) => request(url, "PUT", status, changed ? body + " " : body),
+      put: async (status, changed) => {
+        const response = await exchange(url, "PUT", status, changed ? body + " " : body);
+        await response.body?.cancel();
+        return response.headers.get("X-Terroir-State-Current");
+      },
     });
   }
 
@@ -120,7 +124,8 @@ async function history(commands: Command[]) {
   async function deliver(ticket: Ticket) {
     const promote =
       ticket.epoch === epoch && (ticket.force || ticket.serial > (published[0]?.serial ?? -1));
-    await ticket.put(promote ? 200 : 409);
+    const current = await ticket.put(promote ? 200 : 409);
+    if (promote) assert.equal(current, "true");
     (promote ? published : staged).unshift(ticket);
     if (!promote) await ticket.put(409);
     await checkHead();
@@ -172,7 +177,10 @@ async function history(commands: Command[]) {
     await action("unlock");
     locked = false;
     await post(first, 409);
-    await first.put(200);
+    const current = published[0].id === first.id;
+    assert.equal(await first.put(200), String(current));
+    const replayed = await request("/api/v2/state-versions/" + first.id, "GET", 200);
+    assert.equal(replayed?.attributes["is-current"], current);
     await checkHead();
     for (const [route, versions] of [
       ["state-versions", published],

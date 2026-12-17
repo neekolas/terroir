@@ -201,6 +201,7 @@ export async function versionResponse(c: Ctx, v: StateHead, status = 200) {
   const data = resource(c.env, v, info.head?.id === v.id && info.markerPending);
   const auxStatus = await auxiliaryStatus(c.env, v).catch(() => "unavailable");
   Object.assign(data.attributes, {
+    "is-current": info.head?.id === v.id,
     "json-state-status": auxStatus,
     "hosted-json-state-download-url":
       auxStatus === "available" ? downloadUrl(c.env, v) + "-json" : undefined,
