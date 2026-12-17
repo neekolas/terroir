@@ -4,6 +4,8 @@ Both actions ship with Node 24 bundles. Pin the **full commit SHA** of the revie
 
 ## Establish trust first
 
+Configure [Cloudflare Access Bypass for machine routes](../docs/architecture/09-implementation-contracts.md). Terroir verifies a signed GitHub OIDC token at `/api/v1/ci/token-exchange`. The action uses the resulting short-lived bearer token for `/api/v2/*` requests. Signed uploads use only their scoped URL.
+
 Use a dedicated remote workspace. Restrict repository write access to trusted Terraform authors. Plan code can read state, input variables and credentials, run providers and send data elsewhere. Masking cannot prevent an intentional disclosure. A signed base repository ID alone cannot prove that a PR came from a trusted author. A contributor who can change a permitted workflow may bypass checks in its YAML. For untrusted contributors use separate tests with synthetic credentials and **do not configure a PR grant**. See [GitHub OIDC claims](https://docs.github.com/en/actions/reference/security/oidc) and [Terraform's code trust model](https://developer.hashicorp.com/terraform/cloud-docs/architectural-details/security-model).
 
 Merge the [CODEOWNERS example](examples/CODEOWNERS) into the infrastructure repo after granting the named reviewer teams write access. Review [example GitHub protections](examples/protections.tf) from a separate administrative Terraform root. Import any existing resources and review the plan before applying. Keep GitHub administration credentials outside Terroir jobs. Verify main protection, ownership of workflow changes, environment reviewers and branch restrictions. Keep the Terroir grant restricted to main even when the GitHub environment admits other protected branches.

@@ -19,10 +19,6 @@ inputs:
   export-tf-token:
     description: Set TF_TOKEN for this hostname in subsequent job steps
     default: "true"
-  cf-access-client-id:
-    description: Optional Cloudflare Access service token ID
-  cf-access-client-secret:
-    description: Optional Cloudflare Access service token secret
 outputs:
   token:
     description: Masked Terroir bearer token
