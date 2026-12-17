@@ -99,11 +99,11 @@ const cookieValue = cookieName + "=" + cookie;
 const login = "/local-login/" + random();
 const browser = !process.argv[2];
 function authorized(value?: string) {
-  return browser && value?.split(/;\s*/).includes(cookieValue);
+  return value?.split(/;\s*/).includes(cookieValue);
 }
 const relay = https({ cert: readFileSync(cert), key: readFileSync(privateKey) }, (req, res) => {
   if (req.headers.host !== host) return res.writeHead(421).end();
-  if (browser && req.url === login) {
+  if (req.url === login) {
     return res
       .writeHead(303, {
         "Set-Cookie": cookieValue + "; Secure; HttpOnly; SameSite=Strict; Path=/",
@@ -232,6 +232,7 @@ try {
     const child = launch(command, args, {
       ...base,
       TERROIR_ACCESS_JWT: assertion,
+      TERROIR_LOCAL_LOGIN: origin + login,
       TERROIR_TOKEN: token.data.attributes.token,
       TERROIR_BOOT_TOKEN: boot,
     });

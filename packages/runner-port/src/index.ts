@@ -45,6 +45,7 @@ export interface PhaseSpec {
 }
 
 export interface PhaseResult {
+  timing?: { startup?: number; verify?: number; init?: number; execution?: number };
   started: boolean;
   exitCode: number;
   hasChanges: boolean;

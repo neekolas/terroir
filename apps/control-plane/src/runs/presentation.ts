@@ -113,6 +113,7 @@ export async function phaseData(env: Env, r: RunRecord, p: Principal, phase: Pha
       status,
       "has-changes": !!result?.hasChanges,
       "log-read-url": log,
+      "timing-ms": result?.timing,
       "resource-additions": result?.resourceAdditions ?? 0,
       "resource-changes": result?.resourceChanges ?? 0,
       "resource-destructions": result?.resourceDestructions ?? 0,

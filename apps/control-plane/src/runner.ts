@@ -12,6 +12,7 @@ export function runner(env: Env, runId: string, phase: Phase) {
 
 interface Attempt {
   receiptId: string;
+  startup?: number;
   configKey?: string;
   savedPlan?: PhaseSpec["savedPlan"];
   relayHash?: string;
@@ -37,7 +38,7 @@ export class RunnerDO extends DurableObject<Env> {
       method: body === undefined ? "GET" : "POST",
       body,
       signal: AbortSignal.timeout(30_000),
-      redirect: "error",
+      redirect: "manual",
     };
     if (this.env.LOCAL_RUNNER_ORIGIN) {
       const { LOCAL_RUNNER_ORIGIN: origin, LOCAL_RUNNER_SECRET: secret, APP_ORIGIN } = this.env;
@@ -99,7 +100,11 @@ export class RunnerDO extends DurableObject<Env> {
     });
     await this.ctx.storage.setAlarm(Date.now() + (phase === "plan" ? 65 : 125) * 60_000);
     if (this.attempt()?.canceled) throw new Error("Phase canceled");
+    const starting = Date.now();
     const imageDigest = await this.start(spec.instance);
+    const attempt = this.attempt();
+    if (!attempt || attempt.canceled) throw new Error("Phase canceled");
+    this.ctx.storage.kv.put("attempt", { ...attempt, startup: Date.now() - starting });
     const providers = await enabledProviders(this.env, workspaceId, phase);
     if (
       !(await livePhase(this.env, workspaceId, runId, phase, receiptId)) ||
@@ -132,6 +137,7 @@ export class RunnerDO extends DurableObject<Env> {
     if (response.status === 202) return null;
     if (!response.ok) throw new Error("Runner outcome unknown");
     const result = await response.json<PhaseResult>();
+    result.timing = { ...result.timing, startup: current.startup };
     if (this.attempt()?.canceled) return null;
     this.ctx.storage.kv.put("attempt", { receiptId, result });
     await this.destroy();

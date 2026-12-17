@@ -18,6 +18,11 @@ function resolve(grant: Grant, provider: Provider, runId: string, env: Env) {
 }
 
 export default class Gateway extends WorkerEntrypoint<Env> implements GatewayService {
+  // The upload API requires a registered event handler even for private RPC.
+  // HTTP must never exercise a grant.
+  override async fetch() {
+    return new Response(null, { status: 404 });
+  }
   async describe() {
     if (this.env.DIGEST !== digest) throw new Error("Gateway configuration mismatch");
     return { issuer: this.env.ISSUER || null, digest, grants: manifest.grants };

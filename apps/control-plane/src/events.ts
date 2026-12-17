@@ -43,7 +43,16 @@ export async function audit(
     "status",
     "method",
     "route",
-    "repository","ref","rule","permission","workflow_ref","actor","sha","run_id","run_attempt","event_name",
+    "repository",
+    "ref",
+    "rule",
+    "permission",
+    "workflow_ref",
+    "actor",
+    "sha",
+    "run_id",
+    "run_attempt",
+    "event_name",
   ]) {
     const value = details[key];
     if (typeof value === "boolean" || typeof value === "number" || value === null)
@@ -69,7 +78,12 @@ export async function audit(
 // A socket advertises only that a fresh, permission-filtered snapshot is
 // available. No entity names, membership data or payloads cross this channel.
 export class OrgHubDO extends DurableObject<Env> {
-  async subscribe(principal: Principal) {
+  // A WebSocket upgrade must cross the actor boundary using fetch. RPC
+  // results are structured clones and cannot carry the 101 response.
+  override async fetch(request: Request) {
+    const principal = JSON.parse(
+      decodeURIComponent(request.headers.get("X-Principal")!),
+    ) as Principal;
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1]);
     pair[1].serializeAttachment(principal);
@@ -222,6 +236,11 @@ export function registerEvents(app: App) {
   });
   app.get("/ws/org", async (c) => {
     if (c.req.header("Upgrade")?.toLowerCase() !== "websocket") fail(426, "WebSocket required");
-    return hub(c.env).subscribe(c.var.principal);
+    return hub(c.env).fetch("https://hub/org", {
+      headers: {
+        Upgrade: "websocket",
+        "X-Principal": encodeURIComponent(JSON.stringify(c.var.principal)),
+      },
+    });
   });
 }

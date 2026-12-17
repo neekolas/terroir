@@ -126,6 +126,8 @@ export async function phase(command: PhaseCommand, signal: AbortSignal): Promise
     resourceReplacements: 0,
     resourceImports: 0,
   };
+  const timing: NonNullable<PhaseResult["timing"]> = {};
+  result.timing = timing;
   const local = !!process.env.LOCAL_RUNNER_ORIGIN;
   const root = join(local ? process.env.TERROIR_TMP! : "/work", command.runId);
   const env: Record<string, string> = {
@@ -165,6 +167,7 @@ export async function phase(command: PhaseCommand, signal: AbortSignal): Promise
       throw new Error("Invalid command");
     await mkdir(root, { mode: 0o700 });
     created = true;
+    const verifying = performance.now();
     const terraform = local ? process.env.LOCAL_TERRAFORM_PATH! : join(root, "terraform");
     if (!local)
       await execute("/bin/sh", ["/opt/runner/install.sh", command.terraformVersion], {
@@ -177,6 +180,7 @@ export async function phase(command: PhaseCommand, signal: AbortSignal): Promise
     const platform = reported.platform;
     if (!platform || reported.terraform_version !== command.terraformVersion)
       throw new Error("Version mismatch");
+    timing.verify = Math.round(performance.now() - verifying);
     const cwd = await materialize(command, root, await io.download("config", command.configDigest));
     const saved = command.savedPlan;
     const lock = join(cwd, ".terraform.lock.hcl");
@@ -242,6 +246,7 @@ export async function phase(command: PhaseCommand, signal: AbortSignal): Promise
         "Terroir remote apply\nWorkspace " + command.workspaceId + "\nRun " + command.runId + "\n",
       );
     stage = "init";
+    const initializing = performance.now();
     if (
       (await invoke([
         "init",
@@ -258,6 +263,8 @@ export async function phase(command: PhaseCommand, signal: AbortSignal): Promise
     });
     if (saved && digest(lockBytes) !== saved.lockDigest) throw new Error("Lock changed");
 
+    timing.init = Math.round(performance.now() - initializing);
+    const executing = performance.now();
     stage = command.phase;
     if (command.phase === "apply") {
       result.started = true;
@@ -332,6 +339,7 @@ export async function phase(command: PhaseCommand, signal: AbortSignal): Promise
         imageDigest: command.imageDigest,
       };
     }
+    timing.execution = Math.round(performance.now() - executing);
     result.exitCode = 0;
   } catch {
     result.error = signal.aborted ? "Runner stopped" : "Runner failed during " + stage;

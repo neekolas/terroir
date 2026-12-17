@@ -4,6 +4,7 @@ import {
   fail,
   id,
   json,
+  run,
   workspace,
   type App,
   type Ctx,
@@ -11,6 +12,7 @@ import {
   type Row,
 } from "./platform";
 import { requirePermission, visibility } from "./identity";
+import { terminal } from "./runs/model";
 import { startSystemRun, sweepRuns } from "./runs";
 import { workspaceResource } from "./directory";
 
@@ -354,7 +356,21 @@ export async function tick(env: Env, at: number) {
     .all<Schedule>();
   for (const s of due.results) {
     try {
-      if (s.pending_run) continue;
+      if (s.pending_run) {
+        // Completion can win the race with dispatch saving pending_run.
+        // A compact terminal record remains available after log retention.
+        const record = await run(env, s.pending_run).snapshot();
+        if (record && terminal(record))
+          await onRunComplete(
+            env,
+            s.id,
+            record.id,
+            record.status,
+            !!record.plan.result?.hasChanges,
+            false,
+          );
+        continue;
+      }
       if (!s.pending_slot) {
         const drift = s.enabled ? next(s.cron, s.checked) : Infinity;
         const scheduled = s.scheduled_cron ? next(s.scheduled_cron, s.checked) : Infinity;
