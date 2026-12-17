@@ -1,0 +1,13 @@
+installation = {
+  prefix       = "acme-terroir"
+  account_id   = "REPLACE_ACCOUNT_ID"
+  zone_id      = "REPLACE_ZONE_ID"
+  hostname     = "tf.example.org"
+  organization = "acme"
+  owner_email  = "owner@example.org"
+  team_domain  = "acme.cloudflareaccess.com"
+  idp_id       = "REPLACE_ACCESS_IDP_ID"
+  # Default access is owner only with MFA.
+  # email_domain = "example.org"
+  # existing_store_id = "..." # reuse an existing Secrets Store
+}
