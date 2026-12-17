@@ -17,11 +17,14 @@ variable "projects" {
   default = {}
   validation {
     # Dots are reserved for spaces in gateway audiences.
-    condition = alltrue([for project in keys(var.projects) :
-      project != "platform-bootstrap" && trimspace(project) == project &&
-      can(regex("^[A-Za-z0-9 _-]{1,100}$", project))
-    ])
-    error_message = "Use a valid project name. The platform-bootstrap project is reserved."
+    condition = (
+      length(distinct([for name in keys(var.projects) : lower(name)])) == length(var.projects) &&
+      alltrue([for project in keys(var.projects) :
+        !contains(["platform-bootstrap", "default project"], lower(project)) &&
+        trimspace(project) == project && can(regex("^[A-Za-z0-9 _-]{1,100}$", project))
+      ])
+    )
+    error_message = "Use distinct project names ignoring case. Default Project and platform-bootstrap are reserved."
   }
 }
 
