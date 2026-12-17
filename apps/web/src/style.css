@@ -824,10 +824,10 @@ dialog .search {
   .metrics > * + * {
     border-top: 1px solid var(--line);
   }
-  .crumbs > span,
-  .crumbs > svg,
-  .crumbs > strong,
-  .top .badge {
+  .crumbs > button {
+    flex-shrink: 0;
+  }
+  .crumbs > :not(button):not(:last-child) {
     display: none;
   }
   .panelHead,

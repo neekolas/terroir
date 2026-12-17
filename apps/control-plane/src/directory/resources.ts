@@ -9,7 +9,7 @@ import {
   type Row,
 } from "../platform";
 import { latestRunId, phaseResource, runResource } from "../runs";
-import { stateInfo, stateVersionResource, workspaceOutputs } from "../state";
+import { sameActor, stateInfo, stateVersionResource, workspaceOutputs } from "../state";
 import { workspaceVariableRefs } from "../variables";
 import { defaultProject, legacyTag, tagId, type Settings, type Tag } from "./input";
 import { entry, info, select, type Entry } from "./store";
@@ -106,9 +106,15 @@ function workspacePermissions(allowed: Set<Permission>) {
   };
 }
 
-async function workspaceData(env: Env, row: Entry, allowed: Set<Permission>, standalone: boolean) {
+async function workspaceData(
+  env: Env,
+  row: Entry,
+  allowed: Set<Permission>,
+  standalone: boolean,
+  browser?: Principal,
+) {
   const ws = info(row);
-  const { head, locked, holder, reason } = await stateInfo(env, ws.id);
+  const { head, locked, holder, reason, manualLockId } = await stateInfo(env, ws.id);
   const currentRun = allowed.has("runs:read") ? await latestRunId(env, ws.id) : null;
   const holderRef = holder
     ? ref(
@@ -117,6 +123,10 @@ async function workspaceData(env: Env, row: Entry, allowed: Set<Permission>, sta
       )
     : null;
   const permissions = workspacePermissions(allowed);
+  if (browser) {
+    permissions["can-unlock"] &&= !!(manualLockId && holder && sameActor(holder, browser));
+    permissions["can-force-unlock"] &&= !!manualLockId;
+  }
   const names = ws.tags.filter(legacyTag);
   const related: Row = {
     organization: { data: ref("organizations", env.ORG_NAME) },
@@ -162,6 +172,11 @@ async function workspaceData(env: Env, row: Entry, allowed: Set<Permission>, sta
       "can-queue-destroy-plan": ws.allowDestroyPlan && permissions["can-queue-destroy"],
       locked,
       "lock-reason": reason,
+      "lock-holder-name": browser ? holder?.name : undefined,
+      "lock-id":
+        browser && (permissions["can-unlock"] || permissions["can-force-unlock"])
+          ? manualLockId
+          : undefined,
       "resource-count": head?.resourceCount ?? 0,
       "tag-names": names.map((t) => t.key),
       actions: { "is-destroyable": !locked && (head?.resourceCount ?? 0) === 0 && !ws.bootstrap },
@@ -180,7 +195,12 @@ async function workspaceData(env: Env, row: Entry, allowed: Set<Permission>, sta
   return { resource, currentRun, head, holderRef, holder };
 }
 
-export async function workspaceResource(env: Env, id: string, principal?: Principal): Promise<Row> {
+export async function workspaceResource(
+  env: Env,
+  id: string,
+  principal?: Principal,
+  browser = false,
+): Promise<Row> {
   const row = await env.DB.withSession("first-primary")
     .prepare(select("workspaces") + " WHERE d.id=?")
     .bind(id)
@@ -191,7 +211,7 @@ export async function workspaceResource(env: Env, id: string, principal?: Princi
     : new Set<Permission>();
   if (principal && (principal.kind === "executor" || !allowed.has("read")))
     fail(404, "Workspace not found.");
-  return (await workspaceData(env, row, allowed, false)).resource;
+  return (await workspaceData(env, row, allowed, false, browser ? principal : undefined)).resource;
 }
 
 export async function present(
@@ -217,6 +237,7 @@ export async function present(
   }
   const p = c.var.principal,
     env = c.env;
+  const browser = new URL(c.req.url).pathname.startsWith("/api/internal/v2/");
   async function sharedOutputs(row: Entry, rels: Row) {
     // tfe_outputs derives its resource ID from both names even when
     // include=outputs is the only permitted projection.
@@ -243,7 +264,7 @@ export async function present(
           }
           fail(404, "Workspace not found.");
         }
-        const ws = await workspaceData(env, row, allowed, true);
+        const ws = await workspaceData(env, row, allowed, true, browser ? p : undefined);
         resource = ws.resource;
         const rels = resource.relationships;
         if (single && allowed.has("variables:read"))

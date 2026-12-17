@@ -414,7 +414,9 @@ function Shell({ session, sync }: { session: Session; sync: Sync }) {
             <button className="mobile ghost" aria-label="Search" onClick={() => show(true)}>
               <Search />
             </button>
-            <Badge status={status} />
+            <span role="status" aria-label="Connection status">
+              <Badge status={status} />
+            </span>
             <button
               aria-label={light ? "Use dark mode" : "Use light mode"}
               className="ghost"

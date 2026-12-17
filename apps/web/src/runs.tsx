@@ -303,9 +303,17 @@ export function RunDetail({ workspace, id }: { workspace: Resource; id: string }
           base = "/v2/runs/" + id + "/actions/";
         const plan = included?.find((r) => r.id === rel(run, "plan"));
         const apply = included?.find((r) => r.id === rel(run, "apply"));
+        // An apply resource exists before execution. On a terminal error
+        // or cancellation only a start timestamp distinguishes the phases.
+        const timestamps = apply?.attributes["status-timestamps"];
+        const started =
+          timestamps &&
+          typeof timestamps === "object" &&
+          "started-at" in timestamps &&
+          typeof timestamps["started-at"] === "string";
         const current =
           phase ??
-          (apply && ["applying", "applied", "apply_queued"].includes(a.status ?? "")
+          (apply && (started || ["applying", "applied", "apply_queued"].includes(a.status ?? ""))
             ? "apply"
             : "plan");
         const source = current === "plan" ? plan : apply;
