@@ -1,0 +1,11 @@
+.terraform/
+*.tfstate*
+*.tfplan
+*.tfvars
+!installation.auto.tfvars
+*.tfvars.json
+.terraformrc
+*.tfrc*
+crash*.log
+.env*
+release/
