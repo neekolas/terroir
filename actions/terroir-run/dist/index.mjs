@@ -913,10 +913,11 @@ async function report(config, ref, status, plan) {
 		"planned",
 		"planned_and_saved"
 	].includes(status);
+	const { repo, sha } = config.context;
 	const lines = [
 		`### Terroir · \`${config.organization}/${config.workspace}\``,
 		"",
-		`[Run \`${ref.id}\`](${ref.url}) · **${status}** · \`${config.context.sha.slice(0, 12)}\``
+		`[Run \`${ref.id}\`](${ref.url}) · **${status}** · [\`${sha.slice(0, 12)}\`](https://github.com/${repo}/commit/${sha})`
 	];
 	if (plan) {
 		const cells = [];
@@ -982,7 +983,11 @@ function options() {
 		auto,
 		speculative,
 		attributes: {
-			message: [input("message", ""), `GitHub Actions ${repo}@${sha} by ${env("GITHUB_ACTOR")} · run ${env("GITHUB_RUN_ID")}`].filter(Boolean).join("\n"),
+			message: [
+				input("message", ""),
+				`GitHub Actions by ${env("GITHUB_ACTOR")} · https://github.com/${repo}/actions/runs/${env("GITHUB_RUN_ID")}`,
+				`https://github.com/${repo}/commit/${sha}`
+			].filter(Boolean).join("\n"),
 			variables: lines("vars").map((pair) => {
 				const i = pair.indexOf("=");
 				requireThat(i > 0 && /^[a-zA-Z_][\w-]*$/.test(pair.slice(0, i)), "Expected one variable KEY=VALUE per line");

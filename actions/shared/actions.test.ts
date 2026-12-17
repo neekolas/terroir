@@ -176,6 +176,7 @@ test("installed actions keep plan-only and owner handoff distinct", async () => 
       });
       expect(text("summary")).toContain(plan ? "planned_and_finished" : "Waiting for review");
       expect(text("summary")).toContain("/workspaces/ws-a/runs/run-a");
+      expect(text("summary")).toContain("https://github.com/owner/repo/commit/" + sha);
       expect(text("out")).toContain("| 2 |");
       expect(text("state") + text("out") + text("summary")).not.toContain(token);
       expect(stdout + text("summary") + text("out")).not.toContain("unsafe");
