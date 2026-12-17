@@ -17,6 +17,8 @@ node apps/cli/src/recovery.ts pull-state \
 
 The default state size limit is 95 MiB (99,614,720 bytes). For a larger verified installation, pass `--max-body-bytes` with the trusted `max_body_bytes` value used when the state was written. For example, `--max-body-bytes 134217728` sets 128 MiB. Both paths allow 16 extra bytes for serial growth on rollback. Reserve enough private disk space for the entire state.
 
+Recovery, rollback and normal state writes accept up to 128 levels of JSON nesting. Each decoded object key and each numeric literal may contain up to 24,576 UTF-16 code units. These limits are independent of the transfer size and chunk boundaries. Provider string values stream separately.
+
 ## How recovery decides to publish
 
 | Step                     | Evidence required to proceed                                                                                                                                                                   |

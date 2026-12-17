@@ -102,6 +102,8 @@ A head can be visible with `marker-pending` while publication is incomplete. Lat
 
 The default request limit is 95 MiB. Set `MAX_BODY_BYTES` only within the verified zone limit. Inline creation also caps the JSON body at 12 MiB and each decoded file at 8 MiB. The output projection has separate limits of 2 MiB and 150,000 tokens. Use signed upload URLs for larger state. Their deadline cannot extend a live reservation.
 
+State writes, rollback and offline recovery accept at most 128 nested JSON containers and 24,576 UTF-16 code units per decoded object key or numeric literal. This preserves historical tokens that could span an 8,192-unit prefix and one final 16 KiB read. Enforce the limit on partial and complete tokens regardless of packet boundaries. Provider string values stream separately.
+
 ### 5.5 Inspection, adoption and rollback
 
 [State routes](../../apps/control-plane/src/state.ts) audit downloads and redirect with `307` to a same-origin [signed URL](../../apps/control-plane/src/signed.ts) valid for 60 seconds. The encrypted grant binds the principal, origin, method, path and deadline. The serving request revalidates the principal and checks permission again. Treat the URL as a credential. [Output lists](../../apps/control-plane/src/state/resources.ts) mask sensitive values. Approved consumers can fetch individual current sensitive outputs with audit. A CI token cannot fetch sensitive details. Reading historical outputs requires raw state permission.

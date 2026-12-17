@@ -15,7 +15,17 @@ const version = /^sv-[a-zA-Z0-9_-]+$/;
 const digest = /^[0-9a-f]{64}$/;
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const maxMetadata = 8192;
-const maxPackedLength = 8192;
+// Match StateScan. Historical writes could finish an 8,192-unit prefix
+// in the next 16 KiB feed. Limit decoded keys and numbers in UTF-16 units.
+const maxPackedLength = 24_576;
+const stateFields = new Set([
+  "version",
+  "serial",
+  "lineage",
+  "terraform_version",
+  "resources",
+  "outputs",
+]);
 const defaultMaxBody = 95 * 1024 * 1024;
 // A rollback can replace a one-digit serial with a safe integer of up to 16 digits.
 const serialGrowth = 16;
@@ -57,7 +67,7 @@ async function readSeed(path: string) {
   }
 }
 
-// Parse every token, retaining only the top-level identity. A single provider
+// Parse every token, retaining only known top-level fields. A single provider
 // string can be larger than the local heap. Match the writer's grammar limits.
 async function* verifiedState(body: AsyncIterable<Uint8Array>, head: Marker) {
   const sha = createHash("sha256");
@@ -92,6 +102,7 @@ async function* verifiedState(body: AsyncIterable<Uint8Array>, head: Marker) {
       if (t.name === "keyValue") {
         field = t.value;
         if (seen.has(field)) mismatch();
+        if (stateFields.has(field)) seen.add(field);
         continue;
       }
       if (field === "lineage") {
@@ -105,8 +116,7 @@ async function* verifiedState(body: AsyncIterable<Uint8Array>, head: Marker) {
       } else if (field === "version" || field === "serial") {
         if (t.name !== "numberValue" || t.value !== String(field === "version" ? 4 : head.serial))
           mismatch();
-      } else continue;
-      seen.add(field);
+      }
     }
   }
   for await (const bytes of body) {
@@ -120,7 +130,9 @@ async function* verifiedState(body: AsyncIterable<Uint8Array>, head: Marker) {
   feed(none);
   if (
     depth !== 0 ||
-    seen.size !== 3 ||
+    !seen.has("version") ||
+    !seen.has("serial") ||
+    !seen.has("lineage") ||
     sha.digest("hex") !== head.sha256 ||
     md5.digest("hex") !== head.md5
   )
