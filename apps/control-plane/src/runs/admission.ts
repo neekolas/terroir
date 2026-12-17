@@ -1,3 +1,4 @@
+import { sweepConfigurations } from "./configuration-store";
 import { sealSecret } from "../artifacts";
 import { can } from "../identity";
 import { fail, id, run, workspace, type Env, type Principal, type Row } from "../platform";
@@ -207,6 +208,7 @@ export async function startSystemRun(
 }
 
 export async function sweepRuns(env: Env, ws: string) {
+  await sweepConfigurations(env, ws);
   const refs = await references(env, ws, "runs", 0, 20);
   await Promise.all(refs.ids.map((ref) => run(env, ref).reconcile()));
 }

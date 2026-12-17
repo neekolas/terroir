@@ -241,14 +241,7 @@ export async function latestRunId(env: Env, ws: string): Promise<string | null> 
   return (await references(env, ws, "runs", 0, 1)).ids[0] ?? null;
 }
 
-export async function configuration(env: Env, cvId: string): Promise<Configuration> {
-  const parts = /^cv-[a-zA-Z0-9]{16,32}-(ws-[A-Za-z0-9-]+)$/.exec(cvId);
-  if (!parts) fail(404, "Configuration not found");
-  const { value } = await read<Configuration>(workspace(env, parts[1]), cvId);
-  if (!value || value.workspaceId !== parts[1] || value.id !== cvId)
-    fail(404, "Configuration not found");
-  return value;
-}
+export { configuration } from "./configuration-store";
 
 export function bool(attrs: Row, key: string, fallback = false) {
   const value = attrs[key];

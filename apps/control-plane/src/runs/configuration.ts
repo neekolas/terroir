@@ -7,16 +7,14 @@ import {
   fail,
   id,
   json,
-  workspace,
   type App,
   type Env,
   type Principal,
   type Row,
 } from "../platform";
 import { signedUrl, verifySigned } from "../signed";
-import { startRun } from "./admission";
+import { deadline, writeConfiguration, acceptConfiguration } from "./configuration-store";
 import {
-  read,
   authorize,
   bool,
   configuration,
@@ -29,9 +27,11 @@ import {
 import { page, pagination } from "./paging";
 
 export async function configurationResource(env: Env, cv: Configuration, p: Principal) {
+  const remaining = deadline(cv) - Math.floor(Date.now() / 1000);
+  const expired = !cv.digest && remaining <= 0;
   const uploadUrl =
-    !cv.digest && cv.creator === p.id
-      ? await signedUrl(env, "PUT", "/configuration-versions/" + cv.id + "/upload", p, 900)
+    !expired && !cv.digest && cv.creator === p.id
+      ? await signedUrl(env, "PUT", "/configuration-versions/" + cv.id + "/upload", p, remaining)
       : undefined;
   return {
     type: "configuration-versions",
@@ -40,10 +40,17 @@ export async function configurationResource(env: Env, cv: Configuration, p: Prin
       "auto-queue-runs": cv.autoQueue,
       "upload-url": uploadUrl,
       source: "tfe-api",
-      status: cv.digest ? "uploaded" : "pending",
+      status: cv.digest ? "uploaded" : expired ? "errored" : "pending",
+      error: expired ? "upload_expired" : undefined,
+      "error-message": expired
+        ? "Configuration upload expired. Create a new configuration version."
+        : undefined,
       speculative: cv.speculative,
       provisional: cv.provisional,
-      "status-timestamps": { "queued-at": cv.createdAt, "finished-at": cv.uploadedAt },
+      "status-timestamps": {
+        "queued-at": cv.createdAt,
+        "finished-at": expired ? new Date(deadline(cv) * 1000).toISOString() : cv.uploadedAt,
+      },
     },
   };
 }
@@ -140,8 +147,7 @@ export function registerConfiguration(app: App) {
       autoQueue: bool(attrs, "auto-queue-runs", true),
       configKey: "config/" + ws + "/" + cvId + ".tar.gz",
     };
-    if (!(await workspace(c.env, ws).compareAndSet(cv.id, 0, cv)))
-      fail(409, "Configuration already exists");
+    await writeConfiguration(c.env, cv);
     await indexReference(c.env, ws, "configurations", cvId);
     return json(await configurationResource(c.env, cv, c.var.principal), 201);
   });
@@ -176,39 +182,30 @@ export function registerConfiguration(app: App) {
     });
   });
   app.put("/signed/:sig/configuration-versions/:cv/upload", async (c) => {
-    const p = await verifySigned(c);
+    const signed = await verifySigned(c);
     const cv = await configuration(c.env, c.req.param("cv"));
-    const ws = cv.workspaceId;
-    if (p.id !== cv.creator) fail(403, "Not the configuration owner");
-    await authorize(c.env, p, cv.speculative ? "plan" : "queue", ws);
+    if (signed.id !== cv.creator) fail(403, "Not the configuration owner");
+    const permission = cv.speculative ? "plan" : "queue";
+    await authorize(c.env, signed, permission, cv.workspaceId);
+    const check = async () => {
+      const actor = await verifySigned(c);
+      await authorize(c.env, actor, permission, cv.workspaceId);
+      return actor;
+    };
     const bytes = await archive(c.req.raw);
     const digest = await sha256(bytes);
-    const store = workspace(c.env, ws);
+    await check();
     if (cv.digest && cv.digest !== digest) fail(409, "Configuration is immutable");
     if (!cv.digest) {
-      await putObject(c.env, c.env.ARTIFACTS_BUCKET, cv.configKey, bytes);
-      cv.digest = digest;
-      cv.uploadedAt = new Date().toISOString();
-      if (
-        !(await store.compareAndSet(cv.id, 1, cv)) &&
-        (await configuration(c.env, cv.id)).digest !== digest
-      )
-        fail(409, "Configuration changed");
+      try {
+        await putObject(c.env, c.env.ARTIFACTS_BUCKET, cv.configKey, bytes);
+      } catch (error) {
+        if (error instanceof Error && error.message === "Immutable object conflict")
+          fail(409, "Configuration is immutable");
+        throw error;
+      }
     }
-    if (!cv.speculative && !cv.provisional) {
-      const prior = await read<string>(store, "latest-configuration");
-      if (!prior.value || (await configuration(c.env, prior.value)).createdAt < cv.createdAt)
-        await store.compareAndSet("latest-configuration", prior.version, cv.id);
-    }
-    if (cv.autoQueue)
-      await startRun(
-        c.env,
-        ws,
-        p,
-        cv,
-        { "save-plan": cv.provisional, "auto-apply": false },
-        "run-" + (await sha256(cv.id)),
-      );
+    await acceptConfiguration(c.env, cv, digest, check);
     return new Response(null, { status: 200 });
   });
 }
