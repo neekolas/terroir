@@ -37,7 +37,8 @@ import "@fontsource-variable/jetbrains-mono/index.css";
 import "./style.css";
 import {
   Directory,
-  matches,
+  type Envelope,
+  type Resource,
   org,
   rel,
   refresh,
@@ -49,11 +50,20 @@ import {
   ws,
   type Session,
 } from "./api";
-import { Badge, Data, Empty, Modal, SearchBox } from "./ui";
-import { Workspaces, Workspace, LockButton } from "./workspaces";
-import { RunList, Queue } from "./runs";
+import {
+  ActionDialog,
+  type ActionProps,
+  Badge,
+  Data,
+  Empty,
+  ErrorBox,
+  Modal,
+  SearchBox,
+} from "./ui";
+import { Workspaces, Workspace, lockAction } from "./workspaces";
+import { RunList, queueAction } from "./runs";
 import { Sets } from "./variables";
-import { Audit, DriftPage, Gateway, General, GitHub } from "./organization";
+import { Audit, driftAction, DriftPage, Gateway, General, GitHub } from "./organization";
 import { Permissions, Tokens } from "./access";
 
 type Entry = [string, string, LucideIcon];
@@ -78,80 +88,170 @@ function restriction(path: string, principal: Session["principal"]) {
 function pages(principal: Session["principal"]) {
   return navigation.filter(([path]) => !restriction(path, principal));
 }
+type CommandEntry = {
+  key: string;
+  kind: string;
+  title: string;
+  detail?: string;
+  target: string | ActionProps;
+};
 function Palette({ close }: { close: () => void }) {
-  const { session, workspaces, projects } = useOrg();
+  const { session, workspaces, projects, loading, error } = useOrg();
   const location = useLocation({ select: (l) => l.pathname });
-  const workspace = workspaces.find((w) => location.split("/")[2] === w.id);
-  const runs = useRead<{ data: import("./api").Resource[] }>(org(session) + "/runs?page[size]=100");
+  const current = workspaces.find((w) => location.startsWith("/workspaces/" + w.id));
+  // The directory already carries the last visible run per workspace.
+  // Only page the current workspace. An exact ID uses the authorized RunAlias lookup.
+  const recent = useRead<Envelope<Resource[]>>(
+    current && rel(current, "current-run") ? ws(current.id) + "/runs?page[size]=10" : "",
+  );
   const sets = useList(org(session) + "/varsets");
   const [q, change] = useState("");
-  const [index, select] = useState(0);
+  const [selection, select] = useState<string>();
+  const [opened, open] = useState<ActionProps>();
   const navigate = useNavigate();
-  const results = [
-    ...workspaces.map((w) => ["Workspace", w.attributes.name, "/workspaces/" + w.id]),
-    ...projects.map((p) => ["Project", p.attributes.name, "/projects/" + p.id]),
-    ...pages(session.principal).map(([path, title]) => ["Go to", title, "/" + path]),
-    ...(sets.data ?? []).map((s) => ["Variable set", s.attributes.name, "/variables/" + s.id]),
-    ...(runs.data?.data ?? []).map((r) => [
+  const query = q.trim();
+  const exact = /^run-[a-zA-Z0-9]{16,64}$/.test(query);
+  const normalized = query.toLowerCase();
+  const terms = normalized.split(/\s+/);
+  const results: CommandEntry[] = [];
+  function add(
+    kind: string,
+    title: string,
+    target?: string | ActionProps,
+    detail?: string,
+    aliases = "",
+  ) {
+    if (!target || (typeof target !== "string" && target.disabled)) return;
+    const key = typeof target === "string" ? target : target.title;
+    const text = [kind, title, detail, key, aliases].join(" ").toLowerCase();
+    if (terms.every((word) => text.includes(word)))
+      results.push({ key, kind, title, detail, target });
+  }
+  if (exact) add("Run", query, "/runs/" + query);
+  // Match the command verb as well as the workspace. Searching for "lock"
+  // should never highlight "unlock", even when the lock changes mid-search.
+  const wants = (...verbs: string[]) =>
+    terms.some((word) => verbs.some((verb) => verb.startsWith(word)));
+  function actions(item: Resource) {
+    const { name, locked } = item.attributes;
+    if (wants("queue", "plan"))
+      add("Action", "Queue run", queueAction(item, navigate), name, "plan");
+    if (wants("check", "drift", "trigger"))
+      add("Action", "Check drift", driftAction(item, navigate), name, "trigger");
+    if (wants(locked ? "unlock" : "lock"))
+      add("Action", locked ? "Unlock workspace" : "Lock workspace", lockAction(item), name);
+  }
+  if (current) actions(current);
+  if (query) {
+    for (const w of workspaces) if (w !== current) actions(w);
+  }
+  for (const [path, title] of pages(session.principal)) add("Go to", title, "/" + path);
+  const seen = new Set(exact ? [query] : []);
+  for (const r of recent.data?.data ?? []) {
+    if (seen.has(r.id)) continue;
+    seen.add(r.id);
+    add(
       "Run",
-      r.id + " " + (r.attributes.message ?? ""),
+      r.attributes.message || "Terraform run",
       "/workspaces/" + rel(r, "workspace") + "/runs/" + r.id,
-    ]),
-    ["Action", "Check drift", "/drift"],
-  ]
-    .filter((row) => matches(q, ...row))
-    .slice(0, 50);
+      r.id,
+    );
+  }
+  for (const w of workspaces) add("Workspace", w.attributes.name, "/workspaces/" + w.id);
+  for (const p of projects) add("Project", p.attributes.name, "/projects/" + p.id);
+  for (const s of sets.data ?? []) add("Variable set", s.attributes.name, "/variables/" + s.id);
+  for (const w of workspaces) {
+    const id = rel(w, "current-run");
+    if (id && !seen.has(id))
+      add("Run", "Latest · " + w.attributes.name, "/workspaces/" + w.id + "/runs/" + id, id);
+  }
+  if (query) {
+    function score(entry: CommandEntry) {
+      const title = entry.title.toLowerCase();
+      return title === normalized ? 2 : title.startsWith(normalized) ? 1 : 0;
+    }
+    results.sort((a, b) => score(b) - score(a));
+  }
+  // Keep keyboard selection on the same destination as suggestions arrive.
+  const selected = Math.max(
+    0,
+    results.findIndex((entry) => entry.key === selection),
+  );
   useEffect(() => {
-    document.getElementById("command-" + index)?.scrollIntoView({ block: "nearest" });
-  }, [index]);
+    document.getElementById("command-" + selected)?.scrollIntoView({ block: "nearest" });
+  }, [selected, q]);
+  function choose(entry: CommandEntry) {
+    if (typeof entry.target !== "string") return open(entry.target);
+    void navigate({ to: entry.target });
+    close();
+  }
+  const pending =
+    (!error && loading) ||
+    (!sets.data && !sets.error) ||
+    (recent.path && !recent.data && !recent.error);
+  const problem = error || sets.error || recent.error;
+  if (opened) return <ActionDialog opened={opened} close={close} />;
   return (
     <Modal title="Jump to…" close={close}>
-      <div
-        className="pad stack"
-        onKeyDown={(e) => {
-          if (!(e.target instanceof HTMLInputElement) || e.target.type !== "search") return;
-          if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-            e.preventDefault();
-            select(
-              Math.max(0, Math.min(results.length - 1, index + (e.key === "ArrowDown" ? 1 : -1))),
-            );
-          }
-          if (e.key === "Enter" && results[index]) {
-            e.preventDefault();
-            void navigate({ to: results[index][2] });
-            close();
-          }
-        }}
-      >
+      <div className="palette pad stack">
         <SearchBox
-          label="Search by name or run ID"
+          label="Search by name, action or run ID"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-controls="commands"
+          aria-expanded="true"
+          aria-activedescendant={results.length ? "command-" + selected : undefined}
+          autoComplete="off"
           value={q}
           change={(value) => {
             change(value);
-            select(0);
+            select(undefined);
+          }}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
+            if ((e.key === "ArrowDown" || e.key === "ArrowUp") && results.length) {
+              e.preventDefault();
+              const next = selected + (e.key === "ArrowDown" ? 1 : -1);
+              select(results[(next + results.length) % results.length].key);
+            }
+            if (e.key === "Enter" && results[selected]) {
+              e.preventDefault();
+              choose(results[selected]);
+            }
           }}
         />
-        {workspace && (
-          <div className="row">
-            <LockButton item={workspace} />
-            {workspace.attributes["execution-mode"] === "remote" &&
-              workspace.attributes.permissions?.["can-queue-run"] && <Queue item={workspace} />}
-          </div>
-        )}
-        <div className="commands">
-          {results.map(([kind, label, url], i) => (
-            <Link
-              key={url + kind}
-              to={url}
-              onClick={close}
+        <div role="status">
+          {pending
+            ? "Loading suggestions…"
+            : results.length
+              ? results.length + (results.length === 1 ? " result" : " results")
+              : "No matches"}
+          {!query && " · Try queue, lock or check drift"}
+        </div>
+        {problem && <ErrorBox error={"Some suggestions are unavailable. " + problem} />}
+        <div
+          id="commands"
+          className="commands"
+          role="listbox"
+          aria-label="Destinations and actions"
+        >
+          {results.map((entry, i) => (
+            <button
+              type="button"
+              role="option"
+              tabIndex={-1}
+              key={entry.key}
+              onClick={() => choose(entry)}
               id={"command-" + i}
-              className={"spread " + (i === index ? "active" : "")}
+              aria-selected={i === selected}
             >
-              {label}
-              <small>{kind}</small>
-            </Link>
+              <span>
+                {entry.title}
+                {entry.detail && <span>{entry.detail}</span>}
+              </span>
+              <small>{entry.kind}</small>
+            </button>
           ))}
-          {!results.length && <p>No results</p>}
         </div>
       </div>
     </Modal>

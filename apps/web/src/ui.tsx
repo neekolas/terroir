@@ -106,15 +106,17 @@ export function SearchBox({
   value,
   change,
   label,
+  ...input
 }: {
   value: string;
   change: (value: string) => void;
   label: string;
-}) {
+} & InputHTMLAttributes<HTMLInputElement>) {
   return (
     <label className="search">
       <Search />
       <input
+        {...input}
         type="search"
         aria-label={label}
         placeholder={label}
@@ -283,7 +285,7 @@ export function Modal({
   );
 }
 
-type ActionProps = {
+export type ActionProps = {
   label: ReactNode;
   title: string;
   submit: (form: FormData) => Promise<unknown>;
@@ -297,13 +299,6 @@ type ActionProps = {
 export function Action(props: ActionProps) {
   // Freeze reviewed values, including the expected state head, until the dialog closes.
   const [opened, open] = useState<ActionProps>();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const pending = useRef(false);
-  function close() {
-    open(undefined);
-    setError("");
-  }
   return (
     <>
       <button
@@ -314,66 +309,73 @@ export function Action(props: ActionProps) {
       >
         {props.label}
       </button>
-      {opened && (
-        <Modal title={opened.title} busy={busy} close={close}>
-          <form
-            autoComplete="off"
-            onSubmit={async (event) => {
-              event.preventDefault();
-              if (pending.current) return;
-              const form = new FormData(event.currentTarget);
-              if (opened.confirm && form.get("confirm") !== opened.confirm) {
-                setError("Confirmation does not match.");
-                return;
-              }
-              pending.current = true;
-              setBusy(true);
-              setError("");
-              try {
-                await opened.submit(form);
-                close();
-                refresh();
-              } catch (e) {
-                setError(message(e));
-              } finally {
-                pending.current = false;
-                setBusy(false);
-              }
-            }}
-          >
-            <div className="form-body">
-              <fieldset disabled={busy} className="stack pad">
-                {opened.children}
-                {opened.confirm && (
-                  <Field
-                    label={"Type " + opened.confirm + " to confirm"}
-                    name="confirm"
-                    spellCheck={false}
-                  />
-                )}
-              </fieldset>
-            </div>
-            <footer className="row">
-              {error && (
-                <p className="bad" role="alert">
-                  {error}
-                </p>
-              )}
-              <button type="button" disabled={busy} onClick={close}>
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className={opened.danger ? "destructive" : "primary"}
-                disabled={busy}
-              >
-                {busy ? "Submitting…" : (opened.save ?? opened.label)}
-              </button>
-            </footer>
-          </form>
-        </Modal>
-      )}
+      {opened && <ActionDialog opened={opened} close={() => open(undefined)} />}
     </>
+  );
+}
+export function ActionDialog({ opened, close }: { opened: ActionProps; close: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const pending = useRef(false);
+  return (
+    <Modal title={opened.title} busy={busy} close={close}>
+      <form
+        aria-busy={busy}
+        autoComplete="off"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          if (pending.current) return;
+          const form = new FormData(event.currentTarget);
+          if (opened.confirm && form.get("confirm") !== opened.confirm) {
+            setError("Confirmation does not match.");
+            return;
+          }
+          pending.current = true;
+          setBusy(true);
+          setError("");
+          try {
+            await opened.submit(form);
+            close();
+            refresh();
+          } catch (e) {
+            setError(message(e));
+          } finally {
+            pending.current = false;
+            setBusy(false);
+          }
+        }}
+      >
+        <div className="form-body">
+          <fieldset disabled={busy} className="stack pad">
+            {opened.children}
+            {opened.confirm && (
+              <Field
+                label={"Type " + opened.confirm + " to confirm"}
+                name="confirm"
+                spellCheck={false}
+              />
+            )}
+          </fieldset>
+        </div>
+        <footer className="row">
+          {error && (
+            <p className="bad" role="alert">
+              {error}
+            </p>
+          )}
+          <button type="button" disabled={busy} onClick={close}>
+            Cancel
+          </button>
+          <button
+            type="submit"
+            className={opened.danger ? "destructive" : "primary"}
+            disabled={busy}
+          >
+            {busy ? "Submitting…" : (opened.save ?? opened.label)}
+          </button>
+        </footer>
+      </form>
+    </Modal>
   );
 }
 export function Remove({

@@ -20,6 +20,7 @@ import {
 } from "./api";
 import {
   Action,
+  type ActionProps,
   Badge,
   CheckBox,
   Data,
@@ -32,8 +33,15 @@ import {
   Table,
 } from "./ui";
 
-export function Queue({ item }: { item: Resource }) {
-  const navigate = useNavigate();
+export function queueAction(
+  item: Resource,
+  navigate: ReturnType<typeof useNavigate>,
+): ActionProps | undefined {
+  if (
+    item.attributes["execution-mode"] !== "remote" ||
+    !item.attributes.permissions?.["can-queue-run"]
+  )
+    return;
   const options: [string, string][] = [];
   if (item.attributes["speculative-enabled"] !== false) options.push(["plan", "Plan only"]);
   if (item.attributes.permissions?.["can-queue-apply"]) {
@@ -43,48 +51,49 @@ export function Queue({ item }: { item: Resource }) {
     );
     if (item.attributes["allow-destroy-plan"]) options.push(["destroy", "Destroy with approval"]);
   }
-  if (!options.length) return null;
-  const key = crypto.randomUUID();
-  return (
-    <Action
-      primary
-      label={
-        <>
-          <Play />
-          Queue run
-        </>
-      }
-      title={"Queue run · " + item.attributes.name}
-      submit={async (f) => {
-        const mode = text(f, "mode");
-        const { data } = await api(
-          "/v2/runs",
-          "POST",
-          body(
-            "runs",
-            {
-              message: text(f, "message"),
-              "plan-only": mode === "plan",
-              "refresh-only": mode === "refresh",
-              "is-destroy": mode === "destroy",
-              "auto-apply": false,
-            },
-            { workspace: ref("workspaces", item.id) },
-          ),
-          undefined,
-          key,
-        );
-        await navigate({ to: "/workspaces/" + item.id + "/runs/" + data.id });
-      }}
-    >
-      <p>
-        Use the last committed configuration. If this workspace has no configuration, start a run
-        from Terraform first.
-      </p>
-      <Select label="Run type" name="mode" options={options} />
-      <Field label="Message" name="message" defaultValue="Manual run" />
-    </Action>
-  );
+  if (!options.length) return;
+  let key: string | undefined;
+  return {
+    primary: true,
+    label: (
+      <>
+        <Play />
+        Queue run
+      </>
+    ),
+    title: "Queue run · " + item.attributes.name,
+    submit: async (f) => {
+      const mode = text(f, "mode");
+      const { data } = await api(
+        "/v2/runs",
+        "POST",
+        body(
+          "runs",
+          {
+            message: text(f, "message"),
+            "plan-only": mode === "plan",
+            "refresh-only": mode === "refresh",
+            "is-destroy": mode === "destroy",
+            "auto-apply": false,
+          },
+          { workspace: ref("workspaces", item.id) },
+        ),
+        undefined,
+        (key ??= crypto.randomUUID()),
+      );
+      await navigate({ to: "/workspaces/" + item.id + "/runs/" + data.id });
+    },
+    children: (
+      <>
+        <p>
+          Use the last committed configuration. If this workspace has no configuration, start a run
+          from Terraform first.
+        </p>
+        <Select label="Run type" name="mode" options={options} />
+        <Field label="Message" name="message" defaultValue="Manual run" />
+      </>
+    ),
+  };
 }
 export function RunList({ workspace, recent }: { workspace?: Resource; recent?: boolean }) {
   const { session, workspaces } = useOrg();

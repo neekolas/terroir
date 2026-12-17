@@ -16,6 +16,7 @@ import {
 } from "./api";
 import {
   Action,
+  type ActionProps,
   Badge,
   CheckBox,
   Data,
@@ -199,6 +200,32 @@ function Remediation({ row }: { row: Drift }) {
   );
 }
 
+export function driftAction(
+  workspace: Resource,
+  navigate?: ReturnType<typeof useNavigate>,
+): ActionProps | undefined {
+  const { name, permissions } = workspace.attributes;
+  if (
+    name === "platform-bootstrap" ||
+    workspace.attributes["execution-mode"] !== "remote" ||
+    !permissions?.["can-queue-run"]
+  )
+    return;
+  return {
+    label: "Check now",
+    title: "Check " + name + " for drift?",
+    submit: async () => {
+      const { runId } = await api<{ runId: string }>(
+        "/drift/" + workspace.id + "/check",
+        "POST",
+        {},
+      );
+      await navigate?.({ to: "/workspaces/" + workspace.id + "/runs/" + runId });
+    },
+    children: <p>Queue a refresh-only plan. This check will not apply changes.</p>,
+  };
+}
+
 export function DriftPage() {
   const { workspaces } = useOrg();
   const result = useRead<{ workspaces: Drift[] }>("/drift");
@@ -243,6 +270,7 @@ export function DriftPage() {
                   const path = "/drift/" + row.id;
                   const workspace = workspaces.find((w) => w.id === row.id);
                   const permissions = workspace?.attributes.permissions;
+                  const check = workspace && driftAction(workspace);
                   const remote =
                     workspace?.attributes["execution-mode"] === "remote" &&
                     row.name !== "platform-bootstrap";
@@ -282,15 +310,7 @@ export function DriftPage() {
                           {remote &&
                             row.status === "drifted" &&
                             permissions?.["can-queue-apply"] && <Remediation row={row} />}
-                          {remote && permissions?.["can-queue-run"] && (
-                            <Action
-                              label="Check now"
-                              title={"Check " + row.name + " for drift?"}
-                              submit={() => api(path + "/check", "POST", {})}
-                            >
-                              <p>Queue a refresh-only check.</p>
-                            </Action>
-                          )}
+                          {check && <Action {...check} />}
                           {permissions?.["can-update"] && (
                             <Action
                               label="Schedule"
