@@ -15,8 +15,7 @@ const version = /^sv-[a-zA-Z0-9_-]+$/;
 const digest = /^[0-9a-f]{64}$/;
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const maxMetadata = 8192;
-// Match StateScan. Historical writes could finish an 8,192-unit prefix
-// in the next 16 KiB feed. Limit decoded keys and numbers in UTF-16 units.
+// Match StateScan for decoded keys and numbers in UTF-16 code units.
 const maxPackedLength = 24_576;
 const stateFields = new Set([
   "version",

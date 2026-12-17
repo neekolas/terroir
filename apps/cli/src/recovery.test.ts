@@ -23,8 +23,8 @@ test("pull-state verifies interrupted uploads and the checkpoint chain to the pr
   const workspace = "ws-demo";
   const prefix = "state/ws-demo/sv-example/";
   const key = prefix + "terraform.tfstate";
-  // Historical inline uploads accepted this 9,000-character provider key in
-  // one read. Recovery must succeed even with a split after its 8,192nd byte.
+  // A provider key can cross the 8 KiB boundary. Recovery must accept
+  // the same state whether the key arrives in one read or two.
   const bytes = Buffer.from(
     '{"version":4,"serial":0,"lineage":"sample","resources":[{"type":"example_object","name":"demo","instances":[{"attributes":{"input":{"' +
       "k".repeat(9_000) +

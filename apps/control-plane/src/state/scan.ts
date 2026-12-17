@@ -1,9 +1,10 @@
 // Read only state metadata, the output projection and (on demand) redacted
 // resource fingerprints. No provider's attributes are assembled in memory.
-import { getManyValues, none } from "stream-chain/core";
-import { jsonParser, type Token } from "stream-json/core/parser.js";
+import { none } from "stream-chain/core";
+import type { Token } from "stream-json/core/parser.js";
 import { stringer } from "stream-json/core/stringer.js";
 import { streamingHash } from "@terroir/crypto";
+import { jsonReader } from "../json-reader";
 import { ApiError, fail, type Row } from "../platform";
 import { encoder, outputs, outputDigest, asRow } from "./snapshot";
 
@@ -25,9 +26,7 @@ const invalid = (): never => fail(422, "Invalid Terraform v4 state");
 // response even when a large state consists almost entirely of outputs.
 export const MAX_OUTPUTS = 2 * 1024 * 1024;
 const MAX_OUTPUT_TOKENS = 150_000;
-// Historical uploads could finish an 8,192-unit prefix in the next 16 KiB
-// feed. Keep that full range for re-reads, rollback and subsequent writes.
-// Measure decoded keys and number spellings in UTF-16 code units.
+// Match the recovery CLI for decoded keys and numbers in UTF-16 code units.
 const maxPackedLength = 24_576;
 
 class Resource {
@@ -96,15 +95,7 @@ function collectString(target: Row, key: string, token: Token) {
 }
 
 export class StateScan {
-  private readonly decoder = new TextDecoder("utf-8", { fatal: true });
-  // stream-json's flushable type omits the stream-chain end sentinel.
-  private readonly parse = jsonParser({
-    streamKeys: false,
-    packStrings: false,
-    streamNumbers: false,
-    maxDepth: 128,
-    maxPackedLength,
-  }) as (text: string | typeof none) => ReturnType<ReturnType<typeof jsonParser>>;
+  private readonly parse = jsonReader(maxPackedLength, (token) => this.token(token));
   private depth = 0;
   private field = "";
   private readonly metadata: Row = Object.create(null);
@@ -199,21 +190,10 @@ export class StateScan {
         break;
     }
   }
-  private feed(text: string | typeof none) {
-    const tokens = this.parse(text);
-    if (tokens !== none) for (const token of getManyValues(tokens)) this.token(token);
-  }
   write(bytes?: Uint8Array) {
     try {
-      if (bytes) {
-        for (let i = 0; i < bytes.length; i += 16_384) {
-          this.feed(this.decoder.decode(bytes.subarray(i, i + 16_384), { stream: true }));
-        }
-      } else {
-        this.feed(this.decoder.decode());
-        this.feed(none);
-        if (this.depth !== 0) invalid();
-      }
+      this.parse(bytes);
+      if (!bytes && this.depth !== 0) invalid();
     } catch (error) {
       if (error instanceof ApiError) throw error;
       fail(422, "Invalid JSON document");

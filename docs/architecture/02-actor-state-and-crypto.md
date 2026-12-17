@@ -104,7 +104,9 @@ A head can be visible with `marker-pending` while publication is incomplete. Lat
 
 The default request limit is 95 MiB. Set `MAX_BODY_BYTES` only within the verified zone limit. Inline creation also caps the JSON body at 12 MiB and each decoded file at 8 MiB. The output projection has separate limits of 2 MiB and 150,000 tokens. Use signed upload URLs for larger state. Their deadline cannot extend a live reservation.
 
-State writes, rollback and offline recovery accept at most 128 nested JSON containers and 24,576 UTF-16 code units per decoded object key or numeric literal. This preserves historical tokens that could span an 8,192-unit prefix and one final 16 KiB read. Enforce the limit on partial and complete tokens regardless of packet boundaries. Provider string values stream separately.
+State writes, rollback and offline recovery accept at most 128 nested JSON containers and 24,576 UTF-16 code units per decoded object key or numeric literal. Enforce the limit on partial and complete tokens. Provider string values stream separately.
+
+The [JSON reader](../../apps/control-plane/src/json-reader.ts) counts decoded string data in pieces of up to 256 UTF-16 code units, keeping surrogate pairs together. It restarts the count at each string. Changing a serial or splitting an upload at a different byte must leave the output budget unchanged. [Rollback](../../tests/state/check.ts) checks that only the serial bytes change when a near-limit state is restored.
 
 ### 5.5 Inspection, adoption and rollback
 

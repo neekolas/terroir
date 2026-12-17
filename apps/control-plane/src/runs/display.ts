@@ -1,9 +1,10 @@
 // Terraform's human "show" consumes jsonformat.Plan. Build only the shapes
 // required by the renderer. Never return a provider value, nested key, import
 // ID, prior state, variable or configuration.
-import { getManyValues, none } from "stream-chain/core";
-import { jsonParser, type Token } from "stream-json/core/parser.js";
+import { none } from "stream-chain/core";
+import type { Token } from "stream-json/core/parser.js";
 import { stringer } from "stream-json/core/stringer.js";
+import { jsonReader } from "../json-reader";
 import { ApiError, fail, type Row } from "../platform";
 
 const unsupported = (): never =>
@@ -196,15 +197,7 @@ async function readChanges(
   render: (section: string, key: string, item: Row) => number,
 ) {
   const seen = new Set<string>();
-  // stream-json's flushable type omits the stream-chain end sentinel.
-  const parse = jsonParser({
-    streamKeys: false,
-    packStrings: false,
-    streamNumbers: false,
-    maxDepth: 128,
-    maxPackedLength,
-  }) as (text: string | typeof none) => ReturnType<ReturnType<typeof jsonParser>>;
-  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const parse = jsonReader(maxPackedLength, token);
   let depth = 0,
     section = "",
     key = "",
@@ -279,13 +272,7 @@ async function readChanges(
   }
   function feed(bytes?: Uint8Array) {
     try {
-      const text = decoder.decode(bytes, { stream: !!bytes });
-      const chunk = parse(text);
-      if (chunk !== none) for (const item of getManyValues(chunk)) token(item);
-      if (!bytes) {
-        const end = parse(none);
-        if (end !== none) for (const item of getManyValues(end)) token(item);
-      }
+      parse(bytes);
     } catch (e) {
       if (e instanceof ApiError) throw e;
       unsupported();
@@ -296,7 +283,7 @@ async function readChanges(
     while (true) {
       const { done, value: bytes } = await reader.read();
       if (done) break;
-      for (let i = 0; i < bytes.length; i += 16_384) feed(bytes.subarray(i, i + 16_384));
+      feed(bytes);
     }
   } finally {
     await reader.cancel();

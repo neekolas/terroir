@@ -52,16 +52,20 @@ const digest = (algorithm: string, body: string) =>
 const observed = ({ id, attributes }: Resource) => [id, attributes.serial, attributes.sha256];
 const expected = ({ id, serial, body }: Ticket) => [id, serial, digest("sha256", body)];
 
-async function history(commands: Command[]) {
-  const lineage = randomUUID();
+async function createWorkspace() {
   const created = await request(workspaces, "POST", 201, {
     data: {
       type: "workspaces",
-      attributes: { name: "fence-" + lineage, "execution-mode": "local" },
+      attributes: { name: "fence-" + randomUUID(), "execution-mode": "local" },
     },
   });
   assert(created);
-  const path = "/api/v2/workspaces/" + created.id;
+  return "/api/v2/workspaces/" + created.id;
+}
+
+async function history(commands: Command[]) {
+  const lineage = randomUUID();
+  const path = await createWorkspace();
   const action = (name: string, status = 200) => request(path + "/actions/" + name, "POST", status);
 
   // The client retains outstanding uploads across lock changes. Only one per
@@ -204,6 +208,46 @@ async function history(commands: Command[]) {
   }
 }
 
+// Near the output token limit, changing 9 to 10 used to split enough
+// strings across reads to make a previously accepted state fail with 413.
+async function rollback() {
+  const path = await createWorkspace();
+  const lineage = "case";
+  const example = {
+    sensitive: true,
+    type: ["list", "string"],
+    value: Array(49_977).fill("a".repeat(21)),
+  };
+  const state = (serial: number) =>
+    JSON.stringify({ version: 4, lineage, serial, outputs: { example }, resources: [] });
+  const body = state(9);
+  try {
+    await request(path + "/actions/lock", "POST", 200);
+    const first = await request(path + "/state-versions", "POST", 201, {
+      data: {
+        type: "state-versions",
+        attributes: {
+          serial: 9,
+          lineage,
+          md5: digest("md5", body),
+          state: Buffer.from(body).toString("base64"),
+        },
+      },
+    }).finally(() => request(path + "/actions/unlock", "POST", 200));
+    assert(first);
+    const route = "/api/v2/state-versions/" + first.id + "/actions/rollback";
+    const review = { expectedHeadId: first.id, reason: "Restore the reviewed outputs" };
+    const restored = await request(route, "POST", 201, review);
+    assert(restored && restored.id !== first.id);
+    await request(route, "POST", 409, review);
+    const current = await request(path + "/current-state-version", "GET", 200);
+    assert(current);
+    assert.deepEqual(observed(current), [restored.id, 10, digest("sha256", state(10))]);
+  } finally {
+    await request(path, "DELETE", 204);
+  }
+}
+
 const seed = Number(process.argv[2] ?? 2417);
 assert(Number.isSafeInteger(seed));
 await fc.assert(
@@ -224,4 +268,5 @@ await fc.assert(
     ],
   },
 );
-console.log("State upload histories passed, seed", seed);
+await rollback();
+console.log("State upload histories and rollback passed, seed", seed);
