@@ -211,7 +211,13 @@ CREATE TABLE schedules (
   drifted_at TEXT,
   -- Edits affect future slots. An admitted slot keeps its policy and revision.
   pending_revision INTEGER,
-  pending_policy TEXT CHECK(pending_policy IN ('manual-check','scheduled','auto-apply'))
+  pending_policy TEXT CHECK(pending_policy IN ('manual-check','scheduled','auto-apply')),
+  -- Both the schedule editor and workspace settings must respect this claim.
+  -- Automatic apply holds the policy from claim through terminal completion.
+  policy_editable INTEGER GENERATED ALWAYS AS (
+    pending_slot IS NULL OR pending_policy='manual-check'
+    OR (pending_policy='scheduled' AND pending_run IS NOT NULL)
+  ) VIRTUAL
 ) STRICT;
 CREATE TRIGGER schedule_defaults AFTER INSERT ON workspaces
 BEGIN
@@ -222,7 +228,9 @@ WHEN NEW.assessments_enabled <> OLD.assessments_enabled
 BEGIN
   UPDATE schedules SET run_checked=coalesce(run_checked,checked),
     checked=unixepoch(),failures=CASE WHEN paused THEN failures ELSE 0 END,
-    revision=revision+1 WHERE workspace_id=NEW.id;
+    revision=revision+1 WHERE workspace_id=NEW.id AND policy_editable;
+  -- Reject the whole workspace edit, including any simultaneous rename or move.
+  SELECT RAISE(ABORT, 'Schedule policy in use') WHERE changes()=0;
 END;
 
 CREATE TABLE run_triggers (

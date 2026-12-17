@@ -1,7 +1,13 @@
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { errorResponse } from "@terroir/tfe-protocol";
 import * as fc from "fast-check";
-import { expect, test } from "vitest";
+import { Hono } from "hono";
+import { expect, test, vi } from "vitest";
 import { directorySchema } from "../../../../tests/d1";
+import { onRunComplete, registerAutomation, tick } from "../automation";
+import { registerDirectory } from "../directory";
+import { ApiError, type AppEnv, type Env } from "../platform";
+import { systemRunId } from "../runs/model";
 import {
   scheduleStep,
   claimSlot,
@@ -20,12 +26,20 @@ import {
   type Delivery,
 } from "./lifecycle";
 
-function setup() {
+vi.mock("cloudflare:workers", () => ({
+  DurableObject: class {},
+  WorkerEntrypoint: class {},
+  WorkflowEntrypoint: class {},
+}));
+
+function setup(id = "ws") {
   const db = new DatabaseSync(":memory:");
   db.exec(directorySchema);
-  db.exec(`INSERT INTO workspaces(id,name,project_id,settings)
-    SELECT 'ws','source',id,'{"assessmentsEnabled":true,"globalRemoteState":false,"projectRemoteState":false}' FROM projects;
-    UPDATE schedules SET checked=0;`);
+  db.prepare(`INSERT INTO workspaces(id,name,project_id,settings)
+    SELECT ?,'source',id,'{"assessmentsEnabled":true,"globalRemoteState":false,"projectRemoteState":false}' FROM projects`).run(
+    id,
+  );
+  db.exec("UPDATE schedules SET checked=0");
   return db;
 }
 
@@ -73,6 +87,83 @@ test("overlapping clocks claim every due UTC minute once, including ties and rep
       }
     }),
   );
+});
+
+// Use the production handlers, permissions and SQL with an empty workspace.
+function automationHost(db: DatabaseSync) {
+  db.exec("INSERT INTO users(id,email,subject) VALUES('u','owner@example.test','sub')");
+  const session = {
+    prepare(sql: string) {
+      const stmt = db.prepare(sql);
+      const bind = (...args: SQLInputValue[]) => ({
+        first(column?: string) {
+          const row = stmt.get(...args);
+          return column ? row?.[column] : row;
+        },
+        all: () => ({ results: stmt.all(...args) }),
+        run: () => ({ meta: stmt.run(...args) }),
+      });
+      return { ...bind(), bind };
+    },
+    batch: (queries: { all(): unknown }[]) => queries.map((q) => q.all()),
+  };
+  const env = {
+    OWNER_EMAIL: "owner@example.test",
+    DB: { withSession: () => session },
+    WORKSPACES: {
+      getByName: () => ({
+        busy: () => false,
+        stateInfo: () => ({ locked: false }),
+        readRecord: () => ({ version: 0, value: null }),
+        compareAndSet: () => true,
+      }),
+    },
+    RUNS: { getByName: () => ({ snapshot: () => null }) },
+  } as unknown as Env;
+  const app = new Hono<AppEnv>();
+  app.use("*", async (c, next) => {
+    c.set("db", env.DB.withSession("first-primary"));
+    const scope = "access:" + (Math.floor(Date.now() / 1000) + 300);
+    c.set("principal", { kind: "user", id: "u", name: "Owner", owner: true, scope });
+    await next();
+  });
+  app.onError((error) => {
+    if (error instanceof ApiError) return errorResponse(error.status, error.message);
+    throw error;
+  });
+  registerAutomation(app);
+  registerDirectory(app);
+  const request = (method: string, path: string, body?: unknown) =>
+    app.request(path, { method, body: JSON.stringify(body) }, env);
+  return { request, env };
+}
+
+test("before first apply both clocks skip empty slots but Check now reports the error", async () => {
+  using db = setup();
+  const { request, env } = automationHost(db);
+  db.exec("UPDATE schedules SET failures=4,scheduled_cron=cron,last_checked_at='prior'");
+  const read = db.prepare("SELECT * FROM schedules");
+  const due = 3 * 3600;
+  // The first worker lost the claim reply. Recover it, then run the tied check.
+  const claim = db.prepare(claimSlot);
+  expect(claim.run(0, due, "scheduled:" + due, "scheduled", "ws", 1, 0, 0).changes).toBe(1);
+  await tick(env, due * 1000);
+  const unchanged = { run_checked: due, pending_slot: null, failures: 4, paused: 0 };
+  expect(read.get()).toMatchObject({ ...unchanged, checked: 0, last_checked_at: "prior" });
+  await tick(env, due * 1000);
+  expect(read.get()).toMatchObject({
+    ...unchanged,
+    checked: due,
+    status: "unknown",
+    last_checked_at: "prior",
+  });
+  // A manual claim recovered by the clock must still record a failed attempt.
+  expect(db.prepare(manualCheck).run("lost", "ws").changes).toBe(1);
+  await tick(env, due * 1000);
+  expect(read.get()).toMatchObject({ ...unchanged, status: "errored" });
+  const response = await request("POST", "/api/internal/drift/ws/check");
+  expect(response.status).toBe(422);
+  expect(read.get()).toMatchObject({ ...unchanged, status: "errored" });
 });
 
 test("only automatic failures under the current schedule count toward pause, preserving drift evidence", () => {
@@ -141,7 +232,6 @@ test("a schedule edit leaves a parked run alone and excludes its stale result", 
     const save = db.prepare(editSchedule);
     const pause = (revision: number) =>
       save.run("0 3 * * *", "0 6 * * *", 1, 1, "ws", revision).changes;
-    const grant = db.prepare(scheduleAuthorization);
     const read = db.prepare("SELECT 1 enabled,* FROM schedules");
     db.exec("UPDATE schedules SET status='drifted',run_id='evidence',failures=2");
     const claim = db.prepare(claimSlot);
@@ -167,18 +257,40 @@ test("a schedule edit leaves a parked run alone and excludes its stale result", 
       status: "drifted",
       failures: 2,
     });
-    db.exec("UPDATE schedules SET checked=0,run_checked=0,paused=0");
-    claim.run(0, 120, "scheduled:120", "scheduled", "ws", 2, 0, 0);
-    db.exec("UPDATE schedules SET pending_run='automatic'");
-    expect(pause(2)).toBe(0);
-    expect(grant.get("ws", "automatic")).toMatchObject({ pending_slot: "scheduled:120" });
-    expect(grant.get("ws", "wrong")).toBeUndefined();
-    db.exec("UPDATE workspaces SET settings=json_set(settings,'$.assessmentsEnabled',0)");
-    expect(read.get()).toMatchObject({ failures: 0 });
-    expect(grant.get("ws", "automatic")).toBeUndefined();
   } finally {
     db.close();
   }
+});
+
+test("a workspace edit cannot revoke a scheduled automatic approval", async () => {
+  const ws = "ws-test";
+  using db = setup(ws);
+  const { request, env } = automationHost(db);
+  db.exec("UPDATE schedules SET scheduled_cron='* * * * *',auto_apply=1,failures=4");
+  const slot = "scheduled:60";
+  const run = await systemRunId(ws, "scheduled", slot);
+  db.prepare(claimSlot).run(0, 60, slot, "scheduled", ws, 1, 0, 0);
+  const workspace = db.prepare("SELECT name,revision,assessments_enabled FROM workspaces");
+  const policy = db.prepare("SELECT revision,failures,pending_slot FROM schedules");
+  const grant = db.prepare(scheduleAuthorization);
+  const toggle = () =>
+    request("PATCH", "/api/v2/workspaces/" + ws, {
+      data: { type: "workspaces", attributes: { name: "edited", "assessments-enabled": false } },
+    });
+  const before = workspace.get();
+  expect((await toggle()).status).toBe(409);
+  db.prepare("UPDATE schedules SET pending_run=?").run(run);
+  expect((await toggle()).status).toBe(409);
+  expect(workspace.get()).toEqual(before);
+  expect(policy.get()).toEqual({ revision: 1, failures: 4, pending_slot: slot });
+  expect(db.prepare(editSchedule).run("0 3 * * *", null, 0, 1, ws, 1).changes).toBe(0);
+  expect(grant.get(ws, run)).toMatchObject({ pending_slot: slot });
+  expect(grant.get(ws, "wrong")).toBeUndefined();
+  await onRunComplete(env, ws, run, "canceled", false, false);
+  expect(grant.get(ws, run)).toBeUndefined();
+  expect((await toggle()).status).toBe(200);
+  expect(workspace.get()).toMatchObject({ name: "edited", assessments_enabled: 0 });
+  expect(policy.get()).toEqual({ revision: 2, failures: 0, pending_slot: null });
 });
 
 test("lost acknowledgements keep one run identity and stale leases cannot deliver or apply again", async () => {

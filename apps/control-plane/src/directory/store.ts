@@ -1,4 +1,5 @@
 import type { Versioned } from "../records";
+import { scheduleConflict } from "../automation/lifecycle";
 import { fail, workspace, type Ctx, type Env } from "../platform";
 import { bootstrapName, type Mode, type Settings, type WorkspaceSettings } from "./input";
 
@@ -107,6 +108,7 @@ export async function write(statement: D1PreparedStatement) {
     if (!result.meta.changes) fail(409, "This resource changed. Read it again.");
   } catch (error) {
     const msg = String(error);
+    if (msg.includes("Schedule policy in use")) fail(409, scheduleConflict);
     if (msg.includes("UNIQUE constraint failed")) fail(422, "Name already taken.");
     if (msg.includes("FOREIGN KEY constraint failed"))
       fail(422, "A related resource is missing or still in use.");

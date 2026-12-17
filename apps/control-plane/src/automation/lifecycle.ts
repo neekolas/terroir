@@ -81,6 +81,9 @@ const driftChanged = "(cron<>?1 OR paused<>?4)";
 const runChanged = "(scheduled_cron IS NOT ?2 OR auto_apply<>?3 OR paused<>?4)";
 const policyChanged = `(${driftChanged} OR ${runChanged})`;
 
+export const scheduleConflict =
+  "This schedule changed or is in use. Wait for any automatic apply to finish, then refresh and try again.";
+
 // A parked plan keeps its lease. A pause keeps the failure evidence until
 // resume. Saving an unchanged policy cannot discard an in-flight outcome.
 export const editSchedule = `UPDATE schedules SET cron=?1,scheduled_cron=?2,auto_apply=?3,paused=?4,
@@ -88,8 +91,7 @@ export const editSchedule = `UPDATE schedules SET cron=?1,scheduled_cron=?2,auto
   revision=revision+${policyChanged},
   checked=CASE WHEN ${driftChanged} THEN unixepoch() ELSE checked END,
   run_checked=CASE WHEN ${runChanged} THEN unixepoch() ELSE coalesce(run_checked,checked) END
-  WHERE workspace_id=?5 AND revision=?6 AND (pending_slot IS NULL OR pending_policy='manual-check'
-    OR (pending_run IS NOT NULL AND (pending_policy='scheduled' OR pending_revision<>revision)))`;
+  WHERE workspace_id=?5 AND revision=?6 AND policy_editable`;
 
 // A run may start before the worker attaches pending_run. The caller must
 // verify the deterministic ID for the returned slot even in that window.
