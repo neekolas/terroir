@@ -65,8 +65,10 @@ async function read(c: Ctx) {
 
 async function effective(c: Ctx) {
   const ws = await parent(c, false);
-  const { items, meta } = page(c, await effectiveVariables(c.env, ws));
+  const { variables, projectId } = await effectiveVariables(c.env, ws);
+  const { items, meta } = page(c, variables);
   await audit(c.env, c.var.principal, "var.read", ws);
+  await requirePermission(c, "variables:read", ws, projectId);
   return json(
     items.map(({ source, variable }) =>
       variableResource(source.id, variable, {

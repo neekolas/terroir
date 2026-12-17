@@ -39,15 +39,20 @@ async function sets(c: Ctx, setId?: string) {
   }));
 }
 
-// Project membership can grant access to an applicable set through a workspace.
-// Only the set's administrator (or a bootstrap refresh grant) can enumerate
-// its full membership and access its variables directly.
+// The owning project controls the set itself. Assigning a set also requires
+// permission on the destination. An attachment never changes the owner.
 async function permitted(c: Ctx, parent: string | null, write: boolean) {
   const { principal } = c.var;
-  if (!write && principal.kind === "management") return can(c.env, principal, "variables:read");
-  return parent
-    ? can(c.env, principal, "admin", undefined, parent)
-    : can(c.env, principal, "owner");
+  if (parent)
+    return can(
+      c.env,
+      principal,
+      write ? "variable-sets:write" : "variable-sets:read",
+      undefined,
+      parent,
+    );
+  if (!write && principal.kind === "management") return can(c.env, principal, "variable-sets:read");
+  return can(c.env, principal, "owner");
 }
 
 export async function getSet(c: Ctx, setId: string, write: boolean) {
@@ -125,6 +130,7 @@ export async function listSets(c: Ctx) {
   if (!workspaceId && !projectId) checkOrg(c);
   let project = projectId;
   let bootstrap = false;
+  let showInherited = !!workspaceId;
   if (workspaceId) {
     await requirePermission(c, "variables:read", workspaceId);
     const ws =
@@ -135,7 +141,9 @@ export async function listSets(c: Ctx) {
     project = ws.project_id;
     bootstrap = !!ws.bootstrap;
   } else if (projectId) {
-    await requirePermission(c, "variables:read", undefined, projectId);
+    await requirePermission(c, "variable-sets:read", undefined, projectId);
+    // Project set readers must not gain access to organization-owned values.
+    showInherited = await can(c.env, c.var.principal, "admin", undefined, projectId);
     if (!(await c.var.db.prepare("SELECT 1 FROM projects WHERE id=?").bind(projectId).first()))
       fail(404, "Project not found");
   }
@@ -152,9 +160,10 @@ export async function listSets(c: Ctx) {
     )
       continue;
     const owner = s.parent_project_id;
+    if (owner && project && (owner !== project || bootstrap)) continue;
     if (!access.has(owner)) access.set(owner, await permitted(c, owner, false));
     if (access.get(owner)) visible.push(s);
-    else if (project) {
+    else if (showInherited) {
       visible.push({
         ...s,
         projects: s.projects.filter((p) => p.id === project),
@@ -163,7 +172,10 @@ export async function listSets(c: Ctx) {
     }
   }
   const { items, meta } = page(c, visible);
-  return present(c, items, 200, meta);
+  const response = await present(c, items, 200, meta);
+  // A move during a multi-actor read must not expose the other project's sets.
+  if (workspaceId) await requirePermission(c, "variables:read", workspaceId, project);
+  return response;
 }
 
 export async function readSet(c: Ctx) {
@@ -199,7 +211,7 @@ async function authorizeTargets(c: Ctx, parent: string | null, type: Target, ids
       if (parent && id !== parent) fail(422, "Variable set belongs to another project");
       await requirePermission(c, "admin", undefined, id);
     } else {
-      await requirePermission(c, "variables", id);
+      await requirePermission(c, "variables", id, parent ?? undefined);
     }
   }
 }
