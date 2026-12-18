@@ -1,0 +1,129 @@
+---
+import ArrowRight from "@lucide/astro/icons/arrow-right";
+import ArrowUpRight from "@lucide/astro/icons/arrow-up-right";
+import Copy from "@lucide/astro/icons/copy";
+import Check from "@lucide/astro/icons/check";
+import "../styles/home.css";
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, "");
+const mark = base + "/beret.svg";
+const title = "Terroir — Self Hosted Terraform. But Not Scary.";
+const description =
+  "Terroir is a Terraform front-end and execution layer designed around OIDC Federation. Say No to deploy tokens, Github Apps, and long-lived secrets.";
+const features = [
+  [
+    "Terraform Cloud",
+    "A drop-in replacement for Terraform Cloud with full API compatibility. Supports projects, workspaces, run triggers, and variable sets.",
+  ],
+  ["Self-hosted", "Self-host Terroir on Cloudflare Workers with scale-to-zero pricing."],
+  [
+    "Managed sign-in",
+    "Cloudflare Access manages authentication and works with dozens of identity providers.",
+  ],
+  ["MIT licensed", "Use, modify, and redistribute Terroir under the MIT license."],
+];
+const example = `terraform {
+  cloud {
+    hostname     = "tf.example.org"
+    organization = "acme"
+    workspaces { name = "api-prod" }
+  }
+}`;
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <meta name="theme-color" content="#fcf9f1" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    {Astro.site && <link rel="canonical" href={new URL(base + "/", Astro.site)} />}
+    <link rel="icon" type="image/svg+xml" href={base + "/mark.svg"} />
+  </head>
+  <body id="top">
+    <header>
+      <a class="wordmark" href={base + "/"}>
+        <img src={mark} width="40" height="40" alt="" />
+        Terroir
+      </a>
+      <nav aria-label="Main">
+        <a href={base + "/docs/"}>Docs</a>
+        <a href="https://github.com/neekolas/terroir">
+          GitHub <ArrowUpRight size={18} aria-hidden="true" />
+        </a>
+      </nav>
+    </header>
+    <main>
+      <h1>
+        Self Hosted Terraform.
+        <br />
+        But Not{" "}
+        <span>
+          Scary<span class="period">.</span>
+          <svg aria-hidden="true" viewBox="0 0 200 15" preserveAspectRatio="none">
+            <path d="M0 8 Q72 -3 197 1 L200 6 Q100 6 1 14 Z" fill="currentColor" />
+          </svg>
+        </span>
+      </h1>
+      <div class="intro">
+        <p>{description}</p>
+        <div class="actions">
+          <a href={base + "/start/install/"}>
+            Install Terroir <ArrowRight size={21} aria-hidden="true" />
+          </a>
+          <a href={base + "/start/local/"}>Try it locally</a>
+        </div>
+      </div>
+      <figure>
+        <figcaption>main.tf</figcaption>
+        <pre><code>{example.split("\n").map((line, i) => <>{i > 0 && "\n"}{line.trimStart().startsWith("hostname") ? <strong>{line}</strong> : line}</>)}</code></pre>
+        <button hidden type="button" aria-label="Copy main.tf" title="Copy main.tf">
+          <Copy size={18} aria-hidden="true" />
+          <Check size={18} aria-hidden="true" />
+        </button>
+        <span role="status"></span>
+      </figure>
+      <dl>
+        {features.map(([name, detail]) => (
+          <div>
+            <dt>{name}</dt>
+            <dd>{detail}</dd>
+          </div>
+        ))}
+      </dl>
+    </main>
+    <footer>
+      <a href="#top" aria-label="Back to top">
+        <img src={mark} width="32" height="32" alt="" />
+      </a>
+      <a href="https://opensource.org/license/mit/">MIT License</a>
+    </footer>
+    <script>
+      const button = document.querySelector("figure button");
+      const source = document.querySelector("figure code");
+      const status = document.querySelector('[role="status"]');
+      if (button instanceof HTMLButtonElement && source && status && navigator.clipboard) {
+        button.hidden = false;
+        let timeout: number;
+        button.addEventListener("click", async () => {
+          window.clearTimeout(timeout);
+          try {
+            await navigator.clipboard.writeText(source.textContent ?? "");
+            button.classList.add("copied");
+            status.textContent = "Copied";
+          } catch {
+            status.textContent = "Select code to copy";
+          }
+          timeout = window.setTimeout(() => {
+            status.textContent = "";
+            button.classList.remove("copied");
+          }, 2200);
+        });
+      }
+    </script>
+  </body>
+</html>

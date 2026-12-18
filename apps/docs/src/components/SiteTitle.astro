@@ -1,15 +1,18 @@
 ---
-import Orbit from "@lucide/astro/icons/orbit";
+const base = import.meta.env.BASE_URL.replace(/\/$/, "");
 ---
 
-<a href={Astro.locals.starlightRoute.siteTitleHref} translate="no">
-  <Orbit size={26} stroke-width={2.1} aria-hidden="true" />
-  terroir
+<div translate="no">
+  <a href={base + "/"}>
+    <img src={base + "/beret.svg"} alt="" width="28" height="28" />
+    Terroir
+  </a>
   <span aria-hidden="true">/</span>
-  <strong>Docs</strong>
-</a>
+  <a href={base + "/docs/"}>Docs</a>
+</div>
 
 <style>
+  div,
   a {
     display: inline-flex;
     align-items: center;
@@ -21,16 +24,23 @@ import Orbit from "@lucide/astro/icons/orbit";
     text-decoration: none;
     white-space: nowrap;
   }
-  a :global(svg) {
+  a:hover {
+    color: var(--sl-color-text-accent);
+  }
+  img {
     margin-right: 0.52rem;
-    color: var(--mint);
+  }
+  :global([data-theme="dark"]) img {
+    background: #fcf9f1;
+    padding: 2px;
+    border-radius: 6px;
   }
   span {
     margin-inline: 0.8rem;
     font-weight: 350;
     color: var(--sl-color-gray-4);
   }
-  strong {
+  a:last-child {
     font-size: 0.945rem;
     font-weight: 525;
     letter-spacing: -0.025em;

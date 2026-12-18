@@ -14,6 +14,7 @@ import Workflow from "@lucide/astro/icons/workflow";
 import { sections } from "../navigation";
 import Contours from "./Contours.astro";
 
+const base = import.meta.env.BASE_URL.replace(/\/$/, "");
 const icons = [SquareTerminal, Boxes, GitBranch, ServerCog, LibraryBig];
 const cloud = `terraform {
   cloud {
@@ -29,7 +30,7 @@ terraform plan`;
 
 <section class="intro">
   <div class="intro-text">
-    <a class="version" href="/reference/compatibility/">
+    <a class="version" href={base + "/reference/compatibility/"}>
       <span>Release candidate</span>
       Terraform 1.17.3
       <ChevronRight size={14} aria-hidden="true" />
@@ -43,10 +44,10 @@ terraform plan`;
       Terraform CLI you already have.
     </p>
     <div class="actions">
-      <a href="/start/local/">
+      <a href={base + "/start/local/"}>
         Try it locally <ArrowRight size={16} aria-hidden="true" />
       </a>
-      <a href="/start/install/">Install Terroir</a>
+      <a href={base + "/start/install/"}>Install Terroir</a>
     </div>
   </div>
   <div class="sample">
@@ -87,7 +88,7 @@ terraform plan`;
         <ul role="list">
           {items.map((page) => (
             <li>
-              <a href={`/${page.slug}/`}>{page.label}</a>
+              <a href={`${base}/${page.slug}/`}>{page.label}</a>
             </li>
           ))}
         </ul>
@@ -97,7 +98,7 @@ terraform plan`;
 </nav>
 
 <section class="demos" aria-label="Interactive examples">
-  <a href="/runs/lifecycle/">
+  <a href={base + "/runs/lifecycle/"}>
     <Workflow aria-hidden="true" />
     <div>
       <h2>Follow a run</h2>
@@ -105,7 +106,7 @@ terraform plan`;
     </div>
     <ArrowRight aria-hidden="true" size={18} />
   </a>
-  <a href="/runs/github/#test-a-caller">
+  <a href={base + "/runs/github/#test-a-caller"}>
     <ShieldCheck aria-hidden="true" />
     <div>
       <h2>Test GitHub trust</h2>

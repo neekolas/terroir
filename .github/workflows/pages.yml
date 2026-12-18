@@ -1,0 +1,53 @@
+name: Publish website
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'neekolas/terroir' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      TERROIR_DOCS_SITE: ${{ vars.TERROIR_DOCS_SITE }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      - run: npm install --global pnpm@10.33.4 --ignore-scripts
+      - name: Build homepage and manual
+        run: |
+          test -n "$TERROIR_DOCS_SITE"
+          pnpm install --frozen-lockfile
+          pnpm --filter @terroir-infra/docs check
+          pnpm run docs:build
+          test -s apps/docs/dist/index.html
+          test -s apps/docs/dist/docs/index.html
+      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
+        with:
+          path: apps/docs/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4

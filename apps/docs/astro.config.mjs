@@ -1,11 +1,31 @@
+import { unified } from "@astrojs/markdown-remark";
 import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
 import { sections } from "./src/navigation.ts";
 
+const site = process.env.TERROIR_DOCS_SITE && new URL(process.env.TERROIR_DOCS_SITE);
+const base = site ? site.pathname.replace(/\/$/, "") : "";
+
+// Astro prefixes generated routes. The manual also has root-relative Markdown links.
+function projectLinks() {
+  function visit(node) {
+    if (node.url?.startsWith("/") && !node.url.startsWith("//")) node.url = base + node.url;
+    node.children?.forEach(visit);
+  }
+  return visit;
+}
+
 export default defineConfig({
-  site: process.env.TERROIR_DOCS_SITE,
+  site: site?.origin,
+  base: base || "/",
+  markdown: {
+    processor: unified({ remarkPlugins: [projectLinks] }),
+  },
   server: { host: "127.0.0.1", port: Number(process.env.PORT || 4321) },
-  vite: { server: { strictPort: true } },
+  vite: {
+    build: { license: { fileName: "THIRD-PARTY-NOTICES.md" } },
+    server: { strictPort: true },
+  },
   devToolbar: { enabled: false },
   integrations: [
     starlight({
