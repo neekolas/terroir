@@ -1,3 +1,4 @@
+import { dashboard, requireEditable } from "../ownership";
 import { audit } from "../events";
 import { can, requirePermission } from "../identity";
 import { fail, id, json, type Ctx, type Row } from "../platform";
@@ -10,6 +11,7 @@ interface Attached {
   name: string;
 }
 interface VariableSet {
+  managed: number;
   id: string;
   name: string;
   description: string;
@@ -107,7 +109,13 @@ async function present(c: Ctx, items: VariableSet[], status = 200, meta?: Row) {
     resources.push({
       type: "varsets",
       id: s.id,
-      attributes: { name, description, global: !!s.global, priority: !!s.priority },
+      attributes: {
+        "iac-managed": !!s.managed,
+        name,
+        description,
+        global: !!s.global,
+        priority: !!s.priority,
+      },
       relationships,
     });
   }
@@ -231,17 +239,26 @@ async function save(
   replace: Partial<Record<Target, string[]>>,
 ) {
   const db = c.var.db;
-  const args = [s.name, s.description, s.global, s.priority, s.revision, s.id];
+  requireEditable(c, s.managed);
+  const args = [
+    Number(!dashboard(c)),
+    s.name,
+    s.description,
+    s.global,
+    s.priority,
+    s.revision,
+    s.id,
+  ];
   const statements = [
     expected
       ? db
           .prepare(
-            "UPDATE variable_sets SET name=?, description=?, global=?, priority=?, revision=? WHERE id=? AND revision=?",
+            "UPDATE variable_sets SET managed=?,name=?, description=?, global=?, priority=?, revision=? WHERE id=? AND revision=?",
           )
           .bind(...args, expected)
       : db
           .prepare(
-            "INSERT INTO variable_sets(name,description,global,priority,revision,id,parent_project_id) VALUES(?,?,?,?,?,?,?)",
+            "INSERT INTO variable_sets(managed,name,description,global,priority,revision,id,parent_project_id) VALUES(?,?,?,?,?,?,?,?)",
           )
           .bind(...args, s.parent_project_id),
   ];
@@ -289,6 +306,7 @@ export async function writeSet(c: Ctx) {
     replace[type] = ids;
   }
   const value = {
+    managed: old?.managed ?? 0,
     id: setId ?? id("varset"),
     name,
     description: stringAttr(a, "description", old?.description ?? "", 1024),
@@ -320,6 +338,7 @@ export async function attach(c: Ctx, type: Target) {
 
 export async function deleteSet(c: Ctx) {
   const s = await getSet(c, c.req.param("setId")!, true);
+  requireEditable(c, s.managed);
   const result = await c.var.db
     .prepare("DELETE FROM variable_sets WHERE id=? AND revision=?")
     .bind(s.id, s.revision)

@@ -1,3 +1,4 @@
+import { dashboard, requireEditable } from "../ownership";
 import { fail, id, json, type App, type Ctx, type Row } from "../platform";
 import { checkOrg, list, object, payload, string, strings } from "./common";
 import { requirePermission } from "./authorization";
@@ -10,9 +11,12 @@ interface Team {
   name: string;
   attributes: string;
   groups_json: string;
+  groups_managed: number;
+  members_managed: number;
   linked: number;
 }
 interface Member {
+  managed: number;
   id: string;
   email: string;
   subject: string | null;
@@ -54,6 +58,7 @@ function membership(c: Ctx, m: Member, teamIds: string[]) {
     type: "organization-memberships",
     attributes: {
       email: m.email,
+      "iac-managed": !!m.managed,
       status: membershipState(m),
       "org-role": orgRole(c.env, m),
     },
@@ -82,6 +87,8 @@ function teamResource(c: Ctx, t: Team, userIds: string[]) {
     id: t.id,
     attributes: {
       ...JSON.parse(t.attributes),
+      "groups-managed": !!t.groups_managed,
+      "members-managed": !!t.members_managed,
       name: t.name,
       "users-count": userIds.length,
       permissions: {
@@ -100,9 +107,11 @@ async function directory(c: Ctx) {
   // Terraform owns direct edges. Exposing a group member in the public set
   // makes tfe_team_organization_members try to remove it on every apply.
   // The browser shows effective access and labels both independent sources.
-  const browser = new URL(c.req.url).pathname.startsWith("/api/internal/v2/");
+  const browser = dashboard(c);
   const [members, teams, relations] = await session.batch<Row>([
-    session.prepare("SELECT id,email,subject,org_role FROM users WHERE disabled=0 ORDER BY email"),
+    session.prepare(
+      "SELECT id,email,subject,org_role,managed FROM users WHERE disabled=0 ORDER BY email",
+    ),
     session.prepare(`SELECT *, (${linked}) AS linked FROM teams ORDER BY name`),
     session
       .prepare(`SELECT team_id,user_id,max(direct) AS direct,max(inherited) AS inherited FROM (
@@ -164,11 +173,14 @@ async function teams(c: Ctx) {
       ];
     });
   }
+  if (current) requireEditable(c, JSON.parse(current.attributes)["iac-managed"]);
   if (method === "DELETE") {
     const [deleted] = await session.batch([
       session
-        .prepare(`DELETE FROM teams WHERE id=? AND (? OR NOT (${linked})) RETURNING id`)
-        .bind(teamId!, Number(mayDeleteLinked(c))),
+        .prepare(
+          `DELETE FROM teams WHERE id=? AND attributes=? AND (? OR NOT (${linked})) RETURNING id`,
+        )
+        .bind(teamId!, current!.attributes, Number(mayDeleteLinked(c))),
       session
         .prepare(
           "DELETE FROM api_tokens WHERE kind='team' AND subject=? AND NOT EXISTS (SELECT 1 FROM teams WHERE id=?)",
@@ -192,6 +204,7 @@ async function teams(c: Ctx) {
   const name = string(attrs.name);
   if (!/^[\w .-]+$/.test(name)) fail(422, "Invalid team name");
   const fields = JSON.stringify({
+    "iac-managed": !dashboard(c),
     "organization-access": object(attrs["organization-access"] ?? {}),
     visibility: attrs.visibility ?? "secret",
     "sso-team-id": attrs["sso-team-id"] ?? "",
@@ -258,6 +271,7 @@ async function members(c: Ctx) {
   if (c.req.method === "DELETE") {
     if (!current || current.email === c.env.OWNER_EMAIL.toLowerCase())
       fail(403, "Cannot remove the owner");
+    requireEditable(c, current.managed);
     await session.batch(removeMember.map((sql) => session.prepare(sql).bind(current.id)));
     return c.body(null, 204);
   }
@@ -266,18 +280,27 @@ async function members(c: Ctx) {
   if (users.some((m) => m.email === email)) fail(422, "Already a member");
   const rel = object(data.relationships ?? {});
   const teamIds = rel.teams ? identifiers(object(rel.teams).data) : [];
+  if (dashboard(c) && teamIds.length) fail(422, "Add members from the team page.");
   const knownTeams = new Set(groups.map((t) => t.id));
   if (teamIds.some((t) => !knownTeams.has(t))) fail(422, "Team not found");
   // New membership, new ID. An old durable principal must stay revoked on re-invite.
   // A competing invite that lost the email constraint cannot grant the winner's user any teams.
   const userId = id("user");
   const statements = [
-    session.prepare(inviteMember).bind(userId, email),
+    session.prepare(inviteMember).bind(userId, email, Number(!dashboard(c))),
     session
       .prepare(`INSERT INTO team_memberships(team_id,user_id)
         SELECT j.value,u.id FROM json_each(?) j JOIN users u ON u.id=?`)
       .bind(JSON.stringify(teamIds), userId),
   ];
+  if (teamIds.length)
+    statements.push(
+      session
+        .prepare(
+          "UPDATE teams SET members_managed=1 WHERE id IN (SELECT value FROM json_each(?)) AND EXISTS(SELECT 1 FROM users WHERE id=?)",
+        )
+        .bind(JSON.stringify(teamIds), userId),
+    );
   const rows = await session.batch<Member>(statements);
   const added = rows[0].results[0];
   if (!added) fail(409, "Already a member");
@@ -320,25 +343,34 @@ async function relationships(c: Ctx) {
   // The provider sends the whole set at once. Batch a replacement atomically
   // and bind one JSON array regardless of the number of requested members.
   const ids = JSON.stringify(memberIds);
-  if (c.req.method === "DELETE") {
-    await session
-      .prepare(
-        "DELETE FROM team_memberships WHERE team_id=? AND user_id IN (SELECT value FROM json_each(?))",
-      )
-      .bind(teamId, ids)
-      .run();
-  } else {
-    const insert = session
-      .prepare(`INSERT OR IGNORE INTO team_memberships(team_id,user_id)
-        SELECT ?,id FROM users WHERE disabled=0 AND id IN (SELECT value FROM json_each(?))`)
-      .bind(teamId, ids);
-    if (c.req.method === "PATCH")
-      await session.batch([
-        session.prepare("DELETE FROM team_memberships WHERE team_id=?").bind(teamId),
-        insert,
-      ]);
-    else await insert.run();
+  const team = groups.find((t) => t.id === teamId)!;
+  requireEditable(c, team.members_managed);
+  const managed = Number(!dashboard(c));
+  const writes = [
+    session
+      .prepare("UPDATE teams SET members_managed=? WHERE id=? AND members_managed=? RETURNING id")
+      .bind(managed, teamId, team.members_managed),
+  ];
+  if (c.req.method === "DELETE" || c.req.method === "PATCH") {
+    writes.push(
+      session
+        .prepare(
+          `DELETE FROM team_memberships WHERE team_id=? AND EXISTS(SELECT 1 FROM teams WHERE id=? AND members_managed=?) AND (? OR user_id IN (SELECT value FROM json_each(?)))`,
+        )
+        .bind(teamId, teamId, managed, Number(c.req.method === "PATCH"), ids),
+    );
   }
+  if (c.req.method !== "DELETE") {
+    writes.push(
+      session
+        .prepare(`INSERT OR IGNORE INTO team_memberships(team_id,user_id)
+        SELECT ?,id FROM users WHERE disabled=0 AND id IN (SELECT value FROM json_each(?))
+        AND EXISTS(SELECT 1 FROM teams WHERE id=? AND members_managed=?)`)
+        .bind(teamId, ids, teamId, managed),
+    );
+  }
+  const [saved] = await session.batch(writes);
+  if (!saved.results.length) fail(409, "Membership changed. Reload and try again.");
   return c.body(null, 204);
 }
 
@@ -354,7 +386,7 @@ async function setRole(c: Ctx) {
   const updated = await c.var.db
     .prepare(
       `UPDATE users SET org_role=? WHERE id=? AND email<>?
-     AND disabled=0 AND subject IS NOT NULL RETURNING id`,
+     AND disabled=0 AND managed=0 AND subject IS NOT NULL RETURNING id`,
     )
     .bind(role, userId, c.env.OWNER_EMAIL)
     .first();
@@ -380,7 +412,7 @@ export function registerTeams(app: App) {
       const teamId = c.req.param("id");
       const session = c.var.db;
       const team = await session
-        .prepare("SELECT groups_json FROM teams WHERE id=?")
+        .prepare("SELECT groups_json,groups_managed FROM teams WHERE id=?")
         .bind(teamId)
         .first<Team>();
       if (!team) fail(404, "Team not found");
@@ -389,11 +421,20 @@ export function registerTeams(app: App) {
         if (!groups.length) fail(404, "Binding not found");
         return c.json({ id: teamId, groups });
       }
+      requireEditable(c, team.groups_managed);
       const groups = c.req.method === "DELETE" ? [] : strings((await payload(c)).groups);
       if (c.req.method === "PUT") await guard(c, "owner");
       const updated = await session
-        .prepare("UPDATE teams SET groups_json=? WHERE id=? AND groups_json=? RETURNING id")
-        .bind(JSON.stringify(groups), teamId, team.groups_json)
+        .prepare(
+          "UPDATE teams SET groups_json=?,groups_managed=? WHERE id=? AND groups_json=? AND groups_managed=? RETURNING id",
+        )
+        .bind(
+          JSON.stringify(groups),
+          Number(!dashboard(c) && groups.length > 0),
+          teamId,
+          team.groups_json,
+          team.groups_managed,
+        )
         .first();
       if (!updated) fail(409, "Team binding changed. Reload and try again.");
       return c.req.method === "DELETE" ? c.body(null, 204) : c.json({ id: teamId, groups });

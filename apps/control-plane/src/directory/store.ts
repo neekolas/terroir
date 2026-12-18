@@ -1,3 +1,4 @@
+import { dashboard, requireEditable } from "../ownership";
 import type { Versioned } from "../records";
 import { scheduleConflict } from "../automation/lifecycle";
 import { fail, workspace, type Ctx, type Env } from "../platform";
@@ -125,8 +126,28 @@ export async function save(
   project?: string,
 ) {
   const table = project ? "workspaces" : "projects";
+  if (previous) {
+    const prior = JSON.parse(previous.settings);
+    requireEditable(c, prior.managed);
+    if (
+      project &&
+      dashboard(c) &&
+      "assessmentsEnabled" in s &&
+      prior.assessmentsEnabled !== s.assessmentsEnabled
+    ) {
+      // Schedule writes also advance this workspace's revision.
+      requireEditable(
+        c,
+        await c.var.db
+          .prepare("SELECT managed FROM schedules WHERE workspace_id=?")
+          .bind(id)
+          .first("managed"),
+      );
+    }
+  }
+  const saved = { ...s, managed: !dashboard(c) };
   const fields = project ? ["name", "settings", "project_id"] : ["name", "settings"];
-  const values = [name, JSON.stringify(s), ...(project ? [project] : [])];
+  const values = [name, JSON.stringify(saved), ...(project ? [project] : [])];
   const db = c.var.db;
   if (!previous) {
     await write(
@@ -156,9 +177,9 @@ export async function move(c: Ctx, ids: Map<string, number>, dest: string) {
       .prepare(`WITH requested AS MATERIALIZED (
       SELECT w.id FROM json_each(?) j JOIN workspaces w ON w.id=j.key AND w.revision=j.value
       WHERE w.delete_token IS NULL AND w.bootstrap=0
-    ) UPDATE workspaces SET project_id=?,revision=revision+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+    ) UPDATE workspaces SET project_id=?,settings=json_set(settings,'$.managed',json(?)),revision=revision+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
       WHERE id IN requested AND (SELECT count(*) FROM requested)=?`)
-      .bind(expected, dest, ids.size),
+      .bind(expected, dest, JSON.stringify(!dashboard(c)), ids.size),
   );
   await Promise.all([...ids.keys()].map((id) => entry(c, "workspaces", id)));
 }

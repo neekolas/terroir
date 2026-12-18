@@ -45,6 +45,8 @@ export type Resource = {
     "updated-at"?: string;
     "tag-names"?: string[];
     "iac-managed"?: boolean;
+    "groups-managed"?: boolean;
+    "members-managed"?: boolean;
     "execution-mode"?: string;
     "terraform-version"?: string;
     "working-directory"?: string;

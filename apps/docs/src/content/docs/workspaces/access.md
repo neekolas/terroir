@@ -15,6 +15,24 @@ In the [small organization example](/start/organization/), `acme` has two projec
 The `read` preset includes raw state, which can contain credentials. For a reviewer who only needs to inspect runs, use a separate custom grant. Check that the reviewer has no broader access through another team.
 :::
 
+## How to tell who manages a resource
+
+**Managed by Terraform** means you can inspect the resource in the dashboard, but you cannot edit or delete it there, even as an owner. Change the [organization configuration](/start/organization/#where-to-make-changes) and review the plan. You can still approve runs, read logs and inspect history with the usual permissions.
+
+Terroir uses the credential that saves the configuration.
+
+| How you save a change | Where to make the next change |
+| --- | --- |
+| Dashboard signed in through Cloudflare Access | Dashboard or Terraform |
+| Bootstrap Terraform apply with a temporary run credential | Terraform |
+| Personal, team or organization API token, including a script | Terraform or an authorized API client |
+
+Each resource has its own owner. For example, a workspace can be read-only while a variable you added in the dashboard remains editable. A team's name, direct membership list, group mapping and access grants are separate. A workspace's output sharing follows the workspace. A variable set's assignments follow the set.
+
+:::note[Imports and upgrades]
+Reading a resource, including during an import, does not claim it. The first API write makes it read-only in the dashboard. Removing it from Terraform state does not unlock it. On upgrade, projects and workspaces retain their previous management flag. Older resources without a flag remain editable until an API write. Check your configuration before editing them.
+:::
+
 ## Add a teammate
 
 1. Check the [organization setup](/start/organization/). By default, Cloudflare Access admits only the owner's email and requires MFA. Add approved email addresses or email domains to the members policy in Access. Keep the owner and MFA requirement in place. A whole domain allows everyone who authenticates with that domain to join.
@@ -51,8 +69,6 @@ Configure [GitHub callers](/runs/github/) separately from team membership.
 
 The organization starts with **Default Project** and remote execution. Create a project in **Permissions → Projects** or use the default. In **Workspaces → New workspace**, choose the project and set the working directory relative to the uploaded root, such as `api/dev`. Execution can inherit from the project, then the organization. Ordinary workspaces allow speculative and destroy plans by default. Automatic applies and output sharing start off.
 
-For a move, open **Settings → Edit settings**, change **Project** and select **Save changes**. The form requires workspace settings access and move rights in both projects. Workspace admin alone is insufficient. If the workspace changed during editing, reload and compare the current settings before saving again.
+To move a workspace you manage in the UI, open **Settings → Edit settings**, change **Project** and select **Save changes**. The form requires workspace settings access and move rights in both projects. Workspace admin alone is insufficient. If the workspace changed during editing, reload and compare the current settings before saving again.
 
 The workspace keeps its ID. Recheck inherited execution, team grants, [variables and output sharing](/workspaces/variables/), project restrictions on GitHub callers and [cloud credentials](/runs/credentials/). Moving drops direct attachments to sets owned by the old project. A producer sharing with its project now shares with the new project.
-
-**Managed via API** means a Terraform provider or SDK client has written settings for this project or workspace. Other scripts can use the same client. Check the Terraform configuration before editing so the next apply preserves your change. The label is advisory and grants no permissions.

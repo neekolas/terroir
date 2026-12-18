@@ -18,6 +18,7 @@ import {
 } from "./api";
 import {
   Action,
+  Managed,
   type ActionProps,
   Badge,
   CheckBox,
@@ -57,7 +58,9 @@ export function General() {
                   </dd>
                 </div>
                 <div>
-                  <dt>Default execution</dt>
+                  <dt>
+                    Default execution <Managed item={data} />
+                  </dt>
                   <dd>{data.attributes["default-execution-mode"]}</dd>
                 </div>
                 <div>
@@ -68,6 +71,7 @@ export function General() {
               {data.attributes.permissions?.["can-update"] && (
                 <div className="line">
                   <Action
+                    disabled={data.attributes["iac-managed"]}
                     label="Change default execution"
                     title="Default execution"
                     submit={(f) =>
@@ -100,6 +104,7 @@ export function General() {
   );
 }
 export type Drift = {
+  managed?: boolean;
   id: string;
   revision: number;
   name: string;
@@ -339,10 +344,12 @@ export function DriftPage() {
                           {remote &&
                             row.status === "drifted" &&
                             permissions?.["can-queue-apply"] && <Remediation row={row} />}
+                          <Managed managed={row.managed} />
                           {check && <Action {...check} />}
                           {permissions?.["can-update"] && (
                             <Action
                               label="Schedule"
+                              disabled={row.managed}
                               title={"Drift schedule · " + row.name}
                               submit={(f) => {
                                 const scheduledCron = text(f, "scheduledCron") || null;

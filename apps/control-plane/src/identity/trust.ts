@@ -1,3 +1,4 @@
+import { dashboard, requireEditable } from "../ownership";
 import {
   evaluateGitHubOidcTrust,
   scopes,
@@ -53,18 +54,17 @@ function policy(ruleId: string, data: Row): Policy {
     token_ttl_seconds: ttl(data.token_ttl_seconds),
   };
   // An ignored typo could enable a rule or drop its environment constraint.
-  if (Object.keys(data).some((key) => !Object.hasOwn(rule, key)))
+  if (Object.keys(data).some((key) => key !== "managed" && !Object.hasOwn(rule, key)))
     fail(422, "Unknown GitHub trust rule field");
   return rule;
 }
-function parseRule(row: { policy: string }): Policy {
+function parseRule(row: { policy: string }): Policy & { managed?: boolean } {
   return JSON.parse(row.policy);
 }
 async function ruleRoute(c: Ctx) {
   const ruleId = c.req.param("ruleId");
   const session = c.var.db;
-  // Check the original URL. The router aliases /internal/admin to /v1/admin.
-  const browser = new URL(c.req.url).pathname.startsWith("/api/internal/");
+  const browser = dashboard(c);
   if (c.req.method !== "GET" || c.var.principal.kind !== "management")
     await requirePermission(c, "owner");
   if (!ruleId)
@@ -90,7 +90,8 @@ async function ruleRoute(c: Ctx) {
     // Terraform may omit the revision on its declarative PUT.
     if ((browser || input.revision !== undefined) && input.revision !== (current?.revision ?? null))
       fail(409, "Trust rule changed. Reload and try again.");
-    const r = policy(ruleId, input);
+    requireEditable(c, current?.managed);
+    const r = { ...policy(ruleId, input), managed: !browser };
     if (!r.project_id && !r.workspace_id) fail(422, "Specify a project or workspace");
     if (
       r.project_id &&
@@ -132,10 +133,17 @@ async function ruleRoute(c: Ctx) {
     if (browser) {
       const revision = c.req.raw.body && (await payload(c)).revision;
       await requirePermission(c, "owner");
+      const rule = await session
+        .prepare("SELECT policy FROM github_oidc_trust_rules WHERE id=?")
+        .bind(ruleId)
+        .first<{ policy: string }>();
+      requireEditable(c, rule && parseRule(rule).managed);
       if (
         typeof revision !== "string" ||
         !(await session
-          .prepare("DELETE FROM github_oidc_trust_rules WHERE id=? AND revision=? RETURNING id")
+          .prepare(
+            "DELETE FROM github_oidc_trust_rules WHERE id=? AND revision=? AND coalesce(json_extract(policy,'$.managed'),0)=0 RETURNING id",
+          )
           .bind(ruleId, revision)
           .first())
       )

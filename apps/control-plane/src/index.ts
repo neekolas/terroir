@@ -1,3 +1,4 @@
+import { credentialType } from "./ownership";
 import { registerInstall } from "./install";
 import { errorResponse } from "@terroir-infra/tfe-protocol";
 import { Hono } from "hono";
@@ -174,7 +175,15 @@ app.use("*", async (c, next) => {
 app.get("/api/internal/session", async (c) => {
   const { name, id, kind, email, owner, orgRole } = c.var.principal;
   return c.json({
-    principal: { id, name, email, owner, orgRole, kind },
+    principal: {
+      id,
+      name,
+      email,
+      owner,
+      orgRole,
+      kind,
+      credentialType: credentialType(c.var.principal),
+    },
     organization: c.env.ORG_NAME,
     bootstrap: await bootstrapStatus(c.env),
   });

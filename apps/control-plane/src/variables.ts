@@ -106,7 +106,7 @@ async function write(c: Ctx) {
   const variableId = c.req.param("variableId");
   const attrs =
     c.req.method === "DELETE" ? null : (await resource(c, "vars", variableId)).attributes;
-  const result = await changeVariable(c.env, scope, variableId, attrs);
+  const result = await changeVariable(c, scope, variableId, attrs);
   return result ? json(variableResource(scope, result), variableId ? 200 : 201) : c.body(null, 204);
 }
 

@@ -137,7 +137,9 @@ The gateway exchanges Cloudflare's managed token. The runner receives short-live
 
 ### 4.1 Explicit Project & Workspace Management Policy
 
-An authorized administrator can use Terraform, the Web UI or the API. Keep one source of truth for each resource. Reconcile manual edits to Terraform-managed settings before the next apply.
+Use Terraform for projects, workspaces, teams, grants and OIDC configuration. Use the dashboard for plan review, approvals and run history. Cloudflare Access authenticates dashboard sessions. The bootstrap runner receives a separate management credential bound to the live run, phase and receipt. Plan credentials are read-only. Apply credentials expire and are revoked at phase end.
+
+A successful configuration write with a bootstrap or API token marks the resource as managed. The dashboard displays **Managed by Terraform** and disables edit and delete controls. The server rejects dashboard changes even from an owner. Existing RBAC still applies to API clients and run actions. A read, including a provider refresh or import, cannot establish ownership. Removing a state entry cannot release an API claim. See [ownership examples](../../apps/docs/src/content/docs/workspaces/access.md).
 
 The public `/api/v2` team relationships and membership counts cover **direct assignments**. Terraform can manage those assignments even on a team linked to Access groups. Each relationship write accepts up to 1,000 IDs within a 64 KiB request body.
 

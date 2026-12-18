@@ -73,6 +73,7 @@ export function ProjectForm({ project }: { project?: Resource }) {
     return null;
   return (
     <Action
+      disabled={a?.["iac-managed"]}
       title={a ? "Project settings" : "New project"}
       label={
         a ? (
@@ -103,7 +104,6 @@ export function ProjectForm({ project }: { project?: Resource }) {
         )
       }
     >
-      <Managed item={project} editing />
       <Field name="name" label="Name" defaultValue={a?.name} />
       <Field name="description" optional label="Description" defaultValue={a?.description} />
       <Select
@@ -153,6 +153,7 @@ function WorkspaceForm({
   return (
     <Action
       primary
+      disabled={a?.["iac-managed"]}
       onOpen={onOpen}
       title={item ? "Workspace settings" : "New workspace"}
       label={
@@ -203,7 +204,6 @@ function WorkspaceForm({
         if (!item) await navigate({ to: "/workspaces/" + data.id });
       }}
     >
-      <Managed item={item} editing />
       <Field name="name" label="Name" defaultValue={a?.name} />
       <Field name="description" label="Description" optional defaultValue={a?.description} />
       {canChoose && <Select name="project" label="Project" value={target} options={options} />}
@@ -351,6 +351,7 @@ export function Workspaces({ project }: { project?: string }) {
           <Action
             title={"Delete " + current.attributes.name + "?"}
             label="Delete project"
+            disabled={current.attributes["iac-managed"]}
             danger
             submit={async () => {
               await api("/v2/projects/" + current.id, "DELETE", {
@@ -366,6 +367,7 @@ export function Workspaces({ project }: { project?: string }) {
         )}
         {!!rows.length && create}
       </Head>
+      <Managed item={current} editing />
       {creating && <ActionDialog opened={creating} close={() => open(undefined)} />}
       {error ? (
         <ErrorBox error={error} />
@@ -669,6 +671,8 @@ function Settings({ item }: { item: Resource }) {
   return (
     <>
       <Panel title="Configuration" tools={edit && <WorkspaceForm item={item} />}>
+        <Managed item={item} editing />
+
         <dl>
           {Object.entries({
             "Workspace ID": item.id,
@@ -699,6 +703,7 @@ function Settings({ item }: { item: Resource }) {
             {a.permissions?.["can-destroy"] && (
               <Action
                 label="Delete workspace"
+                disabled={a["iac-managed"]}
                 danger
                 title={"Delete " + a.name + "?"}
                 confirm={a.name}
@@ -742,6 +747,7 @@ function Sharing({ item }: { item: Resource }) {
               <div className="row">
                 <Action
                   label="Change scope"
+                  disabled={item.attributes["iac-managed"]}
                   title="Change sharing scope"
                   submit={(f) =>
                     api(
@@ -760,7 +766,6 @@ function Sharing({ item }: { item: Resource }) {
                     )
                   }
                 >
-                  <Managed item={item} editing />
                   <p>
                     Choosing a project or organization clears individual grants. Switching back to
                     specific workspaces revokes shared access until you select consumers. Sensitive
@@ -778,6 +783,7 @@ function Sharing({ item }: { item: Resource }) {
                     label="Choose consumers"
                     title="Choose consumers"
                     disabled={
+                      item.attributes["iac-managed"] ||
                       loading ||
                       !!error ||
                       rows.some((row) => !workspaces.some((w) => w.id === row.id))
@@ -790,7 +796,6 @@ function Sharing({ item }: { item: Resource }) {
                       })
                     }
                   >
-                    <Managed item={item} editing />
                     <p>
                       This replaces the consumer list. Selected workspaces receive sensitive outputs
                       that can enter downstream state.
@@ -888,7 +893,12 @@ function Triggers({ item }: { item: Resource }) {
                       </p>
                     </Action>
                   )}
-                <Remove path={"/v2/run-triggers/" + row.id} name="trigger" />
+                <Managed item={row} />
+                <Remove
+                  disabled={row.attributes["iac-managed"]}
+                  path={"/v2/run-triggers/" + row.id}
+                  name="trigger"
+                />
               </div>
             </div>
           ))

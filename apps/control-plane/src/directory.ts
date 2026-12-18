@@ -1,3 +1,4 @@
+import { dashboard, requireEditable } from "./ownership";
 import { permissions, requirePermission, visibility } from "./identity";
 import { fail, id, json, type App, type Ctx, type Row } from "./platform";
 import { Records } from "./records";
@@ -52,7 +53,8 @@ function checkOrg(c: Ctx) {
 // invalidation must not authorize overwriting a different revision. Stock
 // Terraform clients continue to use their declarative request shape.
 async function reviewed(c: Ctx, row: Entry, attributes?: Row) {
-  if (!new URL(c.req.url).pathname.startsWith("/api/internal/")) return;
+  requireEditable(c, JSON.parse(row.settings).managed);
+  if (!dashboard(c)) return;
   const input =
     attributes ??
     (c.req.raw.body
@@ -88,12 +90,19 @@ function registerOrg(app: App) {
     const { attrs } = await document(c, "organizations", c.env.ORG_NAME);
     if (Object.keys(attrs).some((k) => k !== "default-execution-mode"))
       fail(422, "Only the default execution mode can be changed.");
-    if ("default-execution-mode" in attrs)
+    if ("default-execution-mode" in attrs) {
+      requireEditable(
+        c,
+        await c.var.db.prepare("SELECT managed FROM organization_settings").first("managed"),
+      );
       await write(
         c.var.db
-          .prepare("UPDATE organization_settings SET execution_mode=?")
-          .bind(mode(attrs["default-execution-mode"])),
+          .prepare(
+            "UPDATE organization_settings SET execution_mode=?,managed=?2 WHERE managed=0 OR ?2=1",
+          )
+          .bind(mode(attrs["default-execution-mode"]), Number(!dashboard(c))),
       );
+    }
     return json(await organization(c));
   });
   app.post("/api/v2/organizations", () =>
@@ -202,6 +211,7 @@ function registerProjects(app: App) {
       const row = await entry(c, "workspaces", resourceId(item.id));
       await requirePermission(c, "move-workspaces", row.id, row.project_id);
       if (row.name === bootstrapName) fail(403, "The bootstrap workspace cannot be moved.");
+      requireEditable(c, JSON.parse(row.settings).managed);
       revisions.set(row.id, row.revision);
     }
     await move(c, revisions, dest.id);
@@ -288,6 +298,7 @@ async function updateTags(c: Ctx, row: Entry, flat: boolean) {
     fail(403, "The installer manages bootstrap settings.");
   if (row.name === bootstrapName && ws) await requirePermission(c, "owner");
   const s: Settings = JSON.parse(row.settings);
+  requireEditable(c, s.managed);
   const changes = parseTags(await data(c), flat, s.tags);
   s.tags = mergeTags(s.tags, flat ? changes.filter(legacyTag) : changes, c.req.method === "DELETE");
   const updated = await save(c, row.id, row.name, s, row, row.project_id);
@@ -413,9 +424,9 @@ function registerConsumers(app: App) {
     batch.push(
       db
         .prepare(
-          `UPDATE workspaces SET revision=revision+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id IN (${guard})`,
+          `UPDATE workspaces SET settings=json_set(settings,'$.managed',json(?)), revision=revision+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id IN (${guard})`,
         )
-        .bind(row.id, row.revision),
+        .bind(JSON.stringify(!dashboard(c)), row.id, row.revision),
     );
     const result = await db.batch(batch);
     if (!result[0].results.length) fail(409, "Workspace changed. Read it again.");

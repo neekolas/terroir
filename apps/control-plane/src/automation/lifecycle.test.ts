@@ -5,6 +5,9 @@ import { Hono } from "hono";
 import { expect, test, vi } from "vitest";
 import { directorySchema } from "../../../../tests/d1";
 import { onRunComplete, registerAutomation, tick } from "../automation";
+import { registerIdentity } from "../identity";
+import { registerVariables } from "../variables";
+import { credentialType } from "../ownership";
 import { registerDirectory } from "../directory";
 import { ApiError, type AppEnv, type Env } from "../platform";
 import { systemRunId } from "../runs/model";
@@ -36,7 +39,7 @@ function setup(id = "ws") {
   const db = new DatabaseSync(":memory:");
   db.exec(directorySchema);
   db.prepare(`INSERT INTO workspaces(id,name,project_id,settings)
-    SELECT ?,'source',id,'{"assessmentsEnabled":true,"globalRemoteState":false,"projectRemoteState":false}' FROM projects`).run(
+    SELECT ?,'source',id,'{"tags":[],"assessmentsEnabled":true,"globalRemoteState":false,"projectRemoteState":false}' FROM projects`).run(
     id,
   );
   db.exec("UPDATE schedules SET checked=0");
@@ -92,6 +95,7 @@ test("overlapping clocks claim every due UTC minute once, including ties and rep
 // Use the production handlers, permissions and SQL with an empty workspace.
 function automationHost(db: DatabaseSync) {
   db.exec("INSERT INTO users(id,email,subject) VALUES('u','owner@example.test','sub')");
+  db.exec("INSERT INTO api_tokens(id,hash,kind,subject) VALUES('pat','hash','user','u')");
   const session = {
     prepare(sql: string) {
       const stmt = db.prepare(sql);
@@ -100,14 +104,19 @@ function automationHost(db: DatabaseSync) {
           const row = stmt.get(...args);
           return column ? row?.[column] : row;
         },
-        all: () => ({ results: stmt.all(...args) }),
+        all: () => ({
+          results: stmt.all(...args),
+          meta: db.prepare("select changes() changes").get(),
+        }),
         run: () => ({ meta: stmt.run(...args) }),
       });
       return { ...bind(), bind };
     },
     batch: (queries: { all(): unknown }[]) => queries.map((q) => q.all()),
   };
+  const records = new Map<string, unknown>();
   const env = {
+    ORG_NAME: "acme",
     OWNER_EMAIL: "owner@example.test",
     DB: { withSession: () => session },
     WORKSPACES: {
@@ -116,8 +125,14 @@ function automationHost(db: DatabaseSync) {
         beginDelete: () => null,
         overview: () => ({ locked: false, activity: null }),
         configurationHeads: () => ({ reserved: 0 }),
-        readRecord: () => ({ version: 0, value: null }),
-        compareAndSet: () => true,
+        readRecord: (key: string) => ({
+          version: records.has(key) ? 1 : 0,
+          value: structuredClone(records.get(key) ?? null),
+        }),
+        compareAndSet: (key: string, _version: number, value: unknown) => {
+          records.set(key, structuredClone(value));
+          return true;
+        },
       }),
     },
     RUNS: { getByName: () => ({ snapshot: () => null }) },
@@ -126,7 +141,8 @@ function automationHost(db: DatabaseSync) {
   app.use("*", async (c, next) => {
     c.set("db", env.DB.withSession("first-primary"));
     const scope = "access:" + (Math.floor(Date.now() / 1000) + 300);
-    c.set("principal", { kind: "user", id: "u", name: "Owner", owner: true, scope });
+    const auth = c.req.header("X-Test-Session") ? { scope } : { tokenId: "pat" };
+    c.set("principal", { kind: "user", id: "u", name: "Owner", owner: true, ...auth });
     await next();
   });
   app.onError((error) => {
@@ -135,9 +151,21 @@ function automationHost(db: DatabaseSync) {
   });
   registerAutomation(app);
   registerDirectory(app);
+  registerIdentity(app);
+  registerVariables(app);
   const request = (method: string, path: string, body?: unknown) =>
     app.request(path, { method, body: JSON.stringify(body) }, env);
-  return { request, env };
+  const dashboard = (method: string, path: string, body?: unknown) =>
+    app.request(
+      path,
+      {
+        method,
+        headers: { "X-Test-Session": "1", "User-Agent": "go-tfe" },
+        body: JSON.stringify(body),
+      },
+      env,
+    );
+  return { request, dashboard, env };
 }
 
 test("before first apply both clocks skip empty slots but Check now reports the error", async () => {
@@ -315,7 +343,7 @@ test("lost acknowledgements keep one run identity and stale leases cannot delive
         try {
           db.exec(`INSERT INTO workspaces(id,name,project_id,settings)
         SELECT 'dst','destination',project_id,settings FROM workspaces;
-        INSERT INTO run_triggers VALUES('edge','ws','dst','now');
+        INSERT INTO run_triggers(id,source,destination,created) VALUES('edge','ws','dst','now');
         INSERT INTO trigger_queue(edge,upstream,destination_revision) VALUES('edge','original',1);`);
           const read =
             db.prepare(`SELECT q.*,e.destination,d.revision,1 auto_apply FROM trigger_queue q
@@ -382,7 +410,7 @@ test("a delivered trigger loses automatic approval on a project move, even after
     db.exec(`INSERT INTO projects(id,name) VALUES('other','Other');
       INSERT INTO workspaces(id,name,project_id,settings)
         SELECT 'dst','destination',project_id,json_set(settings,'$.autoApplyRunTrigger',1) FROM workspaces;
-      INSERT INTO run_triggers VALUES('edge','ws','dst','now');
+      INSERT INTO run_triggers(id,source,destination,created) VALUES('edge','ws','dst','now');
       INSERT INTO trigger_queue(edge,upstream,destination_revision) VALUES('edge','upstream',1);`);
     const job = db
       .prepare(`SELECT q.*,e.destination,d.revision,json_extract(d.settings,'$.autoApplyRunTrigger') auto_apply
@@ -405,4 +433,115 @@ test("a delivered trigger loses automatic approval on a project move, even after
   } finally {
     db.close();
   }
+});
+
+test("only authenticated writes claim settings, independent of User-Agent and user ID", async () => {
+  using db = setup("ws-test");
+  const { request, dashboard } = automationHost(db);
+  const path = "/api/v2/workspaces/ws-test";
+  const patch = (name: string, revision?: number) => ({
+    data: { type: "workspaces", attributes: { name, revision } },
+  });
+  const managed = () =>
+    db.prepare("SELECT json_extract(settings,'$.managed') AS flag FROM workspaces").get()?.flag;
+  expect((await request("GET", path)).status).toBe(200);
+  expect((await dashboard("PATCH", path, patch("manual", 1))).status).toBe(200);
+  expect(managed()).toBe(0);
+  expect((await request("PATCH", path, patch("declared"))).status).toBe(200);
+  expect(managed()).toBe(1);
+  expect((await dashboard("PATCH", path, patch("stale", 2))).status).toBe(403);
+  expect((await dashboard("PATCH", path, patch("override", 3))).status).toBe(403);
+  expect((await dashboard("POST", path + "/actions/safe-delete", { revision: 3 })).status).toBe(
+    403,
+  );
+  expect((await dashboard("DELETE", path, { revision: 3 })).status).toBe(403);
+  expect((await request("PATCH", path, patch("redeployed"))).status).toBe(200);
+});
+
+test("bootstrap, bearer and dashboard credentials have distinct sources", () => {
+  const actor = { id: "u", name: "Owner", owner: true };
+  expect(credentialType({ ...actor, kind: "management", tokenId: "run", scope: "apply" })).toBe(
+    "bootstrap-run",
+  );
+  expect(credentialType({ ...actor, kind: "user", scope: "access:42" })).toBe("cloudflare-access");
+  for (const kind of ["user", "organization", "team"] as const)
+    expect(credentialType({ ...actor, kind, tokenId: "pat" })).toBe("api-token");
+});
+
+test("API-owned teams and GitHub trust rules reject dashboard replacements", async () => {
+  using db = setup("ws-test");
+  const { request, dashboard } = automationHost(db);
+  const team = await request("POST", "/api/v2/organizations/acme/teams", {
+    data: { type: "teams", attributes: { name: "ops" } },
+  });
+  expect(team.status).toBe(201);
+  const { data } = (await team.json()) as {
+    data: { id: string; attributes: Record<string, unknown> };
+  };
+  expect(data.attributes["iac-managed"]).toBe(true);
+  const path = "/api/v2/teams/" + data.id;
+  expect(
+    (
+      await dashboard("PATCH", path, {
+        data: { attributes: { name: "new", "expected-name": "ops" } },
+      })
+    ).status,
+  ).toBe(403);
+  expect((await dashboard("DELETE", path)).status).toBe(403);
+  const members = path + "/relationships/users";
+  const assignment = { data: [{ type: "users", id: "u" }] };
+  expect((await dashboard("POST", members, assignment)).status).toBe(204);
+  expect((await request("PATCH", members, assignment)).status).toBe(204);
+  expect((await dashboard("DELETE", members, assignment)).status).toBe(403);
+  const rule = {
+    name: "deploy",
+    workspace_id: "ws-test",
+    repository_id: "1",
+    repository_owner_id: "2",
+    repository_pattern: "org/repo",
+    workflow_ref_pattern: "org/repo/.github/workflows/deploy.yml@refs/heads/main",
+    ref_pattern: "refs/heads/main",
+    events: ["push"],
+    max_permission: "plan",
+  };
+  const suffix = "/github-oidc-trust-rules/deploy";
+  const put = await request("PUT", "/api/v1/admin" + suffix, rule);
+  expect(put.status).toBe(200);
+  const { revision } = (await put.json()) as { revision: string };
+  expect(
+    (await dashboard("PUT", "/api/internal" + suffix, { ...rule, revision, managed: false }))
+      .status,
+  ).toBe(403);
+  expect((await dashboard("DELETE", "/api/internal" + suffix, { revision })).status).toBe(403);
+  expect((await request("GET", "/api/v1/admin" + suffix)).status).toBe(200);
+});
+
+test("workspace variables and schedules have independent ownership", async () => {
+  using db = setup("ws-test");
+  const { request, dashboard } = automationHost(db);
+  const path = "/api/v2/workspaces/ws-test/vars";
+  const variable = (key: string) => ({
+    data: { type: "vars", attributes: { key, value: "value", category: "env" } },
+  });
+  const created = await request("POST", path, variable("DECLARED"));
+  expect(created.status).toBe(201);
+  const { data } = (await created.json()) as { data: { id: string } };
+  expect((await dashboard("DELETE", path + "/" + data.id)).status).toBe(403);
+  const manual = await dashboard("POST", path, variable("MANUAL"));
+  expect(manual.status).toBe(201);
+  expect(
+    (
+      await dashboard(
+        "DELETE",
+        path + "/" + ((await manual.json()) as { data: { id: string } }).data.id,
+      )
+    ).status,
+  ).toBe(204);
+  const schedule = "/api/v1/admin/schedules/ws-test";
+  expect((await request("PUT", schedule, { cron: "0 4 * * *" })).status).toBe(200);
+  expect((await dashboard("PATCH", "/api/internal/drift/ws-test", { paused: true })).status).toBe(
+    403,
+  );
+  expect((await request("DELETE", schedule)).status).toBe(204);
+  expect(db.prepare("SELECT managed FROM schedules").get()?.managed).toBe(0);
 });

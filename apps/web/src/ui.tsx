@@ -169,15 +169,25 @@ export function Badge({ status }: { status?: string }) {
           : "";
   return <span className={"badge " + tone}>{status.replaceAll("_", " ")}</span>;
 }
-export function Managed({ item, editing }: { item?: Resource; editing?: boolean }) {
-  if (!item?.attributes["iac-managed"]) return null;
+export function Managed({
+  item,
+  managed = item?.attributes["iac-managed"],
+  editing,
+}: {
+  item?: Resource;
+  managed?: boolean;
+  editing?: boolean;
+}) {
+  if (!managed) return null;
   return editing ? (
-    <p className="warning">
-      Check the Terraform configuration before editing. A later apply can overwrite changes made
-      here.
+    <p className="line">
+      <strong>Managed by Terraform.</strong> These settings are read-only here. Make changes in
+      Terraform.
     </p>
   ) : (
-    <span className="chip">Managed via API</span>
+    <span className="chip" title="Read-only here. Make changes in Terraform.">
+      Managed by Terraform
+    </span>
   );
 }
 export function CopyButton({ value }: { value: string }) {
@@ -401,16 +411,19 @@ export function ActionDialog({ opened, close }: { opened: ActionProps; close: ()
 export function Remove({
   path,
   name,
+  disabled,
   label = "Delete",
   payload,
 }: {
   path: string;
   name: string;
   label?: string;
+  disabled?: boolean;
   payload?: object;
 }) {
   return (
     <Action
+      disabled={disabled}
       title={label + " " + name + "?"}
       label={label}
       danger

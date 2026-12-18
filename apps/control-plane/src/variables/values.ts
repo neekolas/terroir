@@ -1,5 +1,6 @@
+import { dashboard, requireEditable } from "../ownership";
 import { sealSecret } from "../artifacts";
-import { fail, id, workspace, type Env, type Row } from "../platform";
+import { fail, id, workspace, type Env, type Row, type Ctx } from "../platform";
 import type { Versioned } from "../records";
 import { boolAttr, stringAttr } from "./json";
 
@@ -14,6 +15,7 @@ export interface ResolvedVariable {
 export interface StoredVariable extends Omit<ResolvedVariable, "value"> {
   id: string;
   versionId: string;
+  managed?: boolean;
   description: string;
   plaintext: string | null;
   ciphertext: string | null;
@@ -52,6 +54,7 @@ export function variableResource(parent: string, v: StoredVariable, provenance?:
       hcl,
       sensitive,
       "version-id": versionId,
+      "iac-managed": !!v.managed,
       value: sensitive ? null : v.plaintext,
       ...provenance,
     },
@@ -105,16 +108,19 @@ async function patch(
 // Concurrent provider resources often target the same collection. Recompute
 // omitted fields on each CAS retry so independent writes never overwrite them.
 export async function changeVariable(
-  env: Env,
+  c: Ctx,
   parent: string,
   variableId: string | undefined,
   attrs: Row | null,
 ) {
+  const env = c.env;
   for (let attempt = 0; attempt < 16; attempt++) {
     const { version, variables } = await readVariables(env, parent);
     const existing = variables.find((v) => v.id === variableId);
     if ((variableId || attrs === null) && !existing) fail(404, "Variable not found");
+    requireEditable(c, existing?.managed);
     const next = attrs ? await patch(env, parent, attrs, existing) : null;
+    if (next) next.managed = !dashboard(c);
     if (
       next &&
       variables.some(

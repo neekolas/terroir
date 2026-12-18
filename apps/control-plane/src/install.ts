@@ -29,6 +29,7 @@ async function prepare(c: Ctx, installationId: string, fingerprint: string): Pro
   const ws = workspaceSettings(c, { "allow-destroy-plan": false }, {}, true);
   try {
     await db.batch([
+      db.prepare("UPDATE organization_settings SET managed=1"),
       db
         .prepare("INSERT INTO projects(id,name,settings) VALUES(?,?,?)")
         .bind(row.projectId, bootstrapName, JSON.stringify(project)),

@@ -1,13 +1,21 @@
-import {
-  events,
-  scopes,
-  type Policy as Rule,
-  type evaluateGitHubOidcTrust,
-} from "@terroir-infra/oidc";
+import { events, scopes, type Policy, type evaluateGitHubOidcTrust } from "@terroir-infra/oidc";
 import { useEffect, useRef, useState } from "react";
 import { api, message, rel, text, useOrg, useRead, type Resource } from "./api";
-import { Action, Badge, CheckBox, Data, Field, Modal, Panel, Remove, Select, choices } from "./ui";
+import {
+  Action,
+  Managed,
+  Badge,
+  CheckBox,
+  Data,
+  Field,
+  Modal,
+  Panel,
+  Remove,
+  Select,
+  choices,
+} from "./ui";
 
+type Rule = Policy & { managed?: boolean };
 const rulesPath = "/github-oidc-trust-rules";
 export const useGitHubRules = () => useRead<Rule[]>(rulesPath);
 export const denials: Record<string, string> = {
@@ -35,6 +43,7 @@ function Caller({ workspace, rule }: { workspace?: Resource; rule?: Rule }) {
   const selectedWorkspace = workspace?.id ?? rule?.workspace_id ?? "";
   return (
     <Action
+      disabled={rule?.managed}
       title={rule ? "Edit caller" : "Allow caller"}
       label={rule ? "Edit" : "Allow caller"}
       primary={!rule}
@@ -382,12 +391,14 @@ export function GitHubCallers({
             <div key={r.id} className="line stack">
               <div className="spread">
                 <h2>
-                  {r.name} <Badge status={r.enabled ? "Enabled" : "Disabled"} />
+                  {r.name} <Managed managed={r.managed} />{" "}
+                  <Badge status={r.enabled ? "Enabled" : "Disabled"} />
                 </h2>
                 {(!workspace || r.workspace_id === workspace.id) && (
                   <div className="row">
                     <Caller workspace={workspace} rule={r} />
                     <Remove
+                      disabled={r.managed}
                       path={rulesPath + "/" + r.id}
                       name={r.name}
                       payload={{ revision: r.revision }}

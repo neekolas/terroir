@@ -38,6 +38,7 @@ function TeamForm({ item }: { item?: Resource }) {
   const { session } = useOrg();
   return (
     <Action
+      disabled={item?.attributes["iac-managed"]}
       title={item ? "Edit team" : "New team"}
       label={
         item ? (
@@ -74,10 +75,11 @@ function GroupMapping({ team }: { team: Resource }) {
   const groups = binding.data?.groups ?? [];
   return (
     <div className="line spread">
+      <Managed managed={team.attributes["groups-managed"]} />
       <p>Access groups · {groups.join(", ") || "None"}</p>
       <Action
         label="Edit groups"
-        disabled={!binding.data && !binding.error}
+        disabled={team.attributes["groups-managed"] || (!binding.data && !binding.error)}
         title={"Access groups · " + team.attributes.name}
         submit={(f) => {
           const groups = text(f, "groups")
@@ -111,6 +113,7 @@ function Members({ team }: { team: Resource }) {
       tools={
         <Action
           label="Add member"
+          disabled={team.attributes["members-managed"]}
           title="Add a team member"
           submit={(form) => api(path, "POST", payload(text(form, "user")))}
         >
@@ -130,6 +133,7 @@ function Members({ team }: { team: Resource }) {
       }
     >
       {session.principal.owner && <GroupMapping team={team} />}
+      <Managed managed={team.attributes["members-managed"]} editing />
       <Data result={members} empty="No members">
         {(rows) =>
           rows.map((user) => {
@@ -153,6 +157,7 @@ function Members({ team }: { team: Resource }) {
                 </div>
                 {direct && (
                   <Action
+                    disabled={team.attributes["members-managed"]}
                     label={inherited ? "Remove direct membership" : "Remove"}
                     danger
                     title={"Remove " + name + " from " + team.attributes.name + "?"}
@@ -308,7 +313,13 @@ function Grants({ teams }: { teams: Resource[] }) {
                   ) : (
                     row.attributes.access
                   )}
-                  <Remove path={path + "/" + row.id} label="Revoke" name={name} />
+                  <Managed item={row} />
+                  <Remove
+                    disabled={row.attributes["iac-managed"]}
+                    path={path + "/" + row.id}
+                    label="Revoke"
+                    name={name}
+                  />
                 </div>
               );
             })
@@ -337,13 +348,14 @@ function OrganizationMember({ membership }: { membership: Resource }) {
   return (
     <div className="line spread">
       <div>
-        <strong>{email}</strong>
+        <strong>{email}</strong> <Managed item={membership} />
         <code className="sub">{userId}</code>
       </div>
       <div className="row">
         <Badge status={status === "invited" ? "Invited" : label} />
         {editable && status === "active" && (
           <Action
+            disabled={membership.attributes["iac-managed"]}
             label="Change role"
             title={"Change role for " + email + "?"}
             save={promote ? "Grant admin access" : "Change to member"}
@@ -364,6 +376,7 @@ function OrganizationMember({ membership }: { membership: Resource }) {
         )}
         {editable && (
           <Action
+            disabled={membership.attributes["iac-managed"]}
             label="Remove"
             danger
             title="Remove member?"
@@ -415,7 +428,11 @@ export function Permissions({ tab = "" }: { tab?: string }) {
                       {row.attributes.permissions?.["can-destroy"] === false ? (
                         <p>Only an owner can delete a team with active tokens or group mappings.</p>
                       ) : (
-                        <Remove path={"/v2/teams/" + row.id} name={row.attributes.name} />
+                        <Remove
+                          disabled={row.attributes["iac-managed"]}
+                          path={"/v2/teams/" + row.id}
+                          name={row.attributes.name}
+                        />
                       )}
                     </div>
                   </div>
@@ -472,6 +489,7 @@ export function Permissions({ tab = "" }: { tab?: string }) {
                   !error &&
                   !occupied.has(p.id) && (
                     <Remove
+                      disabled={p.attributes["iac-managed"]}
                       name={p.attributes.name}
                       path={"/v2/projects/" + p.id}
                       payload={{ revision: p.attributes.revision }}
@@ -539,7 +557,10 @@ export function Tokens() {
   }, [issue, current, denied, setIssue]);
   return (
     <>
-      <Head title="API tokens" description="Manage credentials for Terraform and API clients." />
+      <Head
+        title="API tokens"
+        description="Configuration saved with an API token becomes read-only in the dashboard, even when a script uses your personal token."
+      />
       {!connected && <p role="status">Waiting for your session to reconnect.</p>}
       <Panel
         title="Tokens"

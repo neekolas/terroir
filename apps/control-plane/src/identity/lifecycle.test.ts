@@ -135,7 +135,7 @@ test("only a live, unused CLI grant can mint, and a removed user stays revoked a
         for (const event of [...actions, "redeem", "redeem"]) {
           if (event === "remove") {
             for (const sql of removeMember) db.prepare(sql).run("u");
-            db.prepare(inviteMember).run("new", "a@example.test");
+            db.prepare(inviteMember).run("new", "a@example.test", 0);
             expect(db.prepare(activeUserQuery).get("u")).toBeUndefined();
             expect(db.prepare(activeUserQuery).get("new")).toBeDefined();
             state = "invalid";

@@ -30,7 +30,7 @@ Terraform enables a new rule by default. To stage it without granting access, ad
 
 Run the reviewed platform change and have an owner approve the rule.
 
-If you manage rules through the UI, open **Settings → GitHub Actions callers → Allow caller** as an organization owner. Set the same conditions. The form starts with **Enable this rule** unchecked. Select it when you are ready to grant access. The full workflow reference for this example is `acme/infra/.github/workflows/terraform.yml@refs/heads/main`. Give each rule a single owner so a later Terraform apply preserves your intent.
+If you manage rules through the UI, open **Settings → GitHub Actions callers → Allow caller** as an organization owner. Set the same conditions. The form starts with **Enable this rule** unchecked. Select it when you are ready to grant access. The full workflow reference for this example is `acme/infra/.github/workflows/terraform.yml@refs/heads/main`. Rules marked **Managed by Terraform** are read-only here. Change them in the organization configuration. You can still test claims against them.
 
 ## Test a caller
 

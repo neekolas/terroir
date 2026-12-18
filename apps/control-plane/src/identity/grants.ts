@@ -1,3 +1,4 @@
+import { dashboard, requireEditable } from "../ownership";
 import { workspacePreset } from "@terroir-infra/rbac";
 import { fail, id, json, type App, type Ctx, type Row } from "../platform";
 import { requirePermission } from "./authorization";
@@ -154,13 +155,20 @@ async function handle(c: Ctx, target: Target) {
       rows.results.map((g) => resource(g, target)),
     );
   }
+  if (current) requireEditable(c, JSON.parse(current.attributes)["iac-managed"]);
   if (method === "DELETE") {
-    await session.prepare("DELETE FROM team_grants WHERE id=?").bind(current!.id).run();
+    if (
+      !(await session
+        .prepare("DELETE FROM team_grants WHERE id=? AND attributes=? RETURNING id")
+        .bind(current!.id, current!.attributes)
+        .first())
+    )
+      fail(409, "Grant changed. Reload and try again.");
     return c.body(null, 204);
   }
   const teamId = current?.team_id ?? related(data, "team");
   const props = attributes(object(data.attributes), target, current);
-  const serialized = JSON.stringify(props);
+  const serialized = JSON.stringify({ ...props, "iac-managed": !dashboard(c) });
   const statement = current
     ? session
         .prepare("UPDATE team_grants SET attributes=? WHERE id=? AND attributes=? RETURNING *")

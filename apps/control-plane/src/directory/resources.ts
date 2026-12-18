@@ -30,6 +30,7 @@ export async function organization(c: Ctx) {
     ...ref("organizations", c.env.ORG_NAME),
     attributes: {
       name: c.env.ORG_NAME,
+      "iac-managed": !!settings!.managed,
       email: c.env.OWNER_EMAIL,
       "created-at": settings!.created_at,
       "external-id": c.env.ORG_NAME,

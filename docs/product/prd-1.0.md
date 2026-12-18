@@ -53,7 +53,7 @@ Support [Terraform discovery and the client contract](../research/terraform-clie
 
 ### 4.2 Projects, workspaces and permissions
 
-A workspace belongs to one project. Users can manage settings declaratively or in the browser. Show the managed indicator and warn when a later Terraform apply can reverse an edit. Preserve IDs across renames and moves. Support descriptions, working directory, tags, execution mode and inheritance, pinned version, speculative plans, automatic apply, destroy policy and assessment settings. Keep `platform-bootstrap` fixed in its project.
+A workspace belongs to one project. Users can manage settings declaratively or in the browser. Label Terraform and API writes **Managed by Terraform**. Disable dashboard edits and deletion for that resource. Enforce the same rule on the server. Keep authorized run operations available. Preserve IDs across renames and moves. Support descriptions, working directory, tags, execution mode and inheritance, pinned version, speculative plans, automatic apply, destroy policy and assessment settings. Keep `platform-bootstrap` fixed in its project.
 
 The server evaluates permissions at each change and sensitive release. Show controls the caller can use. Reject stale edits even after a background refresh. A move changes inherited grants, variable sources, GitHub rules and cloud bindings. Require authorization at both ends. Safe deletion must refuse busy or nonempty workspaces.
 

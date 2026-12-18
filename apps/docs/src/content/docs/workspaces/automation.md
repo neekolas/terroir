@@ -19,7 +19,9 @@ The [small organization example](/start/organization/) checks `api-prod` daily a
 
 ## Set a schedule
 
-With settings access, choose **Schedule** on the workspace row. Use five numeric UTC cron fields in minute, hour, day of month, month and day of week order.
+For a schedule marked **Managed by Terraform**, edit the schedule resource in your organization configuration. You can still choose **Check now**.
+
+For a dashboard schedule, with settings access, choose **Schedule** on the workspace row. Use five numeric UTC cron fields in minute, hour, day of month, month and day of week order.
 
 | Goal | Settings |
 | --- | --- |

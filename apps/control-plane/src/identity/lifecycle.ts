@@ -10,8 +10,8 @@ export function membershipState(user: { subject: string | null; disabled?: numbe
 
 // Keep the Access subject and latest assertion timestamp across re-invites.
 // A verified assertion must repopulate groups for the new membership.
-export const inviteMember = `INSERT INTO users(id,email) VALUES(?,?)
-  ON CONFLICT(email) DO UPDATE SET id=excluded.id,disabled=0,org_role='member',
+export const inviteMember = `INSERT INTO users(id,email,managed) VALUES(?,?,?)
+  ON CONFLICT(email) DO UPDATE SET id=excluded.id,managed=excluded.managed,disabled=0,org_role='member',
     groups_json='[]',groups_expiry=0
   WHERE users.disabled=1 RETURNING *`;
 

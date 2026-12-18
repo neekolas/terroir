@@ -14,7 +14,19 @@ import {
   ws,
   type Resource,
 } from "./api";
-import { Action, CheckBox, Data, Field, Head, Panel, Remove, Select, Table, choices } from "./ui";
+import {
+  Action,
+  Managed,
+  CheckBox,
+  Data,
+  Field,
+  Head,
+  Panel,
+  Remove,
+  Select,
+  Table,
+  choices,
+} from "./ui";
 
 function VariableFields({ item }: { item?: Resource }) {
   const a = item?.attributes;
@@ -73,6 +85,7 @@ function VariableForm({ path, item }: { path: string; item?: Resource }) {
           </>
         )
       }
+      disabled={item?.attributes["iac-managed"]}
       primary={!item}
       title={item ? "Edit variable" : "New variable"}
       save="Save variable"
@@ -126,7 +139,7 @@ function Rows({
               return (
                 <tr key={row.id}>
                   <td>
-                    <code>{a.key}</code>
+                    <code>{a.key}</code> <Managed item={row} />
                     <p>{a.description}</p>
                   </td>
                   <td>
@@ -146,7 +159,11 @@ function Rows({
                     <td>
                       <div className="row">
                         <VariableForm item={row} path={path} />
-                        <Remove name={a.key ?? "variable"} path={path + "/" + row.id} />
+                        <Remove
+                          disabled={a["iac-managed"]}
+                          name={a.key ?? "variable"}
+                          path={path + "/" + row.id}
+                        />
                       </div>
                     </td>
                   ) : effective ? (
@@ -190,6 +207,7 @@ function SetForm({ item }: { item?: Resource }) {
   const a = item?.attributes;
   return (
     <Action
+      disabled={item?.attributes["iac-managed"]}
       primary={!item}
       label={
         item ? (
@@ -250,6 +268,7 @@ function Assignments({ item, kind }: { item: Resource; kind: "workspaces" | "pro
       tools={
         <Action
           label="Attach"
+          disabled={item.attributes["iac-managed"]}
           title={"Attach to " + kind}
           submit={(f) => api(path, "POST", payload(text(f, "target")))}
         >
@@ -270,7 +289,13 @@ function Assignments({ item, kind }: { item: Resource; kind: "workspaces" | "pro
         return (
           <div key={id} className="line spread">
             {name}
-            <Remove label="Detach" name={name} payload={payload(id)} path={path} />
+            <Remove
+              disabled={item.attributes["iac-managed"]}
+              label="Detach"
+              name={name}
+              payload={payload(id)}
+              path={path}
+            />
           </div>
         );
       })}
@@ -286,12 +311,17 @@ export function Sets({ id }: { id?: string }) {
     <Data result={detail}>
       {({ data }) => (
         <>
-          <Head title={data.attributes.name} description={data.attributes.description}>
+          <Head
+            badges={<Managed item={data} />}
+            title={data.attributes.name}
+            description={data.attributes.description}
+          >
             <SetForm item={data} />
             <Action
               danger
               title="Delete variable set?"
               label="Delete set"
+              disabled={data.attributes["iac-managed"]}
               confirm={data.attributes.name}
               submit={async () => {
                 await api("/v2/varsets/" + id, "DELETE");
@@ -327,7 +357,8 @@ export function Sets({ id }: { id?: string }) {
                   <td>
                     <Link className="strong" to={"/variables/" + item.id}>
                       {item.attributes.name}
-                    </Link>
+                    </Link>{" "}
+                    <Managed item={item} />
                     <p>{item.attributes.description}</p>
                   </td>
                   <td>

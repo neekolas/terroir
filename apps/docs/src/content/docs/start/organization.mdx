@@ -17,6 +17,14 @@ The example organization `acme` keeps application and network infrastructure in 
 
 All three use remote execution and manual approval. Production checks for drift daily at 06:00 UTC. Both app workspaces inherit `AWS_REGION=us-west-2`. The variable grants no cloud permissions.
 
+## Where to make changes
+
+Choose one place to manage each resource. Resources created or updated by Terraform appear as **Managed by Terraform** and are read-only in the dashboard. We recommend Terraform for projects, workspaces, teams, access grants and all OIDC configuration. Keep [GitHub trust rules](/runs/github/) and workspace grants in `./platform`. Keep cloud roles and trust policies in the [cloud IAM root](/runs/credentials/).
+
+Use the web UI to review plans, [approve or discard runs](/runs/approvals/), read logs and inspect run history. For example, change the project for `api-prod` in `./platform`, then review the move in the UI. Approving a run leaves Terraform in charge of the workspace.
+
+You can also manage a resource through the UI. For example, create a temporary workspace there and leave it out of Terraform. Check [what the management badge means](/workspaces/access/#how-to-tell-who-manages-a-resource) before editing an existing resource.
+
 ## The organization
 
 The [installer](/start/install/) creates one organization when it starts the service. The generated `org.tf` contains this declaration. Keep it in the generated file. Its [import block](https://developer.hashicorp.com/terraform/language/block/import) brings the organization into the first Terraform apply automatically.

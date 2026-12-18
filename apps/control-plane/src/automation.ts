@@ -1,3 +1,4 @@
+import { dashboard, requireEditable } from "./ownership";
 import type { RunStatus } from "@terroir-infra/domain";
 import { pageMeta } from "@terroir-infra/tfe-protocol";
 import {
@@ -35,6 +36,7 @@ import { startSystemRun, sweepRuns } from "./runs";
 import { workspaceResource } from "./directory";
 
 interface Schedule extends ScheduleClock {
+  managed: number;
   id: string;
   name: string;
   bootstrap: number;
@@ -76,7 +78,8 @@ async function get(c: Ctx) {
 }
 async function save(c: Ctx) {
   const s = await get(c);
-  const browser = c.req.method === "PATCH";
+  const browser = dashboard(c);
+  requireEditable(c, s.managed);
   const reset = c.req.method === "DELETE";
   const input: Row = reset
     ? { enabled: false, paused: false, cron: "0 3 * * *", scheduledCron: null, autoApply: false }
@@ -104,13 +107,16 @@ async function save(c: Ctx) {
   const db = c.var.db;
   const [updated] = await db.batch([
     db
-      .prepare(editSchedule)
-      .bind(v.cron, v.scheduledCron, +v.autoApply, +v.paused, s.id, s.revision),
+      .prepare(editSchedule + " AND managed=?7")
+      .bind(v.cron, v.scheduledCron, +v.autoApply, +v.paused, s.id, s.revision, s.managed),
     db
       .prepare(
         "UPDATE workspaces SET settings=json_set(settings,'$.assessmentsEnabled',json(?)),revision=revision+1 WHERE id=? AND changes()=1",
       )
       .bind(JSON.stringify(v.enabled), s.id),
+    db
+      .prepare("UPDATE schedules SET managed=? WHERE workspace_id=? AND changes()=1")
+      .bind(Number(!browser && !reset), s.id),
   ]);
   if (!updated.meta.changes) fail(409, scheduleConflict);
   if (reset) return c.body(null, 204);
@@ -119,6 +125,7 @@ async function save(c: Ctx) {
 }
 
 interface Edge {
+  managed: number;
   id: string;
   source: string;
   destination: string;
@@ -150,6 +157,7 @@ function trigger(e: Edge) {
     id: e.id,
     type: "run-triggers",
     attributes: {
+      "iac-managed": !!e.managed,
       "created-at": e.created,
       "sourceable-name": e.source_name,
       "workspace-name": e.destination_name,
@@ -192,6 +200,7 @@ export function registerAutomation(app: App) {
         .map((s) => ({
           ...present(s, visible.workspacePermissions.get(s.id)?.has("runs:read") ?? false),
           revision: s.revision,
+          managed: !!s.managed,
         })),
     });
   });
@@ -228,9 +237,19 @@ export function registerAutomation(app: App) {
     const result = await c.var.db
       .prepare(
         "WITH RECURSIVE reach(node) AS (SELECT ? UNION SELECT e.destination FROM run_triggers e JOIN reach r ON e.source=r.node) " +
-          "INSERT OR IGNORE INTO run_triggers SELECT ?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM reach WHERE node=?) AND EXISTS(SELECT 1 FROM workspaces WHERE id=? AND bootstrap=0 AND delete_token IS NULL) AND EXISTS(SELECT 1 FROM workspaces WHERE id=? AND delete_token IS NULL)",
+          "INSERT OR IGNORE INTO run_triggers(id,source,destination,created,managed) SELECT ?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM reach WHERE node=?) AND EXISTS(SELECT 1 FROM workspaces WHERE id=? AND bootstrap=0 AND delete_token IS NULL) AND EXISTS(SELECT 1 FROM workspaces WHERE id=? AND delete_token IS NULL)",
       )
-      .bind(dest, key, source.id, dest, new Date().toISOString(), source.id, dest, source.id)
+      .bind(
+        dest,
+        key,
+        source.id,
+        dest,
+        new Date().toISOString(),
+        Number(!dashboard(c)),
+        source.id,
+        dest,
+        source.id,
+      )
       .run();
     if (!result.meta.changes) fail(422, "Duplicate, circular or prohibited run trigger");
     return json(trigger(await edge(c, key)), 201);
@@ -264,6 +283,7 @@ export function registerAutomation(app: App) {
   app.delete("/api/v2/run-triggers/:edgeId", async (c) => {
     const e = await edge(c, c.req.param("edgeId"));
     await requirePermission(c, "settings", e.destination);
+    requireEditable(c, e.managed);
     const removed = await c.var.db
       .prepare(`DELETE FROM run_triggers WHERE id=?
       AND NOT EXISTS(SELECT 1 FROM trigger_queue WHERE edge=? AND claimed_until>unixepoch())`)
