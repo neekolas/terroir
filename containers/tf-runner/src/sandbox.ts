@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { constants, mkdir, open } from "node:fs/promises";
-import { setTimeout as sleep } from "node:timers/promises";
+import { setImmediate, setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 
 const execute = promisify(execFile);
@@ -36,40 +36,49 @@ export async function handOver(path: string) {
   if (!local) await execute("/bin/chown", ["-hR", uid + ":" + uid, path]);
 }
 
-// Zombies stay listed until the container ends, but can do nothing.
-function confinedProcesses() {
-  return readdirSync("/proc").flatMap((name) => {
-    if (!/^\d+$/.test(name)) return [];
+// Zombies stay listed until the container ends. One can do nothing once its last
+// thread has ended. A process that ends during the scan has no status to read.
+function scan() {
+  const pids = readdirSync("/proc").filter((name) => /^\d+$/.test(name));
+  const confined: number[] = [];
+  let missed = false;
+  for (const pid of pids) {
+    let status;
     try {
-      const status = readFileSync(`/proc/${name}/status`, "utf8");
-      const owner = /^Uid:\t(\d+)/m.exec(status)?.[1];
-      return owner === String(uid) && !/^State:\t[ZX]/m.test(status) ? [Number(name)] : [];
+      status = readFileSync(`/proc/${pid}/status`, "utf8");
     } catch {
-      return [];
+      missed = true;
+      continue;
     }
-  });
+    const field = (name: string) => new RegExp(`^${name}:\\t(\\w+)`, "m").exec(status)?.[1];
+    const ended = /^[ZX]$/.test(field("State") ?? "") && Number(field("Threads")) <= 1;
+    if (field("Uid") === String(uid) && !ended) confined.push(Number(pid));
+  }
+  return { pids: pids.join(), confined, missed };
 }
 
 // A plugin can leave its process group. End every process of the confined user
 // before reading what it wrote. The daemon does this itself, because that user
-// could stop a helper that runs with its own identity. Two empty scans in a row
-// rule out a process that moved to another ID during the first one.
+// could stop a helper that runs with its own identity. Only two equal, complete
+// scans rule out a process that keeps moving to a new ID.
 export async function sweep() {
   if (local) return;
   const deadline = Date.now() + 5_000;
-  for (let empty = 0; empty < 2;) {
-    const found = confinedProcesses();
-    empty = found.length ? 0 : empty + 1;
-    for (const pid of found) {
+  for (let previous; ;) {
+    const { pids, confined, missed } = scan();
+    for (const pid of confined) {
       try {
         process.kill(pid, "SIGKILL");
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
       }
     }
-    if (!found.length) continue;
+    const quiet = !confined.length && !missed;
+    if (quiet && pids === previous) return;
+    previous = quiet ? pids : undefined;
     if (Date.now() > deadline) throw new Error("Terraform left a process that does not end");
-    await sleep(5);
+    // Follow a chain of short processes closely, but let the daemon answer.
+    await (confined.length ? sleep(5) : setImmediate());
   }
 }
 
