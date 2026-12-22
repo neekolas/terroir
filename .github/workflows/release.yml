@@ -2,10 +2,11 @@ name: Publish Terroir
 on:
   workflow_dispatch:
     inputs:
-      prerelease:
-        description: Publish VERSION as 0.0.N-prerelease-COMMIT under the npm tag next
-        type: boolean
-        default: true
+      release:
+        description: A prerelease goes to the npm tag next. The other sizes count from the last stable version on npm
+        type: choice
+        options: [prerelease, patch, minor, major]
+        default: prerelease
 
 concurrency:
   group: terroir-release
@@ -22,8 +23,10 @@ jobs:
       contents: read
       packages: write
     outputs:
-      version: ${{ steps.pins.outputs.version }}
-      previous: ${{ steps.pins.outputs.previous }}
+      version: ${{ steps.plan.outputs.version }}
+      first: ${{ steps.plan.outputs.first }}
+      previous: ${{ steps.plan.outputs.previous }}
+      tree: ${{ steps.set.outputs.tree }}
       image: ${{ steps.image.outputs.image }}
       artifact: ${{ steps.archive.outputs.artifact-id }}
     steps:
@@ -36,30 +39,48 @@ jobs:
           node-version: 24.22.1
           package-manager-cache: false
       - run: npm install --global pnpm@10.33.4 --ignore-scripts
-      - name: Check release pins and main commit
-        id: pins
+      - name: Choose the version
+        id: plan
         env:
-          GH_TOKEN: ${{ github.token }}
-          PRERELEASE: ${{ inputs.prerelease }}
+          RELEASE: ${{ inputs.release }}
+        run: node tools/release/version.ts plan "$RELEASE" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+      - name: Check earlier tags and set the version
+        id: set
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          PREVIOUS: ${{ steps.plan.outputs.previous }}
         run: |
           set -euo pipefail
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
-          node tools/release/version.ts check
-          if [[ "$PRERELEASE" == true ]]; then
-            node tools/release/version.ts prerelease "$GITHUB_SHA"
-          fi
-          version=$(cat VERSION)
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          if git rev-parse --verify --quiet "refs/tags/v$version"; then
+          if git rev-parse --verify --quiet "refs/tags/v$VERSION"; then
             echo "::error::Release tag already exists"
             exit 1
           fi
-          stable=${version%%-*}
-          previous=$(( ${stable##*.} - 1 ))
-          if (( previous )); then
-            git merge-base --is-ancestor "v0.0.$previous" HEAD
-            echo "previous=v0.0.$previous" >> "$GITHUB_OUTPUT"
+          # A stable tag can name a version commit whose parent is the main commit.
+          if [[ -n "$PREVIOUS" ]]; then
+            git merge-base --is-ancestor "refs/tags/v$PREVIOUS" HEAD ||
+              git merge-base --is-ancestor "refs/tags/v$PREVIOUS^" HEAD
           fi
+          node tools/release/version.ts set "$VERSION"
+          echo "tree=$(git write-tree)" >> "$GITHUB_OUTPUT"
+      - name: Describe the release for the approver
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          PREVIOUS: ${{ steps.plan.outputs.previous }}
+        run: |
+          set -euo pipefail
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          npm_tag=latest
+          if [[ "$VERSION" == *-* ]]; then npm_tag=next; fi
+          {
+            echo "## Terroir $VERSION"
+            echo "- npm tag: $npm_tag"
+            echo "- Started by: $GITHUB_TRIGGERING_ACTOR, attempt $GITHUB_RUN_ATTEMPT"
+            echo "- Commit: [$GITHUB_SHA]($url/commit/$GITHUB_SHA)"
+            if [[ -n "$PREVIOUS" ]]; then
+              echo "- [Changes since $PREVIOUS]($url/compare/v$PREVIOUS...$GITHUB_SHA)"
+            fi
+            echo "- [Newer commits on main]($url/compare/$GITHUB_SHA...main), not in this release"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Build and check the package and Actions
         run: |
           set -euo pipefail
@@ -128,16 +149,22 @@ jobs:
           node-version: 24.22.1
           package-manager-cache: false
       - run: npm install --global pnpm@10.33.4 --ignore-scripts
-      - name: Stamp the prerelease version
-        if: inputs.prerelease
-        run: node tools/release/version.ts prerelease "$GITHUB_SHA"
+      - name: Set the version
+        env:
+          VERSION: ${{ needs.assemble.outputs.version }}
+        run: node tools/release/version.ts set "$VERSION"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: ${{ runner.temp }}/release
           artifact-ids: ${{ needs.assemble.outputs.artifact }}
           merge-multiple: true
       - name: Validate packed CLI and template upgrades
-        run: node tools/release/smoke.ts "$RUNNER_TEMP/release"
+        env:
+          FIRST: ${{ needs.assemble.outputs.first }}
+          PREVIOUS: ${{ needs.assemble.outputs.previous }}
+        run: |
+          node tools/release/smoke.ts "$RUNNER_TEMP/release" \
+            ${FIRST:+"$FIRST"} ${PREVIOUS:+"$PREVIOUS"}
       - name: Exercise the previous Action bundles against current API fixtures
         if: needs.assemble.outputs.previous
         env:
@@ -145,7 +172,7 @@ jobs:
         run: |
           set -euo pipefail
           pnpm install --frozen-lockfile
-          git archive "$PREVIOUS" -- actions/terroir-{auth,run}/{dist,action.yml} | tar -x
+          git archive "v$PREVIOUS" -- actions/terroir-{auth,run}/{dist,action.yml} | tar -x
           pnpm exec vitest run actions/shared/actions.test.ts
 
   publish:
@@ -154,16 +181,16 @@ jobs:
     environment: release
     timeout-minutes: 10
     permissions:
+      actions: read
       contents: write
       id-token: write
     env:
       VERSION: ${{ needs.assemble.outputs.version }}
+      TREE: ${{ needs.assemble.outputs.tree }}
       TERROIR_RUNNER_IMAGE: ${{ needs.assemble.outputs.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          sparse-checkout: tools/release/publish.ts
-          sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
@@ -178,46 +205,33 @@ jobs:
       - name: Verify artifact digests and registry before tagging
         working-directory: ${{ runner.temp }}/release
         run: node "$GITHUB_WORKSPACE/tools/release/publish.ts" check
-      - name: Tag exactly the validated main commit
+      - name: Check the version again and tag it
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          tag=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$VERSION" \
-            --jq '.[] | select(.ref == "refs/tags/v" + env.VERSION) | .object.sha')
-          # A rerun finds its own tag. main may have moved since then.
-          if [[ -z "$tag" ]]; then
-            test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
-            tag=$(gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/v$VERSION" \
-              -f "sha=$GITHUB_SHA" --jq .object.sha)
-          fi
-          test "$tag" = "$GITHUB_SHA"
+          CAN_MOVE_MAIN: ${{ vars.RELEASE_APP_CLIENT_ID != '' && secrets.RELEASE_APP_PRIVATE_KEY != '' }}
+        run: node tools/release/github.ts tag
       - name: Publish via npm trusted publishing
         working-directory: ${{ runner.temp }}/release
         run: node "$GITHUB_WORKSPACE/tools/release/publish.ts" publish
-      - name: Publish GitHub release last
-        working-directory: ${{ runner.temp }}/release
+      - name: Publish the GitHub release
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          check_tag() {
-            local sha
-            for _ in 1 2 3 4 5; do
-              if sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" --jq .object.sha); then
-                if [[ "$sha" == "$GITHUB_SHA" ]]; then return; fi
-                echo "::error::Release tag does not point to the released commit"
-                exit 1
-              fi
-              sleep 5
-            done
-            echo "::error::Could not read the release tag"
-            exit 1
-          }
-          flags=()
-          if [[ "$VERSION" == *-* ]]; then flags=(--prerelease); fi
-          check_tag
-          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag "${flags[@]}" \
-            --title "Terroir $VERSION" --generate-notes \
-            ./*.tgz terroir.json
-          check_tag
+        run: node tools/release/github.ts release "$RUNNER_TEMP/release"
+      # The release is complete here. This App may push to main without a pull request.
+      - name: Get a token for moving main
+        id: app
+        if: ${{ !contains(needs.assemble.outputs.version, '-') }}
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+      - name: Set the version on main
+        if: ${{ !contains(needs.assemble.outputs.version, '-') }}
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: node tools/release/github.ts main
+      - name: Explain a failure after the release
+        if: ${{ failure() && steps.release.outcome == 'success' }}
+        run: echo "::error::Terroir $VERSION is released. Only the version on main is not set. Rerun the failed jobs to repeat just that part."

@@ -1,32 +1,37 @@
+import { execFileSync } from "node:child_process";
+import { relative } from "node:path";
 import { expect, test } from "vitest";
-import { planRelease } from "./version.ts";
-
-const commit = "abc1234".padEnd(40, "0");
-const plan = (kind: Parameters<typeof planRelease>[0], current: string, ...tags: string[]) => {
-  const { action, version, first, previous } = planRelease(kind, current, commit, tags);
-  return [action, version, first, previous].join(" ").trim();
-};
+import { bump, commitFiles, planRelease, workspaceDirectories } from "./version.ts";
 
 // A wrong version cannot be taken back once npm has it.
-test("each release run publishes or proposes the version that follows the last release", () => {
-  // Nothing is released yet and main already holds the first version.
-  expect(plan("prerelease", "0.0.1")).toBe("publish 0.0.1-prerelease-abc1234");
-  expect(plan("patch", "0.0.1")).toBe("publish 0.0.1");
-  expect(plan("minor", "0.0.1")).toBe("propose 0.1.0");
+test("each release counts from the last stable version on npm", () => {
+  const commit = "abc1234".padEnd(40, "0");
+  const plan = (kind: Parameters<typeof planRelease>[0], versions: string[]) =>
+    Object.values(planRelease(kind, commit, versions))
+      .join(" ")
+      .trim();
 
-  // Release lists are not in version order, and prereleases don't count.
-  const tags = ["v0.0.9", "v0.0.10", "v0.0.1", "v0.0.11-prerelease-abcdef0", "other"];
-  const older = " 0.0.1 0.0.10";
-  expect(plan("prerelease", "0.0.10", ...tags)).toBe("publish 0.0.11-prerelease-abc1234" + older);
-  expect(plan("patch", "0.0.10", ...tags)).toBe("propose 0.0.11" + older);
-  expect(plan("minor", "0.0.10", ...tags)).toBe("propose 0.1.0" + older);
-  expect(plan("major", "0.0.10", ...tags)).toBe("propose 1.0.0" + older);
+  const empty = ["0.0.0-bootstrap", "0.0.0-stage"];
+  expect(plan("prerelease", empty)).toBe("0.0.1-prerelease-abc1234");
+  expect(plan("patch", empty)).toBe("0.0.1");
 
-  // Merging the pull request publishes it. A run that stopped can start again.
-  expect(plan("merged", "0.1.0", ...tags)).toBe("publish 0.1.0" + older);
-  expect(plan("minor", "0.1.0", ...tags)).toBe("publish 0.1.0" + older);
-
-  // A repeated run or a hand-edited version must not publish.
-  for (const version of ["0.0.10", "0.0.9", "0.0.12", "0.2.0", "2.0.0"])
-    expect(() => plan("merged", version, ...tags)).toThrow("does not follow");
+  // npm lists versions in no useful order, and prereleases don't count.
+  const versions = [...empty, "0.0.9", "0.0.10", "0.0.1", "0.0.11-prerelease-abcdef0"];
+  expect(plan("prerelease", versions)).toBe("0.0.11-prerelease-abc1234 0.0.1 0.0.10");
+  expect(plan("patch", versions)).toBe("0.0.11 0.0.1 0.0.10");
+  expect(plan("minor", versions)).toBe("0.1.0 0.0.1 0.0.10");
+  expect(plan("major", versions)).toBe("1.0.0 0.0.1 0.0.10");
 });
+
+// Otherwise the next release stops, or leaves a package at the old version.
+test("this commit can be released with every workspace package", () => {
+  const files = commitFiles("HEAD");
+  const packages: { path: string }[] = JSON.parse(
+    execFileSync("pnpm", ["-r", "list", "--depth=-1", "--json"], { encoding: "utf8" }),
+  );
+  const directories = packages.map(({ path }) => relative(process.cwd(), path)).filter(Boolean);
+  expect(workspaceDirectories(files).sort()).toEqual(directories.sort());
+  expect([...bump(files, "9.9.9").keys()]).toEqual(
+    expect.arrayContaining(directories.map((dir) => dir + "/package.json")),
+  );
+}, 60_000);

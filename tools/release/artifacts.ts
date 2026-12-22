@@ -9,7 +9,9 @@ import { releaseVersion, workspaceDirectories } from "./version.ts";
 const output = process.argv[2];
 const version = releaseVersion();
 const packages = new Map<string, { file: string; sha256: string; needs: string[] }>();
-for (const dir of workspaceDirectories()) {
+// The CLI comes last. Its version on npm then means that every package is there.
+const directories = workspaceDirectories().filter((dir) => dir !== "apps/cli");
+for (const dir of [...directories, "apps/cli"]) {
   const { name } = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
   assert.match(name, /^@terroir-infra\/[a-z0-9-]+$/);
   const file = name.slice(1).replace("/", "-") + "-" + version + ".tgz";
