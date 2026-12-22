@@ -171,6 +171,8 @@ Elsewhere, an organization admin can manage projects, workspaces and teams and r
 | `admin` | Project or workspace | Administrative capabilities at the target, including access management. Workspace administration alone cannot move a workspace out of its project. |
 | `custom` | Project or workspace | Set runs, variables, state and locking separately. Project grants can also control creation, moves, deletion, settings, team access and variable sets. |
 
+**State writes.** `state-versions=write` covers saving state from local execution, together with `runs=apply`, and restoring a version or adopting a staged one, together with admin. In a workspace with remote execution, runs save state and only organization admins can upload it directly. This includes `terraform import`, `terraform state mv`, `rm` and `push`, and moving existing state into the workspace.
+
 For example, a reviewer who should see runs without raw state needs a custom grant with `runs=read`, `state-versions=none` and `variables=none`. Use `read-outputs` only when the reviewer may see sensitive output details too. An API read of a sensitive variable hides its value. A plan or raw state can still expose secrets.
 
 ### 6.3 Deterministic resolution algorithm

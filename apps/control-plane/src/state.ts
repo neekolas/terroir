@@ -31,6 +31,7 @@ import {
 import { readBounded, decode, commit, INLINE_LIMIT, jsonUpload, replay } from "./state/uploads";
 import {
   access,
+  writeAccess,
   findVersion,
   outputRows,
   outputPage,
@@ -94,7 +95,7 @@ async function create(c: Ctx, ws: string) {
   const actor = c.var.principal;
   const store = workspace(c.env, ws);
   const expectedGeneration = await store.lockGeneration();
-  await access(c.env, ws, actor, "state:write");
+  await writeAccess(c.env, ws, actor);
   if (!expectedGeneration) fail(409, "An exclusive workspace lock is required");
   const data = asRow(parse(await readBounded(c.req.raw, INLINE_LIMIT)).data);
   const attrs = asRow(data.attributes);
@@ -151,7 +152,7 @@ async function create(c: Ctx, ws: string) {
 async function signedUpload(c: Ctx, id: string, aux: boolean) {
   const actor = await verifySigned(c);
   const ws = stateWorkspace(id);
-  await access(c.env, ws, actor, "state:write");
+  await writeAccess(c.env, ws, actor);
   const stub = workspace(c.env, ws);
   const ticket = await stub.ticket(id);
   if (ticket) {

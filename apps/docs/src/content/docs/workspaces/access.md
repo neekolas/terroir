@@ -59,9 +59,15 @@ The access list shows grants at the selected target. Rights add up across projec
 | --- | --- |
 | `read` | View runs, outputs, raw state and readable variables |
 | `plan` (workspace) | Also run speculative plans, whose code can read secrets |
-| `write` | Also queue and apply runs, write state and variables, and lock workspaces |
+| `write` | Also queue and apply runs, write variables, lock workspaces and save state from local execution |
 | `maintain` (project) | Also change settings and create workspaces |
 | `admin` | Manage access and administer the target |
+
+### Who can write state directly
+
+Runs save state themselves. In a workspace with remote execution, only organization admins and the owner can write it any other way. This covers `terraform import`, `terraform state mv`, `terraform state rm`, `terraform state push` and moving existing state into the workspace. Others can use [`import`, `moved` and `removed` blocks](https://developer.hashicorp.com/terraform/language/import) in a reviewed run.
+
+With local execution, `terraform apply` saves state from your machine. This needs the `write` preset, or a custom grant with **Runs** set to `apply`, **State** set to `write` and **Lock workspaces** on.
 
 Configure [GitHub callers](/runs/github/) separately from team membership.
 
