@@ -87,7 +87,7 @@ The merge job requests **queue only**. Review the linked plan and confirm that e
 
 ### Outdated commits
 
-GitHub starts a job again with its original commit. A job can also reach Terroir after a newer merge. By default both actions refuse `queue` and `apply` unless `GITHUB_SHA` is still the newest commit on `main`. They read it with the job token, so the job needs `contents: read`. The run action checks again before it creates a run and before each automatic approval. If `main` has moved by then, it discards the plan so that the run of the newer commit can proceed, and the job fails with the status `discarded`.
+GitHub starts a job again with its original commit. A job can also reach Terroir after a newer merge. By default both actions refuse `queue` and `apply` unless `GITHUB_SHA` is still the newest commit on `main`. They read it with the job token, so the job needs `contents: read`. The run action checks again before it creates a run and before each automatic approval. If `main` moves while the plan runs, an automatic job discards the plan so that the run of the newer commit can proceed, and the job fails with the status `discarded`.
 
 Set `allow-outdated-commit: "true"` if this doesn't suit your workflow. For example, a path filter can skip the newer commit, so no other job applies the earlier change. Reviewers can also take longer to approve an environment than the next merge takes to land. With this setting, anyone who can re-run a job can bring back the configuration of an earlier commit. Require a reviewer on the job's GitHub environment, which GitHub asks for on each attempt. Plans that cannot apply are never refused.
 

@@ -58,6 +58,7 @@ test("installed actions leave manual plans for review and never retry a lost app
   let cancellations = 0;
   let head = "";
   let moved = ""; // The head of main once a plan exists.
+  let uploaded = ""; // The head of main once the configuration is uploaded.
   let discards = 0;
   let origin = "";
   const bodies: Record<string, string> = {};
@@ -142,6 +143,7 @@ test("installed actions leave manual plans for review and never retry a lost app
       }
       if (path === upload && req.method === "PUT") {
         archive = bytes;
+        head = uploaded || head;
         return res.end();
       }
       if (path === "plans/plan-a" && JSON.parse(bodies[exchange]).permission === "apply") {
@@ -353,6 +355,16 @@ test("installed actions leave manual plans for review and never retry a lost app
     await run("run");
     expect(JSON.parse(bodies[exchange]).permission).toBe("queue");
     env["INPUT_ALLOW-OUTDATED-COMMIT"] = "false";
+
+    // A merge during the upload. No run may be created.
+    head = sha;
+    uploaded = newer;
+    delete bodies.runs;
+    await expect(run("run")).rejects.toMatchObject({
+      stdout: expect.stringContaining("main has a newer commit"),
+    });
+    expect(bodies.runs).toBeUndefined();
+    uploaded = "";
 
     // A merge while the plan runs. The plan must neither apply nor stay in the
     // way of the newer job.
