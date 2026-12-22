@@ -1,10 +1,10 @@
 import { sha256Hex } from "@terroir-infra/crypto";
 import { audit } from "./events";
-import { requirePermission } from "./identity";
+import { can, requirePermission } from "./identity";
 import { fail, json, type App, type Ctx } from "./platform";
 import { Records } from "./records";
 import { page, resource } from "./variables/json";
-import { requireReach } from "./variables/reach";
+import { requirePlanReach, requireReach } from "./variables/reach";
 import { effectiveVariables } from "./variables/resolve";
 import { attach, deleteSet, getSet, listSets, readSet, writeSet } from "./variables/sets";
 import {
@@ -106,12 +106,25 @@ async function effective(c: Ctx) {
   return response;
 }
 
+// An environment variable configures Terraform and its providers themselves,
+// down to the servers they talk to and the programs they start. Changing one
+// takes the right to run code in the workspace.
+async function authorizeEnvironment(c: Ctx, scope: string) {
+  const setId = c.req.param("setId");
+  if (setId) return requirePlanReach(c, [await getSet(c, setId, true)]);
+  // Bootstrap management writes variables but never starts runs.
+  if (await can(c.env, c.var.principal, "owner", scope)) return;
+  await requirePermission(c, "plan", scope);
+}
+
 async function write(c: Ctx) {
   const scope = await parent(c, true);
   const variableId = c.req.param("variableId");
   const attrs =
     c.req.method === "DELETE" ? null : (await resource(c, "vars", variableId)).attributes;
-  const result = await changeVariable(c, scope, variableId, attrs);
+  const result = await changeVariable(c, scope, variableId, attrs, () =>
+    authorizeEnvironment(c, scope),
+  );
   return result ? json(variableResource(scope, result), variableId ? 200 : 201) : c.body(null, 204);
 }
 
