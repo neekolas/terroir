@@ -243,6 +243,14 @@ export class Admission extends Records {
   busy() {
     return !!(this.holder || this.blocked || this.recovery() || this.active);
   }
+  // An apply counts until its runner has stopped, even when it is being canceled.
+  applying() {
+    return !!this.sql
+      .exec(
+        "SELECT 1 FROM admission WHERE phase='apply' AND state IN ('dispatched','closing') LIMIT 1",
+      )
+      .toArray().length;
+  }
   // Include speculative plans. Bound the walk at the first read so concurrent
   // arrivals cannot keep a poll open. Observation must not renew a lease.
   queuePage(cursor?: { after: number; through: number }) {

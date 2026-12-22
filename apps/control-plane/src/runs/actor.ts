@@ -19,6 +19,7 @@ import type { Admission } from "../identity/credentials";
 import { planArtifacts, runner } from "../runner";
 import { resolveVariables } from "../variables";
 import { workspace, run, type Env, type Principal } from "../platform";
+import { moveReason } from "../directory/moves";
 import { checkPins } from "./dispatch";
 import { LogStore } from "./log";
 import { LogSockets } from "./log-socket";
@@ -26,6 +27,7 @@ import {
   acceptsCaller,
   automationApprovalCurrent,
   indexReference,
+  movedAway,
   sha256,
   terminal,
   transition,
@@ -36,6 +38,12 @@ import {
 } from "./model";
 
 const day = 86_400_000;
+const system: Principal = {
+  id: "system-move",
+  name: "Terroir",
+  kind: "organization",
+  owner: false,
+};
 
 function bootstrapScope(r: RunRecord) {
   if (!r.bootstrap) return undefined;
@@ -214,6 +222,20 @@ export class RunDO extends DurableObject<Env> {
     await this.wake();
     return true;
   }
+  // Unlike a requested cancellation this also stops a finished plan. A started
+  // apply keeps running, because only its own outcome can settle the workspace.
+  async cancelMoved(actor: Principal) {
+    const r = this.snapshot();
+    if (
+      !r ||
+      r.status === "applying" ||
+      !tryTransition(r, { type: "stop", reason: "canceled", now: Date.now() })
+    )
+      return;
+    (r.decisions ??= []).push({ actor, action: "cancel", reason: moveReason });
+    this.save(r);
+    await this.wake();
+  }
   private async publishDecisions() {
     // A force cancellation can supersede graceful cancellation while the
     // executor drains. Keep both decisions and their distinct actors.
@@ -368,6 +390,10 @@ export class RunDO extends DurableObject<Env> {
       await this.wake(30_000);
       if (!this.activePreparation(job)) return;
       const pins = await checkPins(this.env, r, phase);
+      if (!pins && (await movedAway(this.env, r))) {
+        await this.cancelMoved(system);
+        return;
+      }
       if (!pins) {
         this.fail("The plan is stale or authorization has changed. Queue a fresh plan.");
         return;
@@ -520,6 +546,11 @@ export class RunDO extends DurableObject<Env> {
       }
       if (waiting(r)) {
         if (Date.now() < (r.decisionDeadline ?? 0)) {
+          // Saved plans hold no place in the queue, so a move cannot find them.
+          if (await movedAway(this.env, r)) {
+            await this.cancelMoved(system);
+            return;
+          }
           await this.wake(Math.min(3600_000, r.decisionDeadline! - Date.now()));
           if (!waiting(this.current()) || this.current().stop) await this.wake();
           return;

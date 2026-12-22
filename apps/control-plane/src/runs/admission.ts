@@ -120,6 +120,7 @@ export async function prepareRun(
   const record: RunRecord = {
     id: runId,
     workspaceId: ws,
+    projectId: info.projectId,
     creator,
     createdAt,
     admissionGeneration,

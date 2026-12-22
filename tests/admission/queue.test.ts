@@ -629,6 +629,67 @@ test("a deferred apply keeps its approval across restart and resumes under the s
   assert.equal(q.deploymentBlocker(), null);
 });
 
+// Owner: execution. A move must reach work that the queue no longer lists, and
+// it must never interrupt an apply that can already have changed something.
+test("a run stops when its workspace moves, unless its apply has started", async () => {
+  const move = (db: DatabaseSync) =>
+    db.exec(`INSERT INTO projects(id,name) VALUES('other','Other');
+      UPDATE workspaces SET project_id='other',revision=revision+1`);
+  const settle = async (actor: RunDO) => {
+    for (let i = 0; i < 4 && !actor.snapshot()?.published; i++) await actor.alarm();
+    const r = actor.snapshot();
+    assert.equal(r?.status, "canceled");
+    assert.match(r?.decisions?.at(-1)?.reason ?? "", /moved/);
+  };
+  {
+    // The move happens between the queue grant and the start of the plan. The
+    // requester is an organization admin, so their rights do not change with it.
+    using db = new DatabaseSync(":memory:");
+    const executed: unknown[] = [];
+    const { ctx, env, run, q, jobs } = await runHost(db, {
+      RUNNERS: { getByName: () => ({ execute: async (spec: unknown) => executed.push(spec) }) },
+    });
+    const actor = new RunDO(ctx, env);
+    await actor.start(run);
+    await actor.alarm();
+    move(db);
+    await actor.execute(jobs.shift()!);
+    await settle(actor);
+    assert.deepEqual(executed, []);
+    assert.equal(q.busy(), false);
+  }
+  {
+    using db = new DatabaseSync(":memory:");
+    const { ctx, env, q, accepted } = await loseTransfer(db);
+    const actor = new RunDO(ctx, env);
+    await actor.alarm();
+    assert.equal(actor.snapshot()?.status, "planned");
+    move(db);
+    await actor.alarm();
+    await settle(actor);
+    assert.deepEqual(accepted, []);
+    assert.equal(q.busy(), false);
+  }
+  {
+    using db = new DatabaseSync(":memory:");
+    const { ctx, env, q, approver, jobs, finish } = await loseTransfer(db);
+    const actor = new RunDO(ctx, env);
+    await actor.alarm();
+    assert.equal(q.applying(), false);
+    assert(await actor.confirm(approver));
+    await actor.alarm();
+    await actor.execute(jobs.shift()!);
+    assert.equal(q.applying(), true);
+    await actor.cancelMoved(approver);
+    assert.equal(actor.snapshot()?.stop, undefined);
+    finish();
+    await actor.alarm();
+    await actor.alarm();
+    assert.equal(actor.snapshot()?.status, "applied");
+    assert.equal(q.applying(), false);
+  }
+});
+
 // Owner: state. A stalled upload must neither block a newer checkpoint from
 // this apply nor win by completing first. Outbox decisions survive eviction.
 test.each(["before", "after"])(

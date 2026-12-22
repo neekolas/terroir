@@ -1,0 +1,247 @@
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { Hono } from "hono";
+import { expect, test, vi } from "vitest";
+import { directorySchema } from "../../../../tests/d1";
+import { registerDirectory } from "../directory";
+import { registerIdentity } from "../identity";
+import { ApiError, type AppEnv, type Env } from "../platform";
+
+vi.mock("cloudflare:workers", () => ({
+  DurableObject: class {},
+  WorkerEntrypoint: class {},
+  WorkflowEntrypoint: class {},
+}));
+
+// Each request comes from the token of the named team, or from the owner.
+function host(db: DatabaseSync) {
+  db.exec(directorySchema);
+  db.exec(`INSERT INTO projects(id,name) VALUES('a','A'),('b','B');
+    INSERT INTO users(id,email,subject) VALUES('u','owner@example.test','sub');
+    INSERT INTO api_tokens(id,hash,kind,subject) VALUES('owner','owner','user','u');`);
+  for (const id of ["ws-1", "ws-2"])
+    db.prepare(
+      `INSERT INTO workspaces(id,name,project_id,settings) VALUES(?,?,'a',
+        '{"tags":[],"assessmentsEnabled":false,"globalRemoteState":false,"projectRemoteState":false}')`,
+    ).run(id, id);
+  const session = {
+    prepare(sql: string) {
+      const stmt = db.prepare(sql);
+      const bind = (...args: SQLInputValue[]) => ({
+        first(column?: string) {
+          const row = stmt.get(...args);
+          return (column ? row?.[column] : row) ?? null;
+        },
+        all: () => ({ results: stmt.all(...args) }),
+        run: () => ({ meta: stmt.run(...args) }),
+      });
+      return { ...bind(), bind };
+    },
+    batch: (queries: { all(): unknown }[]) => queries.map((q) => q.all()),
+  };
+  const applying = new Set<string>();
+  const canceled: string[] = [];
+  const env = {
+    ORG_NAME: "acme",
+    OWNER_EMAIL: "owner@example.test",
+    DB: { withSession: () => session },
+    PROJECTS: {
+      getByName: () => ({
+        readRecord: () => ({ version: 0, value: null }),
+        compareAndSet: () => true,
+      }),
+    },
+    WORKSPACES: {
+      getByName: (id: string) => ({
+        applying: () => applying.has(id.replace("workspace:", "")),
+        queuePage: (cursor?: object) =>
+          cursor
+            ? { slots: [{ runId: id.replace("workspace:", "") + "-second" }], next: null }
+            : {
+                slots: [{ runId: id.replace("workspace:", "") + "-first" }],
+                next: { after: 1, through: 2 },
+              },
+        overview: () => ({ locked: false, activity: null }),
+        configurationHeads: () => ({ reserved: 0 }),
+        readRecord: () => ({ version: 0, value: null }),
+        compareAndSet: () => true,
+      }),
+    },
+    RUNS: {
+      getByName: (id: string) => ({ cancelMoved: () => canceled.push(id.replace("run:", "")) }),
+    },
+  } as unknown as Env;
+  const app = new Hono<AppEnv>();
+  app.use("*", async (c, next) => {
+    c.set("db", env.DB.withSession("first-primary"));
+    const team = c.req.header("X-Test-Team");
+    c.set(
+      "principal",
+      team
+        ? { kind: "team", id: team, name: team, owner: false, tokenId: team }
+        : { kind: "user", id: "u", name: "Owner", owner: true, tokenId: "owner" },
+    );
+    await next();
+  });
+  app.onError((error, c) => {
+    if (error instanceof ApiError) return c.json({ error: error.message }, error.status as 400);
+    throw error;
+  });
+  registerDirectory(app);
+  registerIdentity(app);
+  return {
+    applying,
+    canceled,
+    async request(method: string, path: string, body?: unknown, team?: string) {
+      const headers: Record<string, string> = team ? { "X-Test-Team": team } : {};
+      const r = await app.request(path, { method, headers, body: JSON.stringify(body) }, env);
+      return r.status;
+    },
+    team(id: string, grants: Record<string, object>, flags = {}) {
+      db.prepare("INSERT INTO teams(id,name,attributes) VALUES(?,?,?)").run(
+        id,
+        id,
+        JSON.stringify({ "organization-access": flags }),
+      );
+      db.prepare("INSERT INTO api_tokens(id,hash,kind,subject) VALUES(?,?,'team',?)").run(
+        id,
+        id,
+        id,
+      );
+      for (const [target, attributes] of Object.entries(grants))
+        db.prepare(
+          `INSERT INTO team_grants(id,team_id,${target.startsWith("ws-") ? "workspace_id" : "project_id"},attributes)
+            VALUES(?,?,?,?)`,
+        ).run(id + ":" + target, id, target, JSON.stringify(attributes));
+    },
+    projectOf: (id: string) =>
+      db.prepare("SELECT project_id FROM workspaces WHERE id=?").get(id)?.project_id,
+  };
+}
+
+const admin = { access: "admin" };
+const mover = { access: "custom", "workspace-access": { runs: "apply", move: true } };
+const patch = (project: string) => ({
+  data: {
+    type: "workspaces",
+    relationships: { project: { data: { type: "projects", id: project } } },
+  },
+});
+const list = (...ids: string[]) => ({ data: ids.map((id) => ({ type: "workspaces", id })) });
+
+test("moving a workspace needs admin on both projects and on the workspace", async () => {
+  using db = new DatabaseSync(":memory:");
+  const h = host(db);
+  h.team("move-right", { a: mover, b: mover });
+  h.team("source-only", { a: admin, b: mover });
+  h.team("destination-only", { a: mover, b: admin });
+  h.team("direct", { "ws-1": admin, b: admin });
+  h.team("projects-flag", { a: admin }, { "manage-projects": true });
+  h.team("limited", { a: admin, b: admin, "ws-1": { access: "read", "override-project": true } });
+  h.team("both", { a: admin, b: admin });
+  h.team("managers", {}, { "manage-projects": true, "manage-workspaces": true });
+  const routes = [
+    (team: string, to: string) => h.request("PATCH", "/api/v2/workspaces/ws-1", patch(to), team),
+    (team: string, to: string) =>
+      h.request("POST", `/api/v2/projects/${to}/relationships/workspaces`, list("ws-1"), team),
+  ];
+  for (const route of routes) {
+    for (const team of [
+      "move-right",
+      "source-only",
+      "destination-only",
+      "direct",
+      "projects-flag",
+      "limited",
+    ]) {
+      expect([403, 404], team).toContain(await route(team, "b"));
+      expect(h.projectOf("ws-1"), team).toBe("a");
+    }
+    for (const team of ["both", "managers"]) {
+      expect(await route(team, "b"), team).toBeLessThan(300);
+      expect(h.projectOf("ws-1"), team).toBe("b");
+      expect(await route(team, "a"), team).toBeLessThan(300);
+    }
+  }
+});
+
+test("a move cancels every queued run, drops direct GitHub trust and waits for an apply", async () => {
+  using db = new DatabaseSync(":memory:");
+  const h = host(db);
+  db.exec(`INSERT INTO github_oidc_trust_rules(id,project_id,workspace_id,policy,revision) VALUES
+    ('direct',NULL,'ws-1','{}','r'),('other',NULL,'ws-2','{}','r'),('project','a',NULL,'{}','r')`);
+  const rules = () =>
+    db
+      .prepare("SELECT id FROM github_oidc_trust_rules ORDER BY id")
+      .all()
+      .map((r) => r.id);
+  h.applying.add("ws-1");
+  const path = "/api/v2/projects/b/relationships/workspaces";
+  expect(await h.request("POST", path, list("ws-1", "ws-2"))).toBe(409);
+  expect(await h.request("PATCH", "/api/v2/workspaces/ws-1", patch("b"))).toBe(409);
+  expect([h.projectOf("ws-1"), h.projectOf("ws-2")]).toEqual(["a", "a"]);
+  expect(h.canceled).toEqual([]);
+  // An edit that keeps the project is not a move.
+  expect(await h.request("PATCH", "/api/v2/workspaces/ws-1", patch("a"))).toBe(200);
+  expect(h.canceled).toEqual([]);
+  expect(rules()).toEqual(["direct", "other", "project"]);
+  h.applying.clear();
+  expect(await h.request("POST", path, list("ws-1"))).toBe(204);
+  expect(h.canceled).toEqual(["ws-1-first", "ws-1-second"]);
+  expect(rules()).toEqual(["other", "project"]);
+  expect(await h.request("PATCH", "/api/v2/workspaces/ws-2", patch("b"))).toBe(200);
+  expect(h.canceled.slice(2)).toEqual(["ws-2-first", "ws-2-second"]);
+  expect(rules()).toEqual(["project"]);
+});
+
+test("a project grant never gives a right that its author lacks", async () => {
+  using db = new DatabaseSync(":memory:");
+  const h = host(db);
+  const access = {
+    access: "custom",
+    "workspace-access": { runs: "read", variables: "none", "state-versions": "none" },
+    "project-access": { teams: "manage" },
+  };
+  h.team("access", { a: access });
+  h.team("limited", { a: admin, "ws-1": { access: "read", "override-project": true } });
+  h.team("full", { a: admin });
+  h.team("projects-flag", {}, { "manage-projects": true });
+  h.team("existing", { a: admin });
+  for (const id of ["t1", "t2", "t3", "t4"]) h.team(id, {});
+  const create = (author: string | undefined, team: string, attributes: object) =>
+    h.request(
+      "POST",
+      "/api/v2/team-projects",
+      {
+        data: {
+          attributes,
+          relationships: {
+            team: { data: { type: "teams", id: team } },
+            project: { data: { type: "projects", id: "a" } },
+          },
+        },
+      },
+      author,
+    );
+  const update = (author: string, grant: string, attributes: object) =>
+    h.request("PATCH", "/api/v2/team-projects/" + grant, { data: { attributes } }, author);
+  const stored = (id: string) =>
+    JSON.parse(
+      String(db.prepare("SELECT attributes FROM team_grants WHERE id=?").get(id)?.attributes),
+    ).access;
+
+  for (const level of ["admin", "maintain", "write", "read"]) {
+    expect(await update("access", "access:a", { access: level }), level).toBe(403);
+    expect(await create("access", "t1", { access: level }), level).toBe(403);
+  }
+  expect(stored("access:a")).toBe("custom");
+  expect(await create("projects-flag", "projects-flag", admin)).toBe(403);
+  // The author may pass on what they hold, and may reduce what others hold.
+  expect(await create("access", "t1", access)).toBe(201);
+  expect(await update("access", "existing:a", { access: "write" })).toBe(200);
+  expect(await update("access", "existing:a", admin)).toBe(403);
+  // An override on one workspace also limits what a project admin can give.
+  expect(await create("limited", "t2", { access: "write" })).toBe(403);
+  expect(await create("limited", "t2", { access: "read" })).toBe(201);
+  expect(await create("full", "t3", admin)).toBe(201);
+  expect(await create(undefined, "t4", admin)).toBe(201);
+});

@@ -31,7 +31,7 @@ A session bookmark gives a lower bound on the writes a reader has observed. Anot
 
 ### 2.3 D1 schema
 
-The [initial schema](../../apps/control-plane/migrations/0001_initial.sql) stores users, delegated roles, team relationships, grants, token hashes, OAuth codes, GitHub trust and replay records, and day-zero revocations. A trigger revokes gateway grants when a workspace moves to another project. D1 holds neither cloud session credentials nor the audit archive.
+The [initial schema](../../apps/control-plane/migrations/0001_initial.sql) stores users, delegated roles, team relationships, grants, token hashes, OAuth codes, GitHub trust and replay records, and day-zero revocations. Triggers revoke gateway grants and delete the direct GitHub trust rules of a workspace when it moves to another project. D1 holds neither cloud session credentials nor the audit archive.
 
 The [control plane](../../apps/control-plane/src/artifacts.ts) uses the Secrets Store seed to unwrap per-object R2 customer keys. The [X-Wing envelope](../../packages/crypto/src/index.ts) binds the bucket, object key and expected content. A bucket reader also needs the key material to recover state. A trusted run can read decrypted state through the backend without receiving R2 credentials or keys. Restrict both kinds of access.
 
@@ -168,8 +168,8 @@ Elsewhere, an organization admin can manage projects, workspaces and teams and r
 | `plan` | Workspace | Read plus speculative planning |
 | `write` | Project or workspace | Read, plan, queue, apply, variable writes, state writes and locking |
 | `maintain` | Project | Write on inherited workspaces plus settings, project updates and workspace creation |
-| `admin` | Project or workspace | Administrative capabilities at the target, including access management. Workspace administration alone cannot move a workspace out of its project. |
-| `custom` | Project or workspace | Set runs, variables, state and locking separately. Project grants can also control creation, moves, deletion, settings, team access and variable sets. |
+| `admin` | Project or workspace | Administrative capabilities at the target, including access management. Moving a workspace requires this grant on both projects. |
+| `custom` | Project or workspace | Set runs, variables, state and locking separately. Project grants can also control creation, deletion, settings, team access and variable sets. The API stores `workspace-access.move` for stock clients, but it gives no right. |
 
 For example, a reviewer who should see runs without raw state needs a custom grant with `runs=read`, `state-versions=none` and `variables=none`. Use `read-outputs` only when the reviewer may see sensitive output details too. An API read of a sensitive variable hides its value. A plan or raw state can still expose secrets.
 
@@ -178,7 +178,8 @@ For example, a reviewer who should see runs without raw state needs a custom gra
 1. Load every effective team for the subject. A team token selects only its team.
 2. Add organization flags such as `read-workspaces` or `manage-projects` for the relevant resource type.
 3. For each team, add its project grant unless its workspace grant sets `override-project=true`. Add the workspace grant. Union the results across teams. An override suppresses only that team’s inherited project grant.
-4. Moving a workspace requires authority from the source project and permission on the destination. Re-evaluate membership and cloud grants after the move.
+4. Moving a workspace requires `admin` from the source project and on the destination project. An override on the workspace removes that team's authority to move it. A team with both `manage-projects` and `manage-workspaces` qualifies. Re-evaluate membership and cloud grants after the move.
+5. A new or changed project grant must not add a capability that its author lacks on the project, on any of its ordinary workspaces or on a workspace added later. Reducing a grant is always allowed. Workspace grants need no comparison, because only a workspace admin can write them.
 
 For example, replacing one team’s project write grant with a custom read-only workspace grant still permits apply if a second team supplies write. Inspect both direct and inherited memberships before reducing access.
 

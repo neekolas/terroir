@@ -49,6 +49,8 @@ export interface Receipt {
 export interface RunRecord extends RunState {
   id: string;
   workspaceId: string;
+  // The project that queued the run. Runs from earlier releases lack it.
+  projectId?: string;
   config: Configuration;
   createdAt: string;
   creator: Principal;
@@ -103,6 +105,17 @@ export async function ciAdmissionCurrent(env: Env, r: RunRecord) {
     r.creator.kind !== "ci" ||
     canContinue(env, r.creator, r.planOnly ? "plan" : "queue", r.workspaceId)
   );
+}
+
+// A run belongs to the project where it was queued. After a move it could
+// receive inputs that nobody approved for its configuration.
+export async function movedAway(env: Env, r: RunRecord) {
+  if (r.projectId === undefined) return false;
+  const project = await env.DB.withSession("first-primary")
+    .prepare("SELECT project_id FROM workspaces WHERE id=?")
+    .bind(r.workspaceId)
+    .first<string>("project_id");
+  return project !== r.projectId;
 }
 
 export function tryTransition(r: RunRecord, event: RunEvent) {
@@ -242,7 +255,9 @@ async function activeRun(
     r[phase].id === receiptId &&
     (r[phase].dispatch.stage === "bound" || r[phase].dispatch.stage === "sent") &&
     !r[phase].result &&
-    (await workspace(env, workspaceId).livePhase(runId, phase, receiptId))
+    (await workspace(env, workspaceId).livePhase(runId, phase, receiptId)) &&
+    // A plan loses access with the move. An apply must still save its state.
+    (phase === "apply" || !(await movedAway(env, r)))
     ? r
     : null;
 }

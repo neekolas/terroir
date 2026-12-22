@@ -100,9 +100,7 @@ function Caller({ workspace, rule }: { workspace?: Resource; rule?: Rule }) {
         value={rule?.project_id ?? ""}
         options={[["", "No project restriction"], ...targets(projects, rule?.project_id)]}
       />
-      <p>
-        When both are selected, the rule stops matching if the workspace moves to another project.
-      </p>
+      <p>A rule for one workspace is deleted when that workspace moves to another project.</p>
       <Field
         name="repo"
         label="Repository pattern"
