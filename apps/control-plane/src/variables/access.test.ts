@@ -173,3 +173,56 @@ test("every workspace that a variable set reaches counts, before and after a cha
   manage({ "manage-projects": true, "manage-workspaces": true });
   expect(await add("managers", shared, "b")).toBe(201);
 });
+
+// Environment variables can redirect a provider or start a program, so they
+// must not give a variable editor what only plan code may do.
+test("an environment variable needs the right to plan wherever it arrives", async () => {
+  const project = { access: "custom", "project-access": { "variable-sets": "write" } };
+  const edit = { access: "custom", runs: "read", variables: "write" };
+  const { call } = teamApi(registerVariables, {
+    admins: { project: { access: "admin" } },
+    editors: { project, prod: edit, own: { ...edit, runs: "plan" } },
+  });
+  const status = async (...args: Parameters<typeof call>) => (await call(...args)).status;
+  const env = (key: string) => variable({ key, category: "env", value: "x" });
+  const input = (key: string) => variable({ key, category: "terraform", value: "x" });
+
+  const prod = "/workspaces/ws-prod/vars";
+  expect(await status("editors", "POST", prod, env("A"))).toBe(403);
+  expect(await status("editors", "POST", "/workspaces/ws-own/vars", env("A"))).toBe(201);
+  const saved = `${prod}/${(await call("editors", "POST", prod, input("a"))).data.id}`;
+  expect(await status("editors", "PATCH", saved, variable({ category: "env" }))).toBe(403);
+  const { id } = (await call("admins", "POST", prod, env("A"))).data;
+  const shadow = `${prod}/${id}`;
+  expect(await status("editors", "PATCH", shadow, variable({ value: "y" }))).toBe(403);
+
+  const workspace = (name: string) => [{ type: "workspaces", id: "ws-" + name }];
+  const create = (caller: string, name: string, data: object[]) =>
+    call(caller, "POST", "/organizations/acme/varsets", {
+      type: "varsets",
+      attributes: { name },
+      relationships: {
+        parent: { data: { type: "projects", id: "prj-p" } },
+        workspaces: { data },
+      },
+    });
+  expect((await create("editors", "new", workspace("prod"))).status).toBe(403);
+  const set = "/varsets/" + (await create("editors", "set", workspace("own"))).data.id;
+  const vars = set + "/relationships/vars";
+  const attach = set + "/relationships/workspaces";
+  expect(await status("editors", "POST", vars, env("A"))).toBe(201);
+  expect(await status("editors", "POST", attach, workspace("prod"))).toBe(403);
+  expect(await status("admins", "POST", attach, workspace("prod"))).toBe(204);
+  expect(await status("editors", "POST", vars, env("B"))).toBe(403);
+  expect(await status("editors", "POST", vars, input("b"))).toBe(201);
+
+  // Each of these would change which stored value production gets.
+  const description = { type: "varsets", attributes: { description: "d" } };
+  expect(await status("editors", "PATCH", set, description)).toBe(200);
+  const priority = { type: "varsets", attributes: { priority: true } };
+  expect(await status("editors", "PATCH", set, priority)).toBe(403);
+  expect(await status("editors", "PATCH", shadow, variable({ category: "terraform" }))).toBe(403);
+  expect(await status("editors", "DELETE", shadow)).toBe(403);
+  expect(await status("editors", "DELETE", attach, workspace("prod"))).toBe(403);
+  expect(await status("editors", "DELETE", set)).toBe(403);
+});

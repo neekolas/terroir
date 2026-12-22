@@ -3,7 +3,7 @@ import { audit } from "../events";
 import { can, requirePermission } from "../identity";
 import { fail, id, json, type Ctx, type Row } from "../platform";
 import { boolAttr, data, object, page, resource, stringAttr } from "./json";
-import { requireReach } from "./reach";
+import { requirePlanReach, requireReach, type Assigned } from "./reach";
 import { readVariables, variableResource, variableSet } from "./values";
 
 type Target = "projects" | "workspaces";
@@ -235,6 +235,28 @@ async function authorizeSecrets(c: Ctx, s: VariableSet, workspaces: string[]) {
     fail(403, "Only a project admin can attach a variable set that contains sensitive variables");
 }
 
+// An environment variable needs the right to plan wherever a change can decide
+// which stored value wins: on every destination when the set is deleted or its
+// name or priority changes, and on each destination it leaves. A new destination
+// always needs it. Values change without a new set revision, so reading them
+// could miss one that is saved at the same time.
+type Ranked = Assigned & Pick<VariableSet, "name" | "priority">;
+async function authorizeEnvironment(c: Ctx, old?: VariableSet, next?: Ranked) {
+  const hasEnvironment =
+    old && (await readVariables(c.env, old.id)).variables.some((v) => v.category === "env");
+  const kept = next && next.name === old?.name && next.priority === old.priority;
+  if (hasEnvironment && !kept) return requirePlanReach(c, next ? [old, next] : [old]);
+  const without = (from: Assigned, other?: Assigned) => {
+    const missing = (type: Target) =>
+      from[type].filter(({ id }) => !other?.[type].some((t) => t.id === id));
+    return { ...from, projects: missing("projects"), workspaces: missing("workspaces") };
+  };
+  await requirePlanReach(c, [
+    ...(next ? [without(next, old)] : []),
+    ...(hasEnvironment ? [without(old, next)] : []),
+  ]);
+}
+
 function storageError(e: unknown): never {
   if (e instanceof Error && /constraint failed|Variable set project mismatch/i.test(e.message))
     fail(422, "Duplicate name or invalid variable set relationship");
@@ -334,6 +356,7 @@ export async function writeSet(c: Ctx) {
     parent_project_id: parent,
     revision: crypto.randomUUID(),
   };
+  await authorizeEnvironment(c, old, { ...value, ...next });
   if (!(await save(c, value, old?.revision, replace))) fail(409, "Variable set changed");
   return present(c, [await getSet(c, value.id, false)], old ? 200 : 201);
 }
@@ -352,6 +375,7 @@ export async function attach(c: Ctx, type: Target) {
     }
     const next = { ...s, [type]: [...ids].map((id) => ({ id })) };
     await requireReach(c, [s, next], "variables");
+    await authorizeEnvironment(c, s, next);
     if (await save(c, { ...s, revision: crypto.randomUUID() }, s.revision, { [type]: [...ids] }))
       return c.body(null, 204);
   }
@@ -362,6 +386,7 @@ export async function deleteSet(c: Ctx) {
   const s = await getSet(c, c.req.param("setId")!, true);
   requireEditable(c, s.managed);
   await requireReach(c, [s], "variables");
+  await authorizeEnvironment(c, s);
   const result = await c.var.db
     .prepare("DELETE FROM variable_sets WHERE id=? AND revision=?")
     .bind(s.id, s.revision)
