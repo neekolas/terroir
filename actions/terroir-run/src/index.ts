@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   connect,
+  isLatest,
   request,
   settings,
   type Client,
@@ -138,6 +139,7 @@ async function follow(
   ref: Reference,
   watching: Watching,
   deadline: number,
+  signal: AbortSignal,
 ) {
   const { id } = ref;
   let last: unknown;
@@ -179,6 +181,14 @@ async function follow(
       let wait = Math.max(delay, retryAfter);
       if (step.kind === "approve" && Date.now() < deadline) {
         requireThat(plan?.id === run.relationships?.plan?.data?.id, "Approval plan changed");
+        if (!(await isLatest(config, { deadline, signal }))) {
+          // A plan left waiting would hold up the run of the newer commit.
+          console.log(
+            "::warning::main has a newer commit than this job. Discarding the plan instead of approving it.",
+          );
+          await client.discard(id);
+          continue;
+        }
         const result = await client.approve(id);
         if (result.kind === "paused") {
           // No approval reached the run. Re-read before deciding again.
@@ -222,7 +232,7 @@ async function enqueue({ config, speculative, attributes, deadline }: ReturnType
       },
     });
     requireThat(/^run-[\w-]+$/.test(run.id), "Invalid run ID");
-    return { client, ref: { id: run.id, url: url + "/" + run.id } };
+    return { client, signal, ref: { id: run.id, url: url + "/" + run.id } };
   } catch (error) {
     console.log("::warning::Could not verify run creation. Inspect " + url + " before retrying.");
     throw error;
@@ -232,7 +242,7 @@ async function enqueue({ config, speculative, attributes, deadline }: ReturnType
 execute(async () => {
   const job = options();
   const { config, auto, speculative, deadline } = job;
-  const { client, ref } = await enqueue(job).catch((error: unknown) => {
+  const { client, signal, ref } = await enqueue(job).catch((error: unknown) => {
     output("status", "incomplete");
     throw error;
   });
@@ -257,5 +267,6 @@ execute(async () => {
     ref,
     speculative ? "speculative" : auto ? "automatic" : "manual",
     deadline,
+    signal,
   );
 });

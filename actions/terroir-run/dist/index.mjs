@@ -132,7 +132,8 @@ function settings(permission, cleanup = false) {
 		workspace,
 		permission,
 		origin: "https://" + hostname,
-		ttl: cleanup ? 60 : integer("token-ttl", 60, 900, 900)
+		ttl: cleanup ? 60 : integer("token-ttl", 60, 900, 900),
+		latestOnly: (permission === "queue" || permission === "apply") && !flag("allow-outdated-commit")
 	};
 }
 var Transient = class extends Diagnostic {
@@ -178,6 +179,51 @@ async function request(label, url, options, timeout = 3e4) {
 		throw new Transient(label + " failed. Check connectivity, TLS and the configured origin.");
 	}
 }
+function checkDeadline(budget) {
+	requireThat(!budget || !budget.signal.aborted && Date.now() < budget.deadline, "Job deadline expired");
+}
+async function recover(operation, budget) {
+	for (let attempt = 0;; attempt++) {
+		checkDeadline(budget);
+		try {
+			return await operation();
+		} catch (error) {
+			if (!(error instanceof Transient)) throw error;
+			const delay = Math.max(500 * 2 ** attempt, retryAfter(error.response));
+			if (!budget || attempt >= 3 || delay >= budget.deadline - Date.now()) throw new Diagnostic(error.message);
+			await setTimeout(delay, void 0, { signal: budget.signal });
+		}
+	}
+}
+async function github(repo, path, options = {}) {
+	const base = new URL(env("GITHUB_API_URL"));
+	requireThat(base.protocol === "https:", "GitHub API requires HTTPS");
+	return json(await request("GitHub API", base.href.replace(/\/$/, "") + "/repos/" + repo + "/" + path, {
+		method: options.method ?? "GET",
+		signal: options.signal,
+		headers: {
+			authorization: "Bearer " + input("github-token"),
+			"content-type": "application/json",
+			accept: "application/vnd.github+json"
+		},
+		body: JSON.stringify(options.body)
+	}, 1e4));
+}
+async function isLatest({ context, latestOnly }, budget) {
+	if (!latestOnly) return true;
+	let head;
+	try {
+		head = (await recover(() => github(context.repo, "git/ref/heads/main", { signal: budget?.signal }), budget)).object?.sha;
+	} catch (error) {
+		if (!(error instanceof Diagnostic)) throw error;
+		throw new Diagnostic(`Could not read the newest commit on main. Grant this job contents: read. ${error.message}`);
+	}
+	requireThat(typeof head === "string" && /^[a-f0-9]{40}$/.test(head), "Unexpected response for the newest commit on main");
+	return head === context.sha;
+}
+async function requireLatest(config, budget) {
+	requireThat(await isLatest(config, budget), "main has a newer commit than this job. Use the job of the newest commit, or set allow-outdated-commit to true");
+}
 async function exchange(config, signal) {
 	const { origin, workspace, organization, permission, ttl } = config;
 	const url = new URL(env("ACTIONS_ID_TOKEN_REQUEST_URL"));
@@ -212,23 +258,8 @@ async function exchange(config, signal) {
 }
 async function connect(config, budget) {
 	const signal = budget?.signal;
-	function checkDeadline() {
-		requireThat(!budget || !budget.signal.aborted && Date.now() < budget.deadline, "Job deadline expired");
-	}
-	async function recover(operation) {
-		for (let attempt = 0;; attempt++) {
-			checkDeadline();
-			try {
-				return await operation();
-			} catch (error) {
-				if (!(error instanceof Transient)) throw error;
-				const delay = Math.max(500 * 2 ** attempt, retryAfter(error.response));
-				if (!budget || attempt >= 3 || delay >= budget.deadline - Date.now()) throw new Diagnostic(error.message);
-				await setTimeout(delay, void 0, { signal });
-			}
-		}
-	}
-	const issue = () => recover(() => exchange(config, signal));
+	await requireLatest(config, budget);
+	const issue = () => recover(() => exchange(config, signal), budget);
 	let grant = await issue();
 	const workspaceId = grant.scope.workspace_id;
 	const subjectId = grant.subject_id;
@@ -239,7 +270,7 @@ async function connect(config, budget) {
 			requireThat(fresh.scope.workspace_id === workspaceId && fresh.subject_id === subjectId, "The workspace, GitHub identity or trust rule changed during the run");
 			grant = fresh;
 		}
-		checkDeadline();
+		checkDeadline(budget);
 		const headers = {
 			authorization: "Bearer " + grant.token,
 			"content-type": "application/vnd.api+json"
@@ -262,7 +293,7 @@ async function connect(config, budget) {
 				payload: await json(response),
 				retryAfter: retryAfter(response)
 			};
-		});
+		}, budget);
 	}
 	async function resource(path, body) {
 		const { data } = body ? await json(await api(path, body)) : (await read(path)).payload;
@@ -283,11 +314,15 @@ async function connect(config, budget) {
 			throw error;
 		}
 	}
+	async function discard(id) {
+		await api("runs/" + id + "/actions/discard", { comment: "main moved to a newer commit before this plan was approved" });
+	}
 	return {
 		api,
 		read,
 		resource,
 		approve,
+		discard,
 		workspaceId,
 		subjectId
 	};
@@ -986,21 +1021,12 @@ async function publish(config, ref, status, markdown, success) {
 	const comment = pr && flag("comment-pr") && mode !== "none";
 	const check = flag("check-run");
 	if (!comment && !check) return;
-	const base = new URL(env("GITHUB_API_URL"));
-	requireThat(base.protocol === "https:", "GitHub API requires HTTPS");
 	const signal = AbortSignal.timeout(15e3);
-	const api = async (path, method = "GET", body) => {
-		return (await request("GitHub API", base.href.replace(/\/$/, "") + "/repos/" + repo + "/" + path, {
-			method,
-			signal,
-			headers: {
-				authorization: "Bearer " + input("github-token"),
-				"content-type": "application/json",
-				accept: "application/vnd.github+json"
-			},
-			body: JSON.stringify(body)
-		}, 1e4)).json();
-	};
+	const api = (path, method, body) => github(repo, path, {
+		method,
+		body,
+		signal
+	});
 	if (comment) try {
 		const path = "issues/" + pr + "/comments";
 		const marker = `<!-- terroir-plan:workspace=${config.organization}/${config.workspace} -->`;
@@ -1168,7 +1194,7 @@ async function upload(client, config, speculative, deadline, signal) {
 	}
 	throw new Diagnostic("Deadline expired before the configuration was ready");
 }
-async function follow(client, config, ref, watching, deadline) {
+async function follow(client, config, ref, watching, deadline, signal) {
 	const { id } = ref;
 	let last;
 	let outcome = incomplete;
@@ -1203,6 +1229,14 @@ async function follow(client, config, ref, watching, deadline) {
 			let wait = Math.max(delay, retryAfter);
 			if (step.kind === "approve" && Date.now() < deadline) {
 				requireThat(plan?.id === run.relationships?.plan?.data?.id, "Approval plan changed");
+				if (!await isLatest(config, {
+					deadline,
+					signal
+				})) {
+					console.log("::warning::main has a newer commit than this job. Discarding the plan instead of approving it.");
+					await client.discard(id);
+					continue;
+				}
 				const result = await client.approve(id);
 				if (result.kind === "paused") {
 					if (pauseDelay === 500) console.log("Maintenance paused approval. Waiting to recheck the run.");
@@ -1247,6 +1281,7 @@ async function enqueue({ config, speculative, attributes, deadline }) {
 		requireThat(/^run-[\w-]+$/.test(run.id), "Invalid run ID");
 		return {
 			client,
+			signal,
 			ref: {
 				id: run.id,
 				url: url + "/" + run.id
@@ -1260,7 +1295,7 @@ async function enqueue({ config, speculative, attributes, deadline }) {
 execute(async () => {
 	const job = options();
 	const { config, auto, speculative, deadline } = job;
-	const { client, ref } = await enqueue(job).catch((error) => {
+	const { client, signal, ref } = await enqueue(job).catch((error) => {
 		output("status", "incomplete");
 		throw error;
 	});
@@ -1274,6 +1309,6 @@ execute(async () => {
 		run_id: ref.id,
 		subject_id: client.subjectId
 	})) output(key, value, "GITHUB_STATE");
-	await follow(client, config, ref, speculative ? "speculative" : auto ? "automatic" : "manual", deadline);
+	await follow(client, config, ref, speculative ? "speculative" : auto ? "automatic" : "manual", deadline, signal);
 });
 export {};

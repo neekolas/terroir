@@ -79,6 +79,8 @@ The [job permissions](https://docs.github.com/en/actions/how-tos/secure-your-wor
 
 `mode: apply` requests a run that can apply. With `auto-approve: "false"`, the action requests **queue** access only. A successful job can leave the run waiting for your decision. If the job ends with `incomplete`, inspect the run in Terroir before trying again.
 
+By default the action stops if `main` has a newer commit than the job. This keeps a re-run of an old job from bringing back an earlier configuration. If a path filter or a slow environment review makes your jobs fall behind `main`, set `allow-outdated-commit: "true"` and require a reviewer on the environment. See [outdated commits](https://github.com/neekolas/terroir/blob/main/actions/README.md#outdated-commits).
+
 ## Choose the permission
 
 | Permission | Use it for |

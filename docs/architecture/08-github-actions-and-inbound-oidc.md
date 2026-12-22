@@ -51,7 +51,7 @@ The [evaluator](../../packages/oidc/src/index.ts) serves both the simulator and 
 4. Cap PRs, PR refs and merge queues at speculative planning, including `pull_request_target` and `merge_group`. Bootstrap additionally requires a push, explicit workspace, literal workflow and ref, and a queue-only request and ceiling.
 5. Check the requested capability against the winner. Set the lifetime to the smaller of the request and configured limit. Both are integers from 60 to 900 seconds, default 900.
 
-The bundled actions support `pull_request`, `push` and `workflow_dispatch`. They require a protected `refs/heads/main` push for queue or apply. The server also recognizes `schedule`, `pull_request_target` and `merge_group` in explicitly constructed policies. The [Terraform inputs](../../infra/bootstrap/modules/terroir-github-oidc/main.tf) require a main push and an environment for tenant queue and apply rules. Administrators remain responsible for the conditions on manually created rules.
+The bundled actions support `pull_request`, `push` and `workflow_dispatch`. They require a protected `refs/heads/main` push for queue or apply. By default the pushed commit must still be the newest on `main`, checked before the exchange and before an automatic approval. The caller can [allow outdated commits](../../actions/README.md#outdated-commits). The exchange itself doesn't compare commits, so a job that calls it without these actions needs its own check. The server also recognizes `schedule`, `pull_request_target` and `merge_group` in explicitly constructed policies. The [Terraform inputs](../../infra/bootstrap/modules/terroir-github-oidc/main.tf) require a main push and an environment for tenant queue and apply rules. Administrators remain responsible for the conditions on manually created rules.
 
 ### 2.3 Capabilities
 
@@ -105,6 +105,7 @@ stateDiagram-v2
     Follow --> Report : speculative result or no changes
     Follow --> Report : manual handoff, even if already approved
     Follow --> Applying : automatic job requests approval
+    Follow --> Report : main moved, plan discarded
     Applying --> Follow : maintenance refused dispatch, recheck run
     Follow --> Applying : automatic job observes existing approval
     Applying --> Applying : stale plan observation
@@ -118,6 +119,7 @@ stateDiagram-v2
 
 * **Prepare and upload.** Validate the event before exchanging credentials. Read the authorized remote workspace. Package only committed blobs from the checked-out `GITHUB_SHA`, using the [archive rules](../../actions/README.md#configuration-contents). Both plan modes request speculative configurations. Disable automatic queueing. PUT the archive to the same-origin signed upload path without a bearer or redirects. Poll for `uploaded` before creating a run. An in-flight upload still depends on its original grant.
 * **Enqueue once.** Submit one `POST /api/v2/runs` with the configuration and workspace references, idempotency key, commit link and explicit `auto-apply=false`. Publish the ID and link immediately. If creation loses its response, inspect the workspace runs before another attempt. The job cannot supply an ID it never received.
+* **Refuse an outdated commit.** GitHub keeps the original commit when a job runs again. If `main` moved while the plan ran, an automatic job discards its own plan and fails. It never leaves the plan to hold up the newer run. The server accepts a discard only while the plan awaits a decision, so it cannot stop an apply that a person already confirmed.
 * **Observe and hand off.** Manual mode returns success after a finished plan and a confirmable decision. If a reviewer already approved, publish the observed status and leave execution in Terroir. A speculative job can only succeed with a completed plan. Automatic mode requires `apply`. Only one approval may reach the run handler. Once approval is accepted or observed, stale plan reads cannot authorize another request. Destroy requires `apply` even with a manual handoff.
 * **End reliably.** A canceled, force-canceled, discarded or errored run fails the job. A deadline, lost approval response, incompatible transition or exhausted refresh reports `incomplete` and exits unsuccessfully. Keep the run link whenever known. Only a speculative job saves a run reference and subject in `GITHUB_STATE`. On cancellation the [post hook](../../actions/terroir-run/src/post.ts) reads that state, obtains a new grant for the same subject and cancels only a still-cancelable speculative plan. A manual handoff leaves the hook nothing to do.
 * **Publish.** Report status and available counts to the step outputs and optional summary. For an applied run with `apply` permission, fetch one complete snapshot of the current workspace outputs. Expose sensitive values as null. A failed output export leaves the run status `applied` and fails the job. Inspect the run before any retry. Another writer may advance the head between apply and this read.
