@@ -218,8 +218,14 @@ function registerProjects(app: App) {
       if (row.project_id !== dest.id) moving.push(row.id);
     }
     await requireNoApply(c.env, moving);
-    await move(c, revisions, dest.id);
-    await cancelPending(c.env, moving, c.var.principal);
+    let moved: string[] = [];
+    try {
+      await move(c, revisions, dest.id);
+      moved = moving;
+    } finally {
+      // Include workspaces that an earlier attempt with a lost reply moved.
+      await cancelPending(c.env, [...revisions.keys()], c.var.principal, moved);
+    }
     return c.body(null, 204);
   });
 }
@@ -259,10 +265,16 @@ async function updateWorkspace(c: Ctx) {
       updated.projectRemoteState !== previous.projectRemoteState)
   )
     fail(403, "Permission denied.");
-  if (moving) await requireNoApply(c.env, [row.id]);
-  const saved = await save(c, row.id, next, updated, row, target);
-  if (moving) await cancelPending(c.env, [row.id], c.var.principal);
-  return present(c, saved);
+  if (!moving) return present(c, await save(c, row.id, next, updated, row, target));
+  await requireNoApply(c.env, [row.id]);
+  let moved: string[] = [];
+  try {
+    const saved = await save(c, row.id, next, updated, row, target);
+    moved = [row.id];
+    return await present(c, saved);
+  } finally {
+    await cancelPending(c.env, [row.id], c.var.principal, moved);
+  }
 }
 
 async function remove(c: Ctx, safe: boolean) {

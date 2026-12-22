@@ -40,6 +40,7 @@ function host(db: DatabaseSync) {
   };
   const applying = new Set<string>();
   const canceled: string[] = [];
+  let snapshot: unknown = null;
   const env = {
     ORG_NAME: "acme",
     OWNER_EMAIL: "owner@example.test",
@@ -60,6 +61,7 @@ function host(db: DatabaseSync) {
                 slots: [{ runId: id.replace("workspace:", "") + "-first" }],
                 next: { after: 1, through: 2 },
               },
+        livePhase: () => true,
         overview: () => ({ locked: false, activity: null }),
         configurationHeads: () => ({ reserved: 0 }),
         readRecord: () => ({ version: 0, value: null }),
@@ -67,7 +69,10 @@ function host(db: DatabaseSync) {
       }),
     },
     RUNS: {
-      getByName: (id: string) => ({ cancelMoved: () => canceled.push(id.replace("run:", "")) }),
+      getByName: (id: string) => ({
+        snapshot: () => snapshot,
+        cancelMoved: () => canceled.push(id.replace("run:", "")),
+      }),
     },
   } as unknown as Env;
   const app = new Hono<AppEnv>();
@@ -77,7 +82,9 @@ function host(db: DatabaseSync) {
     c.set(
       "principal",
       team
-        ? { kind: "team", id: team, name: team, owner: false, tokenId: team }
+        ? team === "management"
+          ? { kind: team, id: "run", name: team, owner: false, scope: "apply", tokenId: team }
+          : { kind: "team", id: team, name: team, owner: false, tokenId: team }
         : { kind: "user", id: "u", name: "Owner", owner: true, tokenId: "owner" },
     );
     await next();
@@ -112,6 +119,30 @@ function host(db: DatabaseSync) {
           `INSERT INTO team_grants(id,team_id,${target.startsWith("ws-") ? "workspace_id" : "project_id"},attributes)
             VALUES(?,?,?,?)`,
         ).run(id + ":" + target, id, target, JSON.stringify(attributes));
+    },
+    // An approved bootstrap apply manages the organization for its owner.
+    bootstrap(id: string) {
+      const scope = "access:" + (Math.floor(Date.now() / 1000) + 300);
+      db.exec(`INSERT INTO workspaces(id,name,project_id,settings)
+        SELECT 'ws-boot','platform-bootstrap','b',settings FROM workspaces LIMIT 1`);
+      const owner = { kind: "user", id: "u", name: "owner@example.test", owner: true, scope };
+      db.prepare("INSERT INTO api_tokens(id,hash,kind,subject,metadata) VALUES(?,?,?,?,?)").run(
+        id,
+        id,
+        "management",
+        "receipt",
+        JSON.stringify({ workspaceId: "ws-boot", runId: "run", phase: "apply" }),
+      );
+      snapshot = {
+        id: "run",
+        workspaceId: "ws-boot",
+        bootstrap: true,
+        phase: "apply",
+        status: "applying",
+        pins: {},
+        confirmedBy: owner,
+        apply: { id: "receipt", managementReady: true, dispatch: { stage: "sent" } },
+      };
     },
     projectOf: (id: string) =>
       db.prepare("SELECT project_id FROM workspaces WHERE id=?").get(id)?.project_id,
@@ -234,6 +265,18 @@ test("a project grant never gives a right that its author lacks", async () => {
     expect(await create("access", "t1", { access: level }), level).toBe(403);
   }
   expect(stored("access:a")).toBe("custom");
+  const custom = (project: object, workspace = {}) => ({
+    access: "custom",
+    "workspace-access": { ...access["workspace-access"], ...workspace },
+    "project-access": project,
+  });
+  expect(await create("access", "t1", custom({ settings: "delete" }))).toBe(403);
+  expect(await create("access", "t1", custom({ "variable-sets": "write" }))).toBe(403);
+  expect(await create("access", "t1", custom({}, { create: true }))).toBe(403);
+  // The grant would also reach the first workspace of an empty project.
+  db.exec("UPDATE workspaces SET project_id='b'");
+  expect(await create("access", "t1", { access: "write" })).toBe(403);
+  db.exec("UPDATE workspaces SET project_id='a'");
   expect(await create("projects-flag", "projects-flag", admin)).toBe(403);
   // The author may pass on what they hold, and may reduce what others hold.
   expect(await create("access", "t1", access)).toBe(201);
@@ -244,4 +287,7 @@ test("a project grant never gives a right that its author lacks", async () => {
   expect(await create("limited", "t2", { access: "read" })).toBe(201);
   expect(await create("full", "t3", admin)).toBe(201);
   expect(await create(undefined, "t4", admin)).toBe(201);
+  h.team("t5", {});
+  h.bootstrap("management");
+  expect(await create("management", "t5", admin)).toBe(201);
 });

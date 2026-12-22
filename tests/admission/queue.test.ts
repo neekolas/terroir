@@ -7,7 +7,7 @@ import { planArtifacts } from "../../apps/control-plane/src/runner";
 import { RunDO } from "../../apps/control-plane/src/runs/actor";
 import { defaultConfiguration, prepareRun } from "../../apps/control-plane/src/runs/admission";
 import { writeConfiguration } from "../../apps/control-plane/src/runs/configuration-store";
-import { sha256, systemRunId } from "../../apps/control-plane/src/runs/model";
+import { authorizeExecutor, sha256, systemRunId } from "../../apps/control-plane/src/runs/model";
 import { indexReference, references } from "../../apps/control-plane/src/runs/references";
 import type { Phase } from "../../apps/control-plane/src/state/admission";
 import { WorkspaceDO } from "../../apps/control-plane/src/state/actor";
@@ -659,6 +659,41 @@ test("a run stops when its workspace moves, unless its apply has started", async
     assert.equal(q.busy(), false);
   }
   {
+    // The cancellation can meet a run that the new project already queued.
+    using db = new DatabaseSync(":memory:");
+    const { ctx, env, run, approver } = await runHost(db);
+    move(db);
+    const actor = new RunDO(ctx, env);
+    await actor.start({ ...run, projectId: "other" });
+    await actor.cancelMoved(approver, true);
+    assert.equal(actor.snapshot()?.stop, undefined);
+  }
+  {
+    // A running plan loses its access with the move, before it has stopped.
+    using db = new DatabaseSync(":memory:");
+    let token = "";
+    const { ctx, env, run, jobs, q } = await runHost(db, {
+      RUNNERS: {
+        getByName: () => ({
+          async execute(spec: PhaseSpec) {
+            token = spec.token;
+          },
+          inspect: async () => null,
+        }),
+      },
+    });
+    const id = "run-" + "a".repeat(16);
+    const actor = new RunDO(ctx, env);
+    Object.assign(env, { RUNS: { getByName: () => actor } });
+    await actor.start({ ...run, id });
+    await actor.alarm();
+    await actor.execute(jobs.shift()!);
+    assert.equal((await authorizeExecutor(env, token))?.runId, id);
+    assert.equal(q.applying(), false);
+    move(db);
+    assert.equal(await authorizeExecutor(env, token), null);
+  }
+  {
     using db = new DatabaseSync(":memory:");
     const { ctx, env, q, accepted } = await loseTransfer(db);
     const actor = new RunDO(ctx, env);
@@ -686,6 +721,16 @@ test("a run stops when its workspace moves, unless its apply has started", async
     await actor.alarm();
     await actor.alarm();
     assert.equal(actor.snapshot()?.status, "applied");
+    assert.equal(q.applying(), false);
+    // An apply that may still be running keeps the workspace in its project.
+    const { run, apply } = job();
+    await q.admit(run, "apply", apply);
+    await q.dispatch(run, "apply", apply, null, "token", 0);
+    q.close(run, "apply", apply);
+    assert.equal(q.applying(), true);
+    q.release(run, "apply", apply, true);
+    assert.equal(q.applying(), true);
+    q.markStopped(apply);
     assert.equal(q.applying(), false);
   }
 });

@@ -224,10 +224,12 @@ export class RunDO extends DurableObject<Env> {
   }
   // Unlike a requested cancellation this also stops a finished plan. A started
   // apply keeps running, because only its own outcome can settle the workspace.
-  async cancelMoved(actor: Principal) {
-    const r = this.snapshot();
+  // A run without a recorded project stops only when the caller saw the move.
+  async cancelMoved(actor: Principal, moved = false) {
+    const seen = this.snapshot();
+    if (!seen || !(seen.projectId === undefined ? moved : await movedAway(this.env, seen))) return;
+    const r = this.current();
     if (
-      !r ||
       r.status === "applying" ||
       !tryTransition(r, { type: "stop", reason: "canceled", now: Date.now() })
     )

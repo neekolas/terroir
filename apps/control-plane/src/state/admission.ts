@@ -243,8 +243,10 @@ export class Admission extends Records {
   busy() {
     return !!(this.holder || this.blocked || this.recovery() || this.active);
   }
-  // An apply counts until its runner has stopped, even when it is being canceled.
+  // An apply counts until its runner has stopped, also when it is being canceled
+  // or when its slot was released without proof that Terraform ended.
   applying() {
+    if (this.recovery()?.stopped === false) return true;
     return !!this.sql
       .exec(
         "SELECT 1 FROM admission WHERE phase='apply' AND state IN ('dispatched','closing') LIMIT 1",

@@ -115,7 +115,7 @@ export async function movedAway(env: Env, r: RunRecord) {
     .prepare("SELECT project_id FROM workspaces WHERE id=?")
     .bind(r.workspaceId)
     .first<string>("project_id");
-  return project !== r.projectId;
+  return !!project && project !== r.projectId;
 }
 
 export function tryTransition(r: RunRecord, event: RunEvent) {
