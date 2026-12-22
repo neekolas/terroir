@@ -146,10 +146,29 @@ export async function getRun(env: Env, runId: string) {
   return (await run(env, runId).snapshot()) ?? fail(404, "Run not found");
 }
 
+// The name in an unverified token selects an actor, and addressing an actor
+// creates its storage. Confirm the workspace once per isolate. An outage of the
+// directory must not stop a running apply from saving its state.
+const known = new Set<string>();
+async function workspaceExists(env: Env, workspaceId: string) {
+  if (known.has(workspaceId)) return true;
+  try {
+    const row = await env.DB.withSession("first-primary")
+      .prepare("SELECT 1 FROM workspaces WHERE id=?")
+      .bind(workspaceId)
+      .first();
+    if (row) known.add(workspaceId);
+    return !!row;
+  } catch {
+    return true;
+  }
+}
+
 export async function authorizeExecutor(env: Env, token: string) {
   const parts = /^tfc_exec_(ws-[a-zA-Z0-9-]+)\.(run-[a-zA-Z0-9]{16,64})\.[a-f0-9]{64}$/.exec(token);
   if (!parts) return null;
   const [, workspaceId, runId] = parts;
+  if (!(await workspaceExists(env, workspaceId))) return null;
   const grant = await workspace(env, workspaceId).executor(runId, await sha256(token));
   if (!grant) return null;
   const active = await activeRun(env, workspaceId, runId, grant.phase, grant.receiptId);

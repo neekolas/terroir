@@ -494,6 +494,7 @@ function GitHubActivity({
               <strong className={issued ? "good" : "bad"}>{status}</strong>
             )}
             {reason && <div>{reason}</div>}
+            {typeof details.repeats === "number" && <div>Repeated {details.repeats} times</div>}
           </td>
           <td
             title={

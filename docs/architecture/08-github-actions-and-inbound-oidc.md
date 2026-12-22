@@ -91,7 +91,7 @@ These lifetimes are independent. A bearer can serve multiple eligible requests u
 
 The [run client](../../actions/shared/src/client.ts) requests a fresh proof before its next API call when 30 seconds or less remain. Each exchange issues a distinct token. The `subject_id` fingerprints the admission, including repository, ref, workflow, run ID, attempt, workspace, project, permission and rule revision. Renewal must preserve this subject and workspace. A deleted and recreated rule gets a new revision even if it reuses the name. The standalone auth action performs one exchange and never refreshes on behalf of later steps.
 
-Exchange failures include 400 for conflicting credentials or invalid fields, 401 for an invalid proof, 403 for a denied target or policy and 409 for replay. Inspect the organization's GitHub activity for diagnostics. A request whose outcome is unknown needs a new proof. Never replay the JWT.
+Exchange failures include 400 for conflicting credentials or invalid fields, 401 for an invalid proof, 403 for a denied target or policy, 409 for replay and 429 for too many requests from one address. Inspect the organization's GitHub activity for diagnostics. A request whose outcome is unknown needs a new proof. Never replay the JWT.
 
 ## 3. Run action lifecycle
 
