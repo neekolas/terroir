@@ -10,16 +10,19 @@ The [manual workflow](../../../.github/workflows/release.yml) publishes the vers
 
 Publishing is public and can't be undone. For the first release, complete the [one-time setup](references/first-time-setup.md). If a run stops partway, follow [recovery](references/recovery.md) before doing anything else.
 
-The first release publishes the version already in [VERSION](../../../VERSION). For each later release, run `pnpm release:bump` on a clean branch. It increments the patch in that file, all workspace package manifests, the Terraform release pin and operator examples. Both Workers use the root version. Review the diff, run `pnpm release:check` and commit. The script leaves tags and publication to the workflow.
+Choose a prerelease or a stable release when you start the workflow. A prerelease, the default, publishes the version in `VERSION` with the commit added, such as `0.0.1-prerelease-2679081`. npm gets it under the tag `next`, GitHub marks it as a prerelease and nothing is committed. A prerelease installation can upgrade to the stable release of the same version, but not to another prerelease of it.
+
+The first stable release publishes the version already in [VERSION](../../../VERSION). For each later stable release, run `pnpm release:bump` on a clean branch. It increments the patch in that file, all workspace package manifests, the Terraform release pin and operator examples. Both Workers use the root version. Review the diff, run `pnpm release:check` and commit. The script leaves tags and publication to the workflow.
 
 After integrating on `main`, choose **Actions → Publish Terroir → Run workflow → main** or run the following command from the repository.
 
 ```sh
-gh workflow run release.yml --ref main
+gh workflow run release.yml --ref main                      # prerelease
+gh workflow run release.yml --ref main -f prerelease=false  # stable
 ```
 
 The workflow checks release pins, the main commit, bootstrap code and both Action bundles. It builds the UI and Workers before assembling the CLI. It builds the Linux runner and pins the image by digest. The CLI embeds a schema 2 manifest containing the version, commit, runner reference and SHA-256 hashes of the executable, runtime bundle and modules. The workflow packs every workspace, checks exact internal dependency pins and adds the SHA-256 of each archive to the release manifest. Smoke tests exercise initialization with synthetic values, reject a modified bundle and preview template changes from the first and previous compatible releases. The previous Actions run against the current HTTP fixtures. Qualify live installations, upgrades and Actions separately before claiming support. The release jobs use no Cloudflare installation.
 
-After checks pass, the publishing job creates `v<VERSION>`, runs `pnpm publish` for each exact archive in dependency order and publishes the GitHub release with `terroir.json` last. **Treat the GitHub release as the completion record.** The tag and some packages can exist briefly before it. Action users can keep their existing commit SHA.
+After checks pass, the publishing job creates the version tag, runs `pnpm publish` for each exact archive in dependency order and publishes the GitHub release with `terroir.json` last. **Treat the GitHub release as the completion record.** The tag and some packages can exist briefly before it. Action users can keep their existing commit SHA.
 
 Operators can [check a download](../../../apps/docs/src/content/docs/reference/cli.md) before running it.

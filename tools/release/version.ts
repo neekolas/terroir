@@ -2,15 +2,21 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
+import { isRelease } from "../../packages/domain/src/release.ts";
 
 const repo = resolve(import.meta.dirname, "../..");
 const read = (path: string) => readFileSync(resolve(repo, path), "utf8");
 
 export function releaseVersion() {
   const version = read("VERSION").trim();
-  assert.match(version, /^0\.0\.[1-9]\d*$/, "VERSION must be an incremental 0.0.N");
-  assert(Number.isSafeInteger(Number(version.slice(4)) + 1), "VERSION out of range");
+  assert(isRelease(version), "VERSION must be an incremental 0.0.N or a stamped prerelease");
   return version;
+}
+
+// The last stable release before this one, if any.
+export function previousVersion(version: string) {
+  const patch = parseInt(version.slice(4), 10) - 1;
+  return patch ? "0.0." + patch : "";
 }
 
 export function workspaceDirectories(): string[] {
@@ -23,13 +29,20 @@ export function workspaceDirectories(): string[] {
 }
 
 function main() {
-  const [command, ...rest] = process.argv.slice(2);
+  const [command, commit, ...rest] = process.argv.slice(2);
   assert(
-    ["check", "bump"].includes(command) && !rest.length,
-    "Use pnpm release:check or pnpm release:bump",
+    !rest.length &&
+      (command === "prerelease"
+        ? /^[0-9a-f]{40}$/.test(commit ?? "")
+        : ["check", "bump"].includes(command) && !commit),
+    "Use pnpm release:check, pnpm release:bump or version.ts prerelease COMMIT",
   );
   const version = releaseVersion();
-  const next = "0.0." + (Number(version.slice(4)) + 1);
+  assert(command === "check" || !version.includes("-"), "Start from a stable VERSION");
+  const next =
+    command === "prerelease"
+      ? `${version}-prerelease-${commit.slice(0, 7)}`
+      : "0.0." + (Number(version.slice(4)) + 1);
   const updates = new Map<string, string>([["VERSION", next + "\n"]]);
   const bump = (path: string, pattern: RegExp) => {
     const src = read(path);
@@ -78,10 +91,13 @@ function main() {
   );
   for (const path of docs.split("\0").filter((name) => /\.mdx?$/.test(name))) {
     const src = read(path);
-    const changed = src.replace(/@terroir-infra\/cli@(\d+\.\d+\.\d+)\b/g, (_, pin: string) => {
-      assert.equal(pin, version, "Stale CLI version in " + path);
-      return "@terroir-infra/cli@" + next;
-    });
+    const changed = src.replace(
+      /@terroir-infra\/cli@(\d+\.\d+\.\d+(?:-[\w-]+)?)/g,
+      (_, pin: string) => {
+        assert.equal(pin, version, "Stale CLI version in " + path);
+        return "@terroir-infra/cli@" + next;
+      },
+    );
     if (changed !== src) updates.set(path, changed);
   }
   if (command === "check") {
@@ -95,7 +111,9 @@ function main() {
     "Commit pending release file changes first",
   );
   for (const [path, content] of updates) writeFileSync(resolve(repo, path), content);
-  process.stdout.write(git("diff", "--", ...paths));
+  // Packaging reads the index. A prerelease version is never committed.
+  if (command === "prerelease") git("add", "--", ...paths);
+  else process.stdout.write(git("diff", "--", ...paths));
 }
 
 if (import.meta.main) main();

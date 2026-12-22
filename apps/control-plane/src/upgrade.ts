@@ -1,4 +1,4 @@
-import { terminal } from "@terroir-infra/domain";
+import { isNewerRelease, isRelease, terminal } from "@terroir-infra/domain";
 import { parseManifest } from "../../oidc-gateway/src/manifest";
 import { audit } from "./events";
 import { bootstrapStatus, requirePermission } from "./identity";
@@ -18,9 +18,8 @@ async function begin(c: Ctx, row: Gate, body: Row) {
     fail(409, "Revoke setup access and finish state migration before upgrading");
   if (row.enabled) fail(409, "Maintenance is already in progress");
   if (
-    typeof release !== "string" ||
-    !/^0\.0\.[1-9]\d{0,14}$/.test(release) ||
-    Number(release.slice(4)) < Number(c.env.TERROIR_VERSION.slice(4)) ||
+    !isRelease(release) ||
+    (release !== c.env.TERROIR_VERSION && !isNewerRelease(release, c.env.TERROIR_VERSION)) ||
     typeof workspaceId !== "string" ||
     !validDigest(releaseDigest)
   )

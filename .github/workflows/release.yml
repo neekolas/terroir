@@ -1,6 +1,11 @@
 name: Publish Terroir
 on:
   workflow_dispatch:
+    inputs:
+      prerelease:
+        description: Publish VERSION as 0.0.N-prerelease-COMMIT under the npm tag next
+        type: boolean
+        default: true
 
 concurrency:
   group: terroir-release
@@ -35,19 +40,25 @@ jobs:
         id: pins
         env:
           GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ inputs.prerelease }}
         run: |
           set -euo pipefail
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
           node tools/release/version.ts check
+          if [[ "$PRERELEASE" == true ]]; then
+            node tools/release/version.ts prerelease "$GITHUB_SHA"
+          fi
           version=$(cat VERSION)
           echo "version=$version" >> "$GITHUB_OUTPUT"
           if git rev-parse --verify --quiet "refs/tags/v$version"; then
             echo "::error::Release tag already exists"
             exit 1
           fi
-          previous=$(( ${version##*.} - 1 ))
+          stable=${version%%-*}
+          previous=$(( ${stable##*.} - 1 ))
           if (( previous )); then
             git merge-base --is-ancestor "v0.0.$previous" HEAD
+            echo "previous=v0.0.$previous" >> "$GITHUB_OUTPUT"
           fi
       - name: Build and check the package and Actions
         run: |
@@ -59,13 +70,13 @@ jobs:
           pnpm -r --filter '!@terroir-infra/cli' --sort --workspace-concurrency=1 --if-present run build:release
           git diff --exit-code
       - name: Exercise the previous Action bundles against current API fixtures
-        if: steps.pins.outputs.version != '0.0.1'
+        if: steps.pins.outputs.previous
+        env:
+          PREVIOUS: ${{ steps.pins.outputs.previous }}
         run: |
           set -euo pipefail
-          version=$(cat VERSION)
-          previous=$(( ${version##*.} - 1 ))
           paths=(actions/terroir-{auth,run}/{dist,action.yml})
-          git archive "v0.0.$previous" -- "${paths[@]}" | tar -x
+          git archive "$PREVIOUS" -- "${paths[@]}" | tar -x
           pnpm exec vitest run actions/shared/actions.test.ts
           git restore -- "${paths[@]}"
       - name: Publish immutable runner and verify public pull by digest
@@ -158,6 +169,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag \
+          flags=()
+          if [[ "$VERSION" == *-* ]]; then flags=(--prerelease); fi
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag "${flags[@]}" \
             --title "Terroir $VERSION" --generate-notes \
             ./*.tgz terroir.json

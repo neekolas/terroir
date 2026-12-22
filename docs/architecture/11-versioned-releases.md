@@ -7,7 +7,7 @@ This chapter covers the design. Use the [upgrade runbook](../../apps/docs/src/co
 ## Publish
 
 - `pnpm release:bump` prepares the next patch and shows the diff. Versions carry no SemVer guarantees yet.
-- A [manual workflow](../../.github/workflows/release.yml) publishes the checked-in version from one `main` commit. Releases are serialized. It checks version agreement, CLI initialization and template refresh from the first and previous releases. It cannot verify a live upgrade.
+- A [manual workflow](../../.github/workflows/release.yml) publishes the checked-in version from one `main` commit. It can instead publish a prerelease, which adds the short commit to that version. Releases are serialized. It checks version agreement, CLI initialization and template refresh from the first and previous releases. It cannot verify a live upgrade.
 - The workflow tags the version, publishes to npm and publishes the SHA-256 manifest last. The CLI, modules, migrations, Workers, UI and runner image are pinned by digest. Artifacts are never overwritten and customer installations are never deployed.
 - Both Actions ship at that tag. Callers upgrade independently by commit SHA, so exchange, upload, run and approval APIs change only by addition. The workflow runs the current and previous Action bundles against HTTP fixtures.
 
