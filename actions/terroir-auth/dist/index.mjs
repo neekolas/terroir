@@ -167,7 +167,7 @@ async function isLatest({ context, latestOnly }, budget) {
 		head = (await recover(() => github(context.repo, "git/ref/heads/main", { signal: budget?.signal }), budget)).object?.sha;
 	} catch (error) {
 		if (!(error instanceof Diagnostic)) throw error;
-		throw new Diagnostic(`Could not read the newest commit on main. Grant this job contents: read. ${error.message}`);
+		throw new Diagnostic(`Could not read the newest commit on main. Check that the job has contents: read. ${error.message}`);
 	}
 	requireThat(typeof head === "string" && /^[a-f0-9]{40}$/.test(head), "Unexpected response for the newest commit on main");
 	return head === context.sha;
@@ -219,7 +219,10 @@ execute(async () => {
 	const config = settings(permission);
 	const exportToken = flag("export-tf-token", true);
 	requireThat(!exportToken || !config.hostname.includes(":"), "Terraform token export requires a DNS hostname without a port");
-	await requireLatest(config);
+	await requireLatest(config, {
+		deadline: Date.now() + 3e4,
+		signal: AbortSignal.timeout(3e4)
+	});
 	const grant = await exchange(config);
 	output("token", grant.token);
 	output("token-id", grant.token_id);

@@ -10,7 +10,10 @@ execute(async () => {
     !exportToken || !config.hostname.includes(":"),
     "Terraform token export requires a DNS hostname without a port",
   );
-  await requireLatest(config);
+  await requireLatest(config, {
+    deadline: Date.now() + 30_000,
+    signal: AbortSignal.timeout(30_000),
+  });
   const grant = await exchange(config);
   output("token", grant.token);
   output("token-id", grant.token_id);

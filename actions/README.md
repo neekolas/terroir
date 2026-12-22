@@ -32,7 +32,7 @@ For a reusable workflow, set the workflow condition to the exact `job_workflow_r
 
 ## Example caller
 
-Place this in the **customer repository** at `.github/workflows/terraform.yml`. Replace the repository, action pin, hostname, organization and workspace. Add path filters for every configuration and shared module the workspace uses. The checkout uses GitHub's event commit, including the PR merge commit. Keep the privileged job free of untrusted commands.
+Place this in the **customer repository** at `.github/workflows/terraform.yml`. Replace the repository, action pin, hostname, organization and workspace. Add path filters for every configuration and shared module the workspace uses, and read how they interact with [outdated commits](#outdated-commits). The checkout uses GitHub's event commit, including the PR merge commit. Keep the privileged job free of untrusted commands.
 
 ```yaml
 name: Terraform
@@ -87,9 +87,11 @@ The merge job requests **queue only**. Review the linked plan and confirm that e
 
 ### Outdated commits
 
-GitHub starts a job again with its original commit. A job can also reach Terroir after a newer merge. By default both actions refuse `queue` and `apply` unless `GITHUB_SHA` is still the newest commit on `main`. They read it with the job token, so the job needs `contents: read`. The run action checks again before each automatic approval. If `main` has moved by then, it discards the plan so that the run of the newer commit can proceed, and the job fails with the status `discarded`.
+GitHub starts a job again with its original commit. A job can also reach Terroir after a newer merge. By default both actions refuse `queue` and `apply` unless `GITHUB_SHA` is still the newest commit on `main`. They read it with the job token, so the job needs `contents: read`. The run action checks again before it creates a run and before each automatic approval. If `main` has moved by then, it discards the plan so that the run of the newer commit can proceed, and the job fails with the status `discarded`.
 
 Set `allow-outdated-commit: "true"` if this doesn't suit your workflow. For example, a path filter can skip the newer commit, so no other job applies the earlier change. Reviewers can also take longer to approve an environment than the next merge takes to land. With this setting, anyone who can re-run a job can bring back the configuration of an earlier commit. Require a reviewer on the job's GitHub environment, which GitHub asks for on each attempt. Plans that cannot apply are never refused.
+
+A re-run also uses the action version pinned in the old commit. After you update from a version without this check, older jobs can still run without it for as long as GitHub allows re-runs, which is 30 days. Require an environment reviewer during that time.
 
 **Bootstrap** uses a separate repository and workspace. Use only the protected push trigger and `propose` job above, with the bootstrap repository, IDs, workflow, workspace and exact queue grant. Disable speculative runs, PR trust, auto-apply and unattended triggers. Only an organization owner can confirm after reviewing the linked plan. Merged plan code can read bootstrap state and use the run’s temporary management credentials. Protect the merge before planning. Keep deployment credentials out of the runner.
 

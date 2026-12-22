@@ -108,7 +108,7 @@ jobs:
           name: release-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
 
   # Runs code from earlier releases, so it gets a copy of the files. The publish
   # job downloads the artifact of the assemble job by its ID.
@@ -183,10 +183,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
-          if ! gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/v$VERSION" -f "sha=$GITHUB_SHA"; then
-            test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" --jq .object.sha)" = "$GITHUB_SHA"
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$VERSION" \
+            --jq '.[] | select(.ref == "refs/tags/v" + env.VERSION) | .object.sha')
+          # A rerun finds its own tag. main may have moved since then.
+          if [[ -z "$tag" ]]; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+            tag=$(gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/v$VERSION" \
+              -f "sha=$GITHUB_SHA" --jq .object.sha)
           fi
+          test "$tag" = "$GITHUB_SHA"
       - name: Publish via npm trusted publishing
         working-directory: ${{ runner.temp }}/release
         run: node "$GITHUB_WORKSPACE/tools/release/publish.ts" publish
@@ -197,8 +202,17 @@ jobs:
         run: |
           set -euo pipefail
           check_tag() {
-            test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" --jq .object.sha)" = "$GITHUB_SHA" ||
-              { echo "::error::Release tag does not point to the released commit"; exit 1; }
+            local sha
+            for _ in 1 2 3 4 5; do
+              if sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" --jq .object.sha); then
+                if [[ "$sha" == "$GITHUB_SHA" ]]; then return; fi
+                echo "::error::Release tag does not point to the released commit"
+                exit 1
+              fi
+              sleep 5
+            done
+            echo "::error::Could not read the release tag"
+            exit 1
           }
           flags=()
           if [[ "$VERSION" == *-* ]]; then flags=(--prerelease); fi

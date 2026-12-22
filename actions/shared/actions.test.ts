@@ -115,8 +115,10 @@ test("installed actions leave manual plans for review and never retry a lost app
       if (
         path === "/github/repos/owner/repo/git/ref/heads/main" &&
         req.headers.authorization === "Bearer job"
-      )
+      ) {
+        if (!head) return res.writeHead(404).end();
         return reply({ ref: "refs/heads/main", object: { type: "commit", sha: head } });
+      }
       if (
         path === exchange &&
         !req.headers.authorization &&
@@ -158,8 +160,9 @@ test("installed actions leave manual plans for review and never retry a lost app
         return res.destroy(); // Accepted, but no response headers reached the job.
       }
       if (path === "runs/run-a/actions/discard" && req.method === "POST") {
-        discards++;
-        return res.writeHead(202).end();
+        // The first request meets maintenance and never reaches the run.
+        if (discards++) return res.writeHead(202).end();
+        return res.writeHead(503, { "X-Terroir-Admission": "paused" }).end();
       }
       if (path === "runs/run-a/actions/cancel" && req.method === "POST") {
         cancellations++;
@@ -182,7 +185,7 @@ test("installed actions leave manual plans for review and never retry a lost app
                 ? "planning"
                 : planOnly
                   ? "planned_and_finished"
-                  : discards
+                  : discards > 1
                     ? "discarded"
                     : "planned",
             },
@@ -337,6 +340,13 @@ test("installed actions leave manual plans for review and never retry a lost app
       });
       expect(bodies[exchange]).toBeUndefined();
     }
+    // An unknown head is no permission to continue.
+    head = "";
+    await expect(run("run")).rejects.toMatchObject({
+      stdout: expect.stringContaining("Could not read the newest commit"),
+    });
+    expect(bodies[exchange]).toBeUndefined();
+    head = newer;
     env["INPUT_AUTO-APPROVE"] = "false";
     env["INPUT_ALLOW-OUTDATED-COMMIT"] = "true";
     await run("auth");
@@ -351,7 +361,7 @@ test("installed actions leave manual plans for review and never retry a lost app
     env["INPUT_AUTO-APPROVE"] = "true";
     write("out", "");
     await expect(run("run")).rejects.toMatchObject({ code: 1 });
-    expect(discards).toBe(1);
+    expect(discards).toBe(2);
     expect(approvals).toHaveLength(1);
     expect(text("out")).toMatch(/^status(?:=|<<.+\n)discarded$/m);
   } finally {

@@ -162,7 +162,7 @@ export async function isLatest({ context, latestOnly }: Settings, budget?: Budge
   } catch (error) {
     if (!(error instanceof Diagnostic)) throw error;
     throw new Diagnostic(
-      `Could not read the newest commit on main. Grant this job contents: read. ${error.message}`,
+      `Could not read the newest commit on main. Check that the job has contents: read. ${error.message}`,
     );
   }
   requireThat(
@@ -268,10 +268,10 @@ export async function connect(config: Settings, budget?: Budget) {
     requireThat(typeof data.id === "string" && /^[\w-]+$/.test(data.id), "Invalid resource ID");
     return data;
   }
-  async function approve(id: string) {
-    const path = "runs/" + id + "/actions/apply";
+  async function decide(id: string, action: "apply" | "discard", comment: string) {
+    const path = "runs/" + id + "/actions/" + action;
     try {
-      await api(path, { comment: "Explicitly approved by the protected GitHub Actions job" });
+      await api(path, { comment });
       return { kind: "accepted" } as const;
     } catch (error) {
       // Only this gate proves the request never reached the run handler.
@@ -285,11 +285,6 @@ export async function connect(config: Settings, budget?: Budget) {
       throw error;
     }
   }
-  async function discard(id: string) {
-    await api("runs/" + id + "/actions/discard", {
-      comment: "main moved to a newer commit before this plan was approved",
-    });
-  }
-  return { api, read, resource, approve, discard, workspaceId, subjectId };
+  return { api, read, resource, decide, workspaceId, subjectId };
 }
 export type Client = Awaited<ReturnType<typeof connect>>;

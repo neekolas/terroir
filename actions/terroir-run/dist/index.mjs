@@ -216,7 +216,7 @@ async function isLatest({ context, latestOnly }, budget) {
 		head = (await recover(() => github(context.repo, "git/ref/heads/main", { signal: budget?.signal }), budget)).object?.sha;
 	} catch (error) {
 		if (!(error instanceof Diagnostic)) throw error;
-		throw new Diagnostic(`Could not read the newest commit on main. Grant this job contents: read. ${error.message}`);
+		throw new Diagnostic(`Could not read the newest commit on main. Check that the job has contents: read. ${error.message}`);
 	}
 	requireThat(typeof head === "string" && /^[a-f0-9]{40}$/.test(head), "Unexpected response for the newest commit on main");
 	return head === context.sha;
@@ -300,10 +300,10 @@ async function connect(config, budget) {
 		requireThat(typeof data.id === "string" && /^[\w-]+$/.test(data.id), "Invalid resource ID");
 		return data;
 	}
-	async function approve(id) {
-		const path = "runs/" + id + "/actions/apply";
+	async function decide(id, action, comment) {
+		const path = "runs/" + id + "/actions/" + action;
 		try {
-			await api(path, { comment: "Explicitly approved by the protected GitHub Actions job" });
+			await api(path, { comment });
 			return { kind: "accepted" };
 		} catch (error) {
 			const response = error instanceof Transient ? error.response : void 0;
@@ -314,15 +314,11 @@ async function connect(config, budget) {
 			throw error;
 		}
 	}
-	async function discard(id) {
-		await api("runs/" + id + "/actions/discard", { comment: "main moved to a newer commit before this plan was approved" });
-	}
 	return {
 		api,
 		read,
 		resource,
-		approve,
-		discard,
+		decide,
 		workspaceId,
 		subjectId
 	};
@@ -1229,17 +1225,14 @@ async function follow(client, config, ref, watching, deadline, signal) {
 			let wait = Math.max(delay, retryAfter);
 			if (step.kind === "approve" && Date.now() < deadline) {
 				requireThat(plan?.id === run.relationships?.plan?.data?.id, "Approval plan changed");
-				if (!await isLatest(config, {
+				const latest = await isLatest(config, {
 					deadline,
 					signal
-				})) {
-					console.log("::warning::main has a newer commit than this job. Discarding the plan instead of approving it.");
-					await client.discard(id);
-					continue;
-				}
-				const result = await client.approve(id);
+				});
+				const result = latest ? await client.decide(id, "apply", "Explicitly approved by the protected GitHub Actions job") : await client.decide(id, "discard", "main moved to a newer commit before approval");
+				if (!latest && result.kind === "accepted") console.log("::warning::Discarded the plan because main has a newer commit.");
 				if (result.kind === "paused") {
-					if (pauseDelay === 500) console.log("Maintenance paused approval. Waiting to recheck the run.");
+					if (pauseDelay === 500) console.log("Maintenance paused the decision. Waiting to recheck the run.");
 					watching = "automatic";
 					wait = Math.max(wait, pauseDelay, result.retryAfter);
 					pauseDelay = Math.min(pauseDelay * 2, 3e4);
@@ -1261,6 +1254,10 @@ async function enqueue({ config, speculative, attributes, deadline }) {
 		signal
 	});
 	const cv = await upload(client, config, speculative, deadline, signal);
+	await requireLatest(config, {
+		deadline,
+		signal
+	});
 	requireThat(Date.now() < deadline, "Deadline expired before enqueue");
 	const url = `${config.origin}/workspaces/${client.workspaceId}/runs`;
 	try {
