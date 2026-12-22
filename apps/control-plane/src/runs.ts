@@ -1,6 +1,7 @@
 import { getObject, openSecret, openStreamedObject } from "./artifacts";
 import { audit } from "./events";
 import { requirePermission } from "./identity";
+import { limitRuns } from "./limits";
 import { fail, json, run, workspace, type App, type Ctx, type Row } from "./platform";
 import { upgradeForRequest } from "./state/gate";
 import { runner } from "./runner";
@@ -124,6 +125,7 @@ export function registerRuns(app: App) {
     )
       fail(422, "Workspace and configuration IDs required");
     await requirePermission(c, "runs:read", ws);
+    await limitRuns(c);
     const upgrade = await upgradeForRequest(c);
     const attrs = data?.attributes ?? {};
     if (upgrade) {

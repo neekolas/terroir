@@ -75,7 +75,7 @@ The [stock client contract](12-terraform-client-contract.md) governs the wire be
 
 ### 5.2 Write authority
 
-The FIFO queue grants the next eligible writer. Speculative plans have read authority only. An apply-capable plan can transfer its position to a distinct apply receipt. A saved plan releases its place and must rejoin. See [admission and recovery](10-state-machines.md#admission-and-recovery).
+The FIFO queue grants the next eligible writer. Speculative plans have read authority only and wait when 25 of them hold a turn. An apply-capable plan can transfer its position to a distinct apply receipt. A saved plan releases its place and must rejoin. See [admission and recovery](10-state-machines.md#admission-and-recovery).
 
 A manual lock binds a principal and a fresh generation. The browser sends the lock ID the operator reviewed. Stock Terraform omits it, so the server pins the generation at request start. Unlock clears the declaration index. An authorized force-unlock can fence an in-flight upload. It cannot clear an active run, an unpublished head or an uncertain apply.
 

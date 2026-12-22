@@ -1,0 +1,201 @@
+import { generateKeyPairSync } from "node:crypto";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { Hono } from "hono";
+import { SignJWT } from "jose";
+import { afterEach, expect, test, vi } from "vitest";
+import { directorySchema } from "../../../tests/d1";
+import { AuditSinkDO } from "./events";
+import { registerOAuth } from "./identity/oauth";
+import { registerTrust } from "./identity/trust";
+import { network } from "./limits";
+import { ApiError, type AppEnv, type Env } from "./platform";
+import { authorizeExecutor } from "./runs/model";
+
+vi.mock("cloudflare:workers", () => ({
+  WorkerEntrypoint: class {},
+  WorkflowEntrypoint: class {},
+  DurableObject: class {
+    constructor(
+      readonly ctx: DurableObjectState,
+      readonly env: Env,
+    ) {}
+  },
+}));
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+const issuer = "https://token.actions.githubusercontent.com";
+const origin = "https://tf.example.test";
+const production = `INSERT INTO workspaces(id,name,project_id,settings)
+  SELECT 'ws-real','production',id,'{"globalRemoteState":false,"projectRemoteState":false,
+    "assessmentsEnabled":false}' FROM projects LIMIT 1`;
+
+function sink(db: DatabaseSync) {
+  const values = new Map<string, unknown>();
+  let alarm: number | null = null;
+  const storage = {
+    kv: {
+      get: (key: string) => values.get(key),
+      put: (key: string, value: unknown) => values.set(key, value),
+      delete: (key: string) => values.delete(key),
+    },
+    sql: {
+      exec(text: string, ...params: SQLInputValue[]) {
+        const rows = db.prepare(text).all(...params);
+        return { toArray: () => rows };
+      },
+    },
+    transactionSync: (fn: () => unknown) => fn(),
+    getAlarm: async () => alarm,
+    setAlarm: async (at: number) => void (alarm = at),
+    deleteAlarm: async () => void (alarm = null),
+  };
+  const actor = new AuditSinkDO({ storage } as unknown as DurableObjectState, {} as unknown as Env);
+  return { actor, alarm: () => alarm };
+}
+
+function directory(db: DatabaseSync, audit: AuditSinkDO, allowed = () => true) {
+  const session = {
+    prepare: (sql: string) => ({
+      bind: (...args: SQLInputValue[]) => ({
+        first: async () => db.prepare(sql).get(...args) ?? null,
+        all: async () => ({ results: db.prepare(sql).all(...args) }),
+      }),
+    }),
+  };
+  return {
+    APP_ORIGIN: origin,
+    ORG_NAME: "acme",
+    DB: { withSession: () => session },
+    AUDIT: { getByName: () => audit },
+    TOKEN_LIMIT: { limit: async () => ({ success: allowed() }) },
+  } as unknown as Env;
+}
+
+const app = new Hono<AppEnv>();
+app.onError((e, c) =>
+  c.json({ error: e.message }, e instanceof ApiError ? (e.status as 400) : 500),
+);
+registerOAuth(app);
+registerTrust(app);
+
+function redeem(env: Env, code: string) {
+  return app.request(
+    "/oauth/token",
+    {
+      method: "POST",
+      body: new URLSearchParams({
+        client_id: "terraform-cli",
+        grant_type: "authorization_code",
+        code,
+        redirect_uri: "http://localhost:10000/login",
+        code_verifier: "v".repeat(43),
+      }),
+    },
+    env,
+  );
+}
+
+// Owner: audit. Without this, a flood of rejected logins buries real events
+// and blocks the store that every change must write to first.
+test("repeated anonymous denials leave two events, and none once the address is limited", async () => {
+  using db = new DatabaseSync(":memory:");
+  using events = new DatabaseSync(":memory:");
+  db.exec(directorySchema);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { actor, alarm } = sink(events);
+  let allowed = true;
+  const env = directory(db, actor, () => allowed);
+  const rows = () =>
+    events
+      .prepare("SELECT body FROM pending ORDER BY seq")
+      .all()
+      .map((row) => JSON.parse(String(row.body)));
+
+  for (let i = 0; i < 40; i++) expect((await redeem(env, "made-up-" + i)).status).toBe(400);
+  // The first denial is visible at once.
+  expect(rows()).toMatchObject([{ action: "auth.cli_login_failed", target: "terraform-cli" }]);
+  expect(events.prepare("SELECT * FROM intents").all()).toEqual([]);
+
+  allowed = false;
+  expect((await redeem(env, "made-up")).status).toBe(429);
+  expect(
+    (await app.request("/api/v1/ci/token-exchange", { method: "POST", body: "{}" }, env)).status,
+  ).toBe(429);
+  expect(rows()).toHaveLength(1);
+
+  vi.advanceTimersByTime(61_000);
+  // Archiving needs R2. Stop there, after the repeats were counted.
+  await actor.alarm().catch(() => {});
+  expect(rows()).toHaveLength(2);
+  expect(rows()[1]).toMatchObject({
+    action: "auth.cli_login_failed",
+    details: { reason: "invalid_grant", repeats: 39 },
+  });
+  expect(events.prepare("SELECT * FROM denials").all()).toEqual([]);
+  expect(alarm()).not.toBeNull();
+});
+
+test("a GitHub job without a rule gets one answer for existing and missing workspaces", async () => {
+  using db = new DatabaseSync(":memory:");
+  using events = new DatabaseSync(":memory:");
+  db.exec(directorySchema);
+  db.exec(production);
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const key = { ...publicKey.export({ format: "jwk" }), alg: "RS256", kid: "k", use: "sig" };
+  vi.stubGlobal("fetch", async () => Response.json({ keys: [key] }));
+  const jwt = await new SignJWT({
+    actor: "a",
+    sha: "s",
+    run_id: "1",
+    run_attempt: "1",
+    jti: "j",
+    repository: "outside/repo",
+  })
+    .setProtectedHeader({ alg: "RS256", kid: "k" })
+    .setIssuer(issuer)
+    .setAudience(origin)
+    .setSubject("repo:outside/repo")
+    .setIssuedAt()
+    .setExpirationTime("5m")
+    .sign(privateKey);
+  const env = directory(db, sink(events).actor);
+  const ask = async (workspace: string, fields: object) => {
+    const body = JSON.stringify({ jwt, workspace, permission: "plan", ...fields });
+    const response = await app.request("/api/v1/ci/token-exchange", { method: "POST", body }, env);
+    return [response.status, await response.json()];
+  };
+  for (const fields of [{}, { permission: "nonsense" }, { ttl_seconds: -1 }])
+    expect(await ask("production", fields)).toEqual(await ask("missing", fields));
+  expect(await ask("production", {})).toEqual([403, { error: "trust_rule_denied" }]);
+});
+
+test("a made-up run token never reaches a workspace that does not exist", async () => {
+  using db = new DatabaseSync(":memory:");
+  db.exec(directorySchema);
+  db.exec(production);
+  const reached: string[] = [];
+  const env = {
+    ...directory(db, null as unknown as AuditSinkDO),
+    WORKSPACES: {
+      getByName(name: string) {
+        reached.push(name);
+        return { executor: async () => null };
+      },
+    },
+  } as unknown as Env;
+  const token = (ws: string) => `tfc_exec_${ws}.run-${"a".repeat(16)}.${"0".repeat(64)}`;
+  expect(await authorizeExecutor(env, token("ws-made-up"))).toBeNull();
+  expect(reached).toEqual([]);
+  expect(await authorizeExecutor(env, token("ws-real"))).toBeNull();
+  expect(reached).toEqual(["workspace:ws-real"]);
+});
+
+test("addresses in one IPv6 network share a limit", () => {
+  expect(network("2001:db8:1:2::1")).toBe(network("2001:db8:1:2:ffff:1:2:3"));
+  expect(network("2001:db8::1")).toBe(network("2001:db8:0:0:9::"));
+  expect(network("2001:db8:1:2::1")).not.toBe(network("2001:db8:1:3::1"));
+  expect(network("192.0.2.1")).not.toBe(network("192.0.2.2"));
+});

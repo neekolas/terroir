@@ -85,7 +85,9 @@ async function publish(env: Env, { cv, requester }: Publication) {
     } catch (error) {
       // A rejected admission must never turn into an automatic retry after a
       // permission change. Transport errors replay the same deterministic run.
-      if (error instanceof ApiError && error.status < 500) await acknowledge(env, cv);
+      // A full workspace can accept the run later, so keep that publication.
+      if (error instanceof ApiError && error.status < 500 && error.status !== 429)
+        await acknowledge(env, cv);
       throw error;
     }
   }

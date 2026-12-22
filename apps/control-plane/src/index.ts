@@ -33,7 +33,11 @@ const app = new Hono<AppEnv>({
       .replace(/^\/api\/internal\/admin\//, "/api/v1/admin/"),
 });
 app.onError((e, c) => {
-  if (e instanceof ApiError) return errorResponse(e.status, e.message, e.title);
+  if (e instanceof ApiError) {
+    const response = errorResponse(e.status, e.message, e.title);
+    if (e.status === 429) response.headers.set("Retry-After", "30");
+    return response;
+  }
   if (e instanceof SyntaxError) return errorResponse(400, "Invalid request body");
   // Never log the request URL, credentials, SQL parameters or body.
   console.error("Unhandled request error", c.req.method, routePath(c), e.name);
@@ -171,6 +175,10 @@ app.use("*", async (c, next) => {
   c.header("Cache-Control", "no-store");
   if (!c.res.headers.has("Referrer-Policy")) c.header("Referrer-Policy", "no-referrer");
   c.header("X-Content-Type-Options", "nosniff");
+  // A framed dashboard would send its own valid Origin with every click.
+  c.header("X-Frame-Options", "DENY");
+  if (!c.res.headers.has("Content-Security-Policy"))
+    c.header("Content-Security-Policy", "frame-ancestors 'none'");
 });
 app.get("/api/internal/session", async (c) => {
   const { name, id, kind, email, owner, orgRole } = c.var.principal;

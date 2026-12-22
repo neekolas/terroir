@@ -139,6 +139,14 @@ export function controlConfig(env: Settings, version: string, local: boolean, re
         RUNNERS: actor("RunnerDO"),
         ORG_HUB: actor("OrgHubDO"),
         AUDIT: actor("AuditSinkDO"),
+        TOKEN_LIMIT: bindings.rateLimit({
+          namespace: "7210001",
+          simple: { limit: 300, period: 60 },
+        }),
+        RUN_LIMIT: bindings.rateLimit({
+          namespace: "7210002",
+          simple: { limit: 300, period: 60 },
+        }),
         RUN_WORKFLOW: bindings.workflow({
           worker: name,
           name: workflow,

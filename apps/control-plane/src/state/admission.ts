@@ -57,6 +57,10 @@ type Retry = {
   generation: number;
 };
 const DAY = 86_400_000;
+// Generous limits that keep one workspace from using all runners. Plans over
+// the first limit wait. New runs over the second are refused.
+export const PARALLEL_PLANS = 25;
+export const UNFINISHED_RUNS = 200;
 // Leave time for a decision committed just before expiry to reach the queue.
 const DECISION_GRACE = 300_000;
 // Receipts are created by RunDO before either phase can start. Keep
@@ -243,6 +247,29 @@ export class Admission extends Records {
   busy() {
     return !!(this.holder || this.blocked || this.recovery() || this.active);
   }
+  unfinishedRuns() {
+    this.sweep();
+    return this.sql
+      .exec<{ runs: number }>(
+        `SELECT COUNT(*) AS runs FROM admission INDEXED BY admission_queue
+         WHERE state IN ('waiting','reserved','granted','dispatched')`,
+      )
+      .toArray()[0].runs;
+  }
+  // A plan keeps its place once granted, even if dispatch returns it to
+  // waiting. Its start deadline is already running.
+  private planSlotFree(item: Slot) {
+    if (item.grantedAt !== null) return true;
+    const { plans } = this.sql
+      .exec<{ plans: number }>(
+        `SELECT COUNT(*) AS plans FROM admission INDEXED BY admission_queue
+         WHERE state IN ('waiting','reserved','granted','dispatched')
+         AND speculative=1 AND grantedAt IS NOT NULL AND expires>?`,
+        Date.now(),
+      )
+      .toArray()[0];
+    return plans < PARALLEL_PLANS;
+  }
   // Include speculative plans. Bound the walk at the first read so concurrent
   // arrivals cannot keep a poll open. Observation must not renew a lease.
   queuePage(cursor?: { after: number; through: number }) {
@@ -351,8 +378,9 @@ export class Admission extends Records {
         const granted =
           policy === "open" &&
           !this.blocked &&
-          (speculative ||
-            (!this.holder && !this.recovery() && this.active?.receiptId === receiptId));
+          (speculative
+            ? this.planSlotFree(item)
+            : !this.holder && !this.recovery() && this.active?.receiptId === receiptId);
         // A queued waiter can renew its slot. Once eligible, even a lost reply
         // or a return to waiting cannot extend this receipt's start deadline.
         const now = Date.now();

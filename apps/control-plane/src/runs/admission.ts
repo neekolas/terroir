@@ -1,3 +1,4 @@
+import { UNFINISHED_RUNS } from "../state/admission";
 import { installAllows } from "../state/install";
 import { initialRun } from "@terroir-infra/domain";
 import { claimUpgradeRun, type Upgrade } from "../state/gate";
@@ -190,6 +191,16 @@ export async function startRun(
     record.upgradeId = upgrade.id;
   }
   const actor = run(env, runId);
+  // Terroir's own runs are bounded by their schedules and triggers. A repeated
+  // request for a run that already exists must still return that run.
+  if (
+    !automation &&
+    !upgrade &&
+    !installation &&
+    (await workspace(env, ws).unfinishedRuns()) >= UNFINISHED_RUNS &&
+    !(await actor.snapshot())
+  )
+    fail(429, "This workspace has too many unfinished runs. Wait for some to finish.");
   if (!(await actor.start(record))) {
     const old = await actor.snapshot();
     if (

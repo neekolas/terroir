@@ -5,7 +5,11 @@ import { test, vi } from "vitest";
 import type { PhaseResult, PhaseSpec, SavedPlan } from "../../packages/runner-port/src/index";
 import { planArtifacts } from "../../apps/control-plane/src/runner";
 import { RunDO } from "../../apps/control-plane/src/runs/actor";
-import { defaultConfiguration, prepareRun } from "../../apps/control-plane/src/runs/admission";
+import {
+  defaultConfiguration,
+  prepareRun,
+  startRun,
+} from "../../apps/control-plane/src/runs/admission";
 import { writeConfiguration } from "../../apps/control-plane/src/runs/configuration-store";
 import { sha256, systemRunId } from "../../apps/control-plane/src/runs/model";
 import { indexReference, references } from "../../apps/control-plane/src/runs/references";
@@ -256,6 +260,48 @@ test("only the FIFO head can mutate, and canceled or superseded receipts stay cl
     }),
     { seed: 517, numRuns: 40 },
   );
+});
+
+// Owner: execution. One caller with plan access must not take every runner,
+// and a full workspace must still answer a repeated create request.
+test("a workspace runs 25 speculative plans at once and refuses more than 200 runs", async () => {
+  using db = new DatabaseSync(":memory:");
+  const { q, env, run } = await runHost(db);
+  const plan = (item: Job) => q.admit(item.run, "plan", item.plan, true).then((r) => r.state);
+  const jobs = Array.from({ length: 26 }, job);
+  for (const [i, item] of jobs.entries())
+    assert.equal(await plan(item), i < 25 ? "granted" : "waiting");
+  const last = jobs[25];
+  // A granted plan that dispatch sends back keeps its place.
+  assert.equal(
+    (await q.dispatch(jobs[0].run, "plan", jobs[0].plan, "prior", "token", 0)).state,
+    "deferred",
+  );
+  assert.equal(await plan(last), "waiting");
+  assert.equal(await plan(jobs[0]), "granted");
+  // Speculative plans never take the writer's turn.
+  const writer = job();
+  assert.equal((await q.admit(writer.run, "plan", writer.plan)).state, "granted");
+  q.close(jobs[1].run, "plan", jobs[1].plan);
+  assert.equal(await plan(last), "granted");
+
+  const started = new Map<string, unknown>();
+  const runs = {
+    getByName: (name: string) => ({
+      snapshot: async () => started.get(name) ?? null,
+      start: async (record: unknown) => !started.has(name) && !!started.set(name, record),
+    }),
+  };
+  const full = { ...env, RUNS: runs } as unknown as Env;
+  const start = (runId: string) =>
+    startRun(full, "ws-test", run.creator, run.config, {}, runId).then((r) => r.id);
+  const first = id("run");
+  assert.equal(await start(first), first);
+  while (q.unfinishedRuns() < 200) await plan(job());
+  await assert.rejects(start(id("run")), { status: 429 });
+  assert.equal(await start(first), first);
+  q.close(last.run, "plan", last.plan);
+  await start(id("run"));
 });
 
 async function runHost(db: DatabaseSync, bindings: Record<string, unknown> = {}) {
