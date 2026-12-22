@@ -181,7 +181,7 @@ For example, a reviewer who should see runs without raw state needs a custom gra
 2. Add organization flags such as `read-workspaces` or `manage-projects` for the relevant resource type.
 3. For each team, add its project grant unless its workspace grant sets `override-project=true`. Add the workspace grant. Union the results across teams. An override suppresses only that team’s inherited project grant. Rights on the project alone cannot change a variable set that reaches the workspace. Adding an override does not undo earlier changes to those sets.
 4. Moving a workspace requires `admin` from the source project and on the destination project. An override on the workspace removes that team's authority to move it. A team with both `manage-projects` and `manage-workspaces` qualifies. Re-evaluate membership and cloud grants after the move.
-5. A new or changed project grant must not add a capability that its author lacks on the project, on any of its ordinary workspaces or on a workspace added later. Reducing a grant is always allowed. Workspace grants need no comparison, because only a workspace admin can write them.
+5. A new or changed project grant must not add a capability that its author lacks on the project, on any of its ordinary workspaces or on a workspace added later. Reducing a grant is always allowed. Workspace grants need no comparison, because only a workspace admin can write them. Saving one with `override-project=true` also requires `manage-access` on the project. Removing the override or the grant does not.
 
 For example, replacing one team’s project write grant with a custom read-only workspace grant still permits apply if a second team supplies write. Inspect both direct and inherited memberships before reducing access.
 

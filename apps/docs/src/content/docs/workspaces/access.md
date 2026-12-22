@@ -55,6 +55,8 @@ For offboarding, the owner can choose **Permissions → Members → Remove**. Th
 
 The access list shows grants at the selected target. Rights add up across project grants, workspace grants, organization privileges and teams. **Override this team’s project permissions** drops only this team's inherited project grant on this workspace. The team can then no longer change project variable sets that reach this workspace, unless it has variable write access here. Values it saved earlier stay in place, so review **Effective variables** after you add an override. **Revoke** removes one grant.
 
+Saving a grant with **Override this team’s project permissions** needs permission to manage team access on the project as well as `admin` on the workspace. A workspace admin alone cannot use it to limit the admins of the project, but can remove an override or the whole grant.
+
 | Preset | What it allows |
 | --- | --- |
 | `read` | View runs, outputs, raw state and readable variables |
