@@ -245,7 +245,13 @@ test("only a manager of project access can limit a project team on one workspace
   h.team("workspace-admins", { "ws-1": admin });
   h.team("limited", { a: admin, "ws-1": { access: "write", "override-project": true } });
   const override = { access: "read", "override-project": true };
-  const create = (author: string, attributes: object) =>
+  // Managing team access on the project is enough. Project admin is not needed.
+  h.team("access-managers", {
+    a: { access: "custom", "project-access": { teams: "manage" } },
+    "ws-1": admin,
+  });
+  h.team("target", {});
+  const create = (author: string, attributes: object, team = "project-admins") =>
     h.request(
       "POST",
       "/api/v2/team-workspaces",
@@ -253,7 +259,7 @@ test("only a manager of project access can limit a project team on one workspace
         data: {
           attributes,
           relationships: {
-            team: { data: { type: "teams", id: "project-admins" } },
+            team: { data: { type: "teams", id: team } },
             workspace: { data: { type: "workspaces", id: "ws-1" } },
           },
         },
@@ -280,6 +286,11 @@ test("only a manager of project access can limit a project team on one workspace
   expect(
     await h.request("DELETE", "/api/v2/team-workspaces/" + id(), undefined, "project-admins"),
   ).toBe(204);
+  expect(await create("access-managers", override)).toBe(201);
+  // Removing an override only needs admin on the workspace.
+  expect(await update("workspace-admins", id(), { "override-project": false })).toBe(200);
+  h.bootstrap("management");
+  expect(await create("management", override, "target")).toBe(201);
 });
 
 test("a project grant never gives a right that its author lacks", async () => {

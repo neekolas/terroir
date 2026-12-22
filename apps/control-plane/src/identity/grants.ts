@@ -193,8 +193,10 @@ async function handle(c: Ctx, target: Target) {
       .bind(destination)
       .first<string>("project_id");
     const allowed = await permissions(c.env, c.var.principal, undefined, project ?? undefined);
-    if (!project || !allowed.has("manage-access"))
+    if (!project || !allowed.has("manage-access")) {
+      c.set("requiredPermission", "manage-access");
       fail(403, "Overriding project permissions requires team access management on the project.");
+    }
   }
   const serialized = JSON.stringify({ ...props, "iac-managed": !dashboard(c) });
   const statement = current
