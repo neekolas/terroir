@@ -1,8 +1,8 @@
 import { pageMeta } from "@terroir-infra/tfe-protocol";
 import { type Env, type Principal, type Row, type Ctx, fail, workspace, json } from "../platform";
-import { can } from "../identity";
+import { can, permissions } from "../identity";
 import { runResource } from "../runs";
-import { getWorkspace } from "../directory";
+import { getWorkspace, type WorkspaceInfo } from "../directory";
 import { audit } from "../events";
 import { signedUrl } from "../signed";
 import {
@@ -35,6 +35,25 @@ export async function access(
   if (action === "admin" && info.bootstrap && !actor.owner)
     fail(403, "Organization owner required");
   return info;
+}
+
+// Remote runs trust the state they start from, so only runs and organization
+// admins may write it. With local execution every apply saves state through
+// this API, and whoever saves it must also be allowed to apply.
+export async function canWriteState(env: Env, info: WorkspaceInfo, actor: Principal) {
+  const allowed = await permissions(env, actor, info.id);
+  if (!allowed.has("state:write")) return false;
+  if (info.executionMode === "local" && allowed.has("apply")) return true;
+  return can(env, actor, "admin");
+}
+export function refuseStateWrite(info: WorkspaceInfo): never {
+  fail(
+    403,
+    (info.executionMode === "local"
+      ? "Saving state from local execution also requires permission to apply runs."
+      : "Only an organization admin can write state directly in a workspace with remote execution. Use a run instead.") +
+      " If Terraform locked the workspace, it stays locked until someone unlocks it.",
+  );
 }
 
 export async function findVersion(
