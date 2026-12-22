@@ -18,6 +18,7 @@ export async function checkPins(env: Env, r: RunRecord, phase: Phase): Promise<P
   const ws = await getWorkspace(env, r.workspaceId);
   if (
     !ws ||
+    (r.projectId !== undefined && r.projectId !== ws.projectId) ||
     ws.executionMode !== "remote" ||
     ws.bootstrap !== r.bootstrap ||
     ws.terraformVersion !== r.terraformVersion ||

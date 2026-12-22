@@ -31,7 +31,7 @@ A session bookmark gives a lower bound on the writes a reader has observed. Anot
 
 ### 2.3 D1 schema
 
-The [initial schema](../../apps/control-plane/migrations/0001_initial.sql) stores users, delegated roles, team relationships, grants, token hashes, OAuth codes, GitHub trust and replay records, and day-zero revocations. A trigger revokes gateway grants when a workspace moves to another project. D1 holds neither cloud session credentials nor the audit archive.
+The [initial schema](../../apps/control-plane/migrations/0001_initial.sql) stores users, delegated roles, team relationships, grants, token hashes, OAuth codes, GitHub trust and replay records, and day-zero revocations. Triggers revoke gateway grants and delete the direct GitHub trust rules of a workspace when it moves to another project. D1 holds neither cloud session credentials nor the audit archive.
 
 The [control plane](../../apps/control-plane/src/artifacts.ts) uses the Secrets Store seed to unwrap per-object R2 customer keys. The [X-Wing envelope](../../packages/crypto/src/index.ts) binds the bucket, object key and expected content. A bucket reader also needs the key material to recover state. A trusted run can read decrypted state through the backend without receiving R2 credentials or keys. Restrict both kinds of access.
 
@@ -84,8 +84,8 @@ The [team directory](../../apps/control-plane/src/identity/teams.ts) distinguish
 ### 4.2 Consent (`/oauth/authorize`)
 
 1. The CLI generates a verifier and opaque state. Require `response_type=code`, `S256`, a 43-character challenge, nonempty state up to 512 characters, unique parameters and the exact callback.
-2. The browser signs in through Access. Consent names the account and distinguishes the Terraform and Terroir CLIs. Only the Terraform owner login can administer team and organization tokens. A ten-minute HMAC binds the user, deadline and original query.
-3. Recheck the assertion, origin and form proof on submission. Return the original state to the callback. Cancellation returns `access_denied`. Approval writes a 60-second code hash conditional on an active user.
+2. The browser signs in through Access. Consent names the installation host and the account, and distinguishes the Terraform and Terroir CLIs. Only the Terraform owner login can administer team and organization tokens. A ten-minute HMAC binds the user, deadline and original query.
+3. Recheck the assertion, origin and form proof on submission. Return the original state and the installation origin as `iss` ([RFC 9207](https://www.rfc-editor.org/rfc/rfc9207)) to the callback. The installer refuses a missing or different `iss` before it redeems the code. Stock Terraform ignores it, so the host on the consent page is its only check. Cancellation returns `access_denied`. Approval writes a 60-second code hash conditional on an active user.
 
 ### 4.3 Token exchange (`POST /oauth/token`)
 
@@ -166,10 +166,12 @@ Elsewhere, an organization admin can manage projects, workspaces and teams and r
 | --- | --- | --- |
 | `read` | Project or workspace | Workspace metadata, runs, variable reads, outputs and **raw state reads** |
 | `plan` | Workspace | Read plus speculative planning |
-| `write` | Project or workspace | Read, plan, queue, apply, variable writes, state writes and locking |
+| `write` | Project or workspace | Read, plan, queue, apply, variable writes, locking and state writes from local execution |
 | `maintain` | Project | Write on inherited workspaces plus settings, project updates and workspace creation |
-| `admin` | Project or workspace | Administrative capabilities at the target, including access management. Workspace administration alone cannot move a workspace out of its project. |
-| `custom` | Project or workspace | Set runs, variables, state and locking separately. Project grants can also control creation, moves, deletion, settings, team access and variable sets. |
+| `admin` | Project or workspace | Administrative capabilities at the target, including access management. Moving a workspace requires this grant on both projects. |
+| `custom` | Project or workspace | Set runs, variables, state and locking separately. Project grants can also control creation, deletion, settings, team access and variable sets. The API stores `workspace-access.move` for stock clients, but it gives no right. |
+
+**State writes.** `state-versions=write` covers saving state from local execution, together with `runs=apply`, and restoring a version or adopting a staged one, together with admin. In a workspace with remote execution, runs save state and only organization admins can upload it directly. This includes `terraform import`, `terraform state mv`, `rm` and `push`, and moving existing state into the workspace. A refused upload keeps the caller's lock, because a local apply may already have changed resources. Someone who may change the execution mode and apply runs can still save state after switching the workspace to local execution. They can already run any code in it.
 
 For example, a reviewer who should see runs without raw state needs a custom grant with `runs=read`, `state-versions=none` and `variables=none`. Use `read-outputs` only when the reviewer may see sensitive output details too. An API read of a sensitive variable hides its value. A plan or raw state can still expose secrets.
 
@@ -177,8 +179,9 @@ For example, a reviewer who should see runs without raw state needs a custom gra
 
 1. Load every effective team for the subject. A team token selects only its team.
 2. Add organization flags such as `read-workspaces` or `manage-projects` for the relevant resource type.
-3. For each team, add its project grant unless its workspace grant sets `override-project=true`. Add the workspace grant. Union the results across teams. An override suppresses only that team’s inherited project grant.
-4. Moving a workspace requires authority from the source project and permission on the destination. Re-evaluate membership and cloud grants after the move.
+3. For each team, add its project grant unless its workspace grant sets `override-project=true`. Add the workspace grant. Union the results across teams. An override suppresses only that team’s inherited project grant. Rights on the project alone cannot change a variable set that reaches the workspace. Adding an override does not undo earlier changes to those sets.
+4. Moving a workspace requires `admin` from the source project and on the destination project. An override on the workspace removes that team's authority to move it. A team with both `manage-projects` and `manage-workspaces` qualifies. Re-evaluate membership and cloud grants after the move.
+5. A new or changed project grant must not add a capability that its author lacks on the project, on any of its ordinary workspaces or on a workspace added later. Reducing a grant is always allowed. Workspace grants need no comparison, because only a workspace admin can write them. Saving one with `override-project=true` also requires `manage-access` on the project. Removing the override or the grant does not.
 
 For example, replacing one team’s project write grant with a custom read-only workspace grant still permits apply if a second team supplies write. Inspect both direct and inherited memberships before reducing access.
 
@@ -258,6 +261,7 @@ An event contains `id`, `at`, `actor`, `action`, `target` and `details`. Use a r
 
 - `intent → pending`. After authentication, middleware records an intent before a protected API mutation. Completion atomically replaces it with an outcome. A stranded intent becomes `unknown` after five minutes. Inspect the resource before repeating the operation. Run decisions use a separate durable outbox.
 - **Credential exchange.** Store a neutral intent before consuming an OAuth authorization code or GitHub proof. An unavailable intent store returns 503 before redemption. Once the credential commits, return it even if audit completion fails. An unconfirmed intent can age into `unknown`. This does not authorize a second redemption.
+- **Denied exchanges.** Anyone can cause these. Store the first denial with the same reason and source at once and count repeats for a minute. One further event then carries the count in `repeats`. An OAuth request without an issued code follows this path and reserves no intent. [Address limits](../../apps/control-plane/src/limits.ts) apply to both public token endpoints before anything is stored. They are approximate and count per Cloudflare location.
 - `pending → sealed → archived`. Freeze the upper sequence number for a batch of up to 100 events. Write the JSON array to `audit/v1/<16-digit-segment>.json`. For replayable event IDs write deduplication receipts under `audit/receipts/v1/`. Advance the archived cursor and delete pending rows only after publication.
 - A retry uses the same sealed bytes. The [artifact store](../../apps/control-plane/src/artifacts.ts) conditionally publishes wrapped keys and objects, checks content identity and rejects conflicting writes. Stable event IDs are checked against pending rows and archived receipts.
 

@@ -208,7 +208,10 @@ function WorkspaceForm({
       <Field name="description" label="Description" optional defaultValue={a?.description} />
       {canChoose && <Select name="project" label="Project" value={target} options={options} />}
       {item && canChoose && (
-        <p>Moving projects changes inherited access, variables and GitHub trust.</p>
+        <p>
+          Moving to another project changes inherited access and variables. It also cancels pending
+          runs and deletes the GitHub callers of this workspace.
+        </p>
       )}
       {canChoose && a?.["project-remote-state"] && (
         <p className="warning">

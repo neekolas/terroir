@@ -20,6 +20,8 @@ The CLI updates the bundled Terraform modules and provider lock in place. Your o
 
 Schedule downtime with the owner available. Pause repository automation, resolve [interrupted writes](/operations/recovery/) and [save recovery evidence](/operations/backup/#save-the-recovery-evidence). Check that you can still sign in to Cloudflare independently. Review the [release status](/reference/compatibility/) and use a [temporary deployment credential](/reference/setup/#authorize-deployment).
 
+The first upgrade from a release whose login does not identify the server needs an owner token instead of the browser login. [Get that token](/operations/troubleshooting/#installation-stopped) before you start.
+
 To preview file changes offline first, add `--dry-run`.
 
 ```sh
@@ -42,6 +44,15 @@ npx "@terroir-infra/cli@$target" upgrade ./platform --resume --approve run-REPLA
 Wait for publication, unlock, private gateway deployment and service verification. Verify the expected release, sign-in and [cloud grants](/runs/credentials/#3-deploy-verify-and-enable). Revoke the deployment token at Cloudflare. Review and commit the release lock, generated files and modules. Require a [zero-change run](/operations/recovery/#check-the-remote-run) before resuming automation.
 
 Applies made before this version have no record of covering the whole configuration. In each workspace with automatic scheduled or triggered applies, the next such plan with changes waits for one approval, unless someone applies the whole configuration first.
+
+### If cloud access stays off
+
+The upgrade turns previously enabled [cloud grants](/runs/credentials/) off while it replaces the gateway, then checks each one and turns it back on. If an AWS or Google Cloud account does not accept the check, the upgrade still finishes. It leaves that grant off and prints a warning with the workspace and audience. Runs of that workspace phase get no cloud credentials until you turn the grant back on.
+
+1. Repair the trust in the cloud account. Compare the issuer, subject and audience with the [cloud identity setup](/runs/credentials/#1-prepare-the-cloud-identity).
+2. As the owner, open **OIDC → Workload identity**. Compare the deployed digest and choose **Verify & enable** for that workspace and phase.
+
+The same page shows every grant that is still off as **Disabled**.
 
 ## Resume after interruption
 

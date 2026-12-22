@@ -4,6 +4,7 @@ import { requirePermission } from "./identity";
 import { fail, json, type App, type Ctx } from "./platform";
 import { Records } from "./records";
 import { page, resource } from "./variables/json";
+import { requireReach } from "./variables/reach";
 import { effectiveVariables } from "./variables/resolve";
 import { attach, deleteSet, getSet, listSets, readSet, writeSet } from "./variables/sets";
 import {
@@ -32,7 +33,11 @@ export class VariableSetDO extends Records {
 
 async function parent(c: Ctx, write: boolean) {
   const setId = c.req.param("setId");
-  if (setId) return (await getSet(c, setId, write)).id;
+  if (setId) {
+    const set = await getSet(c, setId, write);
+    if (write) await requireReach(c, [set], "variables");
+    return set.id;
+  }
   const wsId = c.req.param("workspaceId")!;
   await requirePermission(c, write ? "variables" : "variables:read", wsId);
   if (

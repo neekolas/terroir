@@ -164,6 +164,7 @@ export function client(options: Connection) {
   }
   async function status(body?: unknown) {
     const result = await api<Status>(endpoint, body);
+    ensure(isRelease(result.running), "Check the running Terroir version before continuing.");
     for (const op of [result.upgrade, result.completed]) {
       ensure(
         op === null ||

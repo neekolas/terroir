@@ -61,7 +61,7 @@ Look up `api_tokens` by ID, compare `kind` and the SHA-256 `hash` of the entire 
 
 ### 4.2 Actor records and cold pages
 
-The actor constructors define the SQLite tables. [Admission](../../apps/control-plane/src/state/admission.ts) uses SQL triggers to constrain the queue. [State requests](../../apps/control-plane/src/state/actor.ts) deduplicate declarations within a manual lock. [LogStore](../../apps/control-plane/src/runs/log.ts) maps phase, sequence and byte offset to encrypted chunks. [AuditSinkDO](../../apps/control-plane/src/events.ts) uses `intents` and `pending`. Small records, counters, receipts and work awaiting publication also use the actor's SQLite-backed key-value storage.
+The actor constructors define the SQLite tables. [Admission](../../apps/control-plane/src/state/admission.ts) uses SQL triggers to constrain the queue. [State requests](../../apps/control-plane/src/state/actor.ts) deduplicate declarations within a manual lock. [LogStore](../../apps/control-plane/src/runs/log.ts) maps phase, sequence and byte offset to encrypted chunks. [AuditSinkDO](../../apps/control-plane/src/events.ts) uses `intents`, `denials` and `pending`. Small records, counters, receipts and work awaiting publication also use the actor's SQLite-backed key-value storage.
 
 [Run and configuration indexes](../../apps/control-plane/src/runs/references.ts) keep up to 200 IDs per current page. A full committed page is archived under `history/<workspace>/<collection>/through-<last ordinal>` before a writer starts the next page. Concurrent writers archive the same bytes. A run records its proposed position before the conditional write. If the response is lost, a retry checks the occupant of that position, even after rollover. Readers capture the current total once. For position `p`, counting from one, the containing archive ends at `ceil(p / 200) × 200`. A direct workspace page can skip every intervening archive. A missing required page stops the request. The run actor owns status independently of the index.
 
@@ -75,7 +75,7 @@ The [stock client contract](12-terraform-client-contract.md) governs the wire be
 
 ### 5.2 Write authority
 
-The FIFO queue grants the next eligible writer. Speculative plans have read authority only. An apply-capable plan can transfer its position to a distinct apply receipt. A saved plan releases its place and must rejoin. See [admission and recovery](10-state-machines.md#admission-and-recovery).
+The FIFO queue grants the next eligible writer. Speculative plans have read authority only and wait when 25 of them hold a turn. An apply-capable plan can transfer its position to a distinct apply receipt. A saved plan releases its place and must rejoin. See [admission and recovery](10-state-machines.md#admission-and-recovery).
 
 A manual lock binds a principal and a fresh generation. The browser sends the lock ID the operator reviewed. Stock Terraform omits it, so the server pins the generation at request start. Unlock clears the declaration index. An authorized force-unlock can fence an in-flight upload. It cannot clear an active run, an unpublished head or an uncertain apply.
 

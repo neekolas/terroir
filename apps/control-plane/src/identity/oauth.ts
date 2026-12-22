@@ -1,5 +1,6 @@
 import { base64url } from "jose";
-import { beginCredential, finishMutation } from "../events";
+import { beginCredential, finishMutation, recordDenial } from "../events";
+import { limitAddress } from "../limits";
 import { linkSigningSecret, fail, type App, type Ctx, type Principal } from "../platform";
 import { body, digest, equal, hash, now, secret } from "./common";
 import { activeUser, authenticate, db, newToken } from "./credentials";
@@ -16,8 +17,8 @@ const callback = /^http:\/\/localhost:100(?:0[0-9]|10)\/login$/;
 const error = (code: string) => Response.json({ error: code }, { status: 400, headers });
 
 function unique(params: URLSearchParams) {
-  for (const key of params.keys()) if (params.getAll(key).length !== 1) return false;
-  return true;
+  const keys = [...params.keys()];
+  return new Set(keys).size === keys.length;
 }
 async function form(c: Ctx) {
   if (c.req.header("Content-Type")?.split(";")[0] !== "application/x-www-form-urlencoded")
@@ -73,6 +74,7 @@ async function consent(c: Ctx) {
     return error("invalid_request");
   const setup = installer.test(redirect);
   if (setup && !user.owner) fail(403, "Sign in as the organization owner.");
+  const host = escapeHtml(new URL(c.env.APP_ORIGIN).host);
   const label = setup ? "Terroir CLI" : "Terraform CLI";
   if (!fields) {
     const csrf = await nonce(c, user, now() + 600);
@@ -84,7 +86,8 @@ async function consent(c: Ctx) {
 <p>${label} will act as <strong>${escapeHtml(user.name)}</strong> (${user.orgRole}). ${user.owner && !setup ? "This includes permission to manage team and organization tokens. " : ""}The token lasts up to ${setup ? "one hour" : "90 days"}.</p>
 <p>Note the label <strong>${escapeHtml(await loginLabel(challenge, label))}</strong>. Use it to revoke this login later in <b>API tokens${user.owner ? " → Personal" : ""}</b>.</p>
 <p>Permissions from Cloudflare Access groups can expire sooner. Sign in to Terroir again in your browser to refresh them.</p>
-<p>Only continue if you started <code>${setup ? "terroir" : "terraform login"}</code> on this computer. The browser will return to <code>${redirect}</code>.</p>
+<p>This login is for <strong>${host}</strong>. Only continue if you ${setup ? `started <code>terroir</code> on this computer and it named this host` : `ran <code>terraform login ${host}</code> on this computer`}. If you gave the CLI a different host, choose <b>Cancel</b>.</p>
+<p>The browser will return to <code>${redirect}</code>.</p>
 <form method="post"><input type="hidden" name="csrf" value="${csrf}">
 <button name="decision" value="deny">Cancel</button><button name="decision" value="allow">Authorize CLI</button></form></main></html>`,
       {
@@ -113,6 +116,8 @@ async function consent(c: Ctx) {
     fail(403, "Invalid or expired consent");
   const location = new URL(redirect);
   location.searchParams.set("state", state);
+  // RFC 9207. A client can check which server answered.
+  location.searchParams.set("iss", c.env.APP_ORIGIN);
   if (fields.get("decision") === "allow") {
     const code = secret();
     const session = db(c.env);
@@ -127,6 +132,7 @@ async function consent(c: Ctx) {
 }
 
 async function exchange(c: Ctx) {
+  await limitAddress(c);
   const params = await form(c);
   const auth = c.req.header("Authorization");
   const clientId = params.get("client_id");
@@ -157,10 +163,18 @@ async function exchange(c: Ctx) {
     .prepare("SELECT * FROM oauth_authorization_codes WHERE hash=? AND expires>unixepoch()")
     .bind(codeHash)
     .first<{ user_id: string; challenge: string; redirect_uri: string }>();
-  const user = grant && (await activeUser(c.env, grant.user_id));
+  const anonymous: Principal = { id: client, kind: "user", name: "Terraform CLI", owner: false };
+  // Reserve an audit intent only for a code that this server issued.
+  if (!grant) {
+    await recordDenial(c.env, anonymous, "auth.cli_login_failed", client, {
+      status: 400,
+      reason: "invalid_grant",
+    });
+    return error("invalid_grant");
+  }
+  const user = await activeUser(c.env, grant.user_id);
   const setup = installer.test(redirect);
   const valid =
-    grant &&
     user &&
     (!setup || user.owner) &&
     grant.redirect_uri === redirect &&
@@ -178,7 +192,7 @@ async function exchange(c: Ctx) {
     : null;
   const intent = await beginCredential(
     c.env,
-    valid ? user : { id: client, kind: "user", name: "Terraform CLI", owner: false },
+    valid ? user : anonymous,
     "auth.cli_login_requested",
     issued?.tokenId ?? client,
   );

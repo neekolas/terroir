@@ -45,6 +45,7 @@ export interface UpgradeResult {
   upgradeId?: string;
   runId?: string;
   changes?: string[];
+  warnings?: string[];
   reviewedPlan?: { sha256: string; operations: string[] };
 }
 
@@ -58,6 +59,7 @@ interface Receipt {
   core?: "started" | "deployed";
   reviewed?: { runId: string; plan: string };
   restore?: string[];
+  off?: string[];
 }
 function journal(options: UpgradeOptions) {
   const path = join(options.vault, "upgrade.json");
@@ -260,6 +262,50 @@ function fingerprint(grant: GatewayGrant) {
   return digest(JSON.stringify(grants[0]));
 }
 
+// The account behind a grant can refuse the check. That affects one workspace
+// phase, so leave it off instead of keeping the organization in maintenance.
+async function restoreGrant(api: Client, grant: GatewayGrant, expected: string) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt) await pause();
+    try {
+      await api.changeGrant(grant, expected);
+      return true;
+    } catch (error) {
+      if (!(error instanceof Unavailable)) throw error;
+    }
+    // A lost reply does not show whether the grant is on. An unfinished check
+    // would also block the end of the upgrade.
+    const { grants } = await api.gateway();
+    const current = grants.find(
+      (g) => g.workspaceId === grant.workspaceId && g.phase === grant.phase,
+    );
+    if (current?.enabled) return true;
+    if (current?.state === "verifying") await api.changeGrant(current);
+  }
+  return false;
+}
+
+function warnings(options: UpgradeOptions, grants: GatewayGrant[]) {
+  if (!grants.length) return {};
+  return {
+    warnings: [
+      ...grants.map(
+        (g) =>
+          "Cloud access is off for " +
+          g.workspaceId +
+          " (" +
+          g.audience +
+          "). Its identity check with " +
+          [g.aws && "AWS", g.gcp && "Google Cloud"].filter(Boolean).join(" or ") +
+          " failed.",
+      ),
+      "To turn it back on, repair the trust in that cloud account. If the trust is correct, check the gateway Worker. Then choose Verify & enable at " +
+        options.origin +
+        "/oidc.",
+    ],
+  };
+}
+
 async function verifyGateway(
   options: UpgradeOptions,
   api: Client,
@@ -295,10 +341,13 @@ async function verifyGateway(
       !deployed.grants.some((g) => g.needsRevocation),
     "Verify gateway version, bindings and revocations before resuming.",
   );
+  const off: GatewayGrant[] = [];
   for (const g of deployed.grants) {
-    if (!g.enabled && local.record?.restore?.includes(fingerprint(g)))
-      await api.changeGrant(g, expected);
+    if (g.enabled || !local.record?.restore?.includes(fingerprint(g))) continue;
+    if (!(await restoreGrant(api, g, expected))) off.push(g);
   }
+  local.save(op, { off: off.map(fingerprint) });
+  return off;
 }
 
 async function execute(options: UpgradeOptions, api: Client): Promise<UpgradeResult> {
@@ -326,7 +375,6 @@ async function execute(options: UpgradeOptions, api: Client): Promise<UpgradeRes
     ensure(status.running === options.version, "Check the repaired deployment before resuming.");
     local.save(restored, { core: "deployed" });
   }
-  ensure(isRelease(status.running), "Check the running Terroir version before upgrading.");
   if (options.statusOnly)
     return summarize(options, status, status.upgrade ? ["An upgrade is in progress."] : []);
   ensure(
@@ -342,7 +390,16 @@ async function execute(options: UpgradeOptions, api: Client): Promise<UpgradeRes
         status.running === options.version,
       "No matching upgrade to resume. Check status.",
     );
-    return summarize(options, status);
+    // The previous process may have stopped before it reported these.
+    const { off } = local.record!;
+    const grants = off?.length ? (await api.gateway()).grants : [];
+    return {
+      ...summarize(options, status),
+      ...warnings(
+        options,
+        grants.filter((g) => !g.enabled && !g.needsRevocation && off!.includes(fingerprint(g))),
+      ),
+    };
   }
   if (status.upgrade && !options.resume)
     return summarize(options, status, [
@@ -447,13 +504,13 @@ async function execute(options: UpgradeOptions, api: Client): Promise<UpgradeRes
     op = check(options, status, "verifying", op);
   }
   ensure(op.phase === "verifying", "Unexpected upgrade phase.");
-  await verifyGateway(options, api, op, local);
+  const off = await verifyGateway(options, api, op, local);
   status = await api.transition("finish", op, { gatewayDigest: op.gatewayDigest! });
   ensure(
     !status.upgrade && status.completed?.id === op.id && status.running === options.version,
     "Check upgrade completion with status.",
   );
-  return summarize(options, status);
+  return { ...summarize(options, status), ...warnings(options, off) };
 }
 
 export async function upgrade(options: UpgradeOptions): Promise<UpgradeResult> {

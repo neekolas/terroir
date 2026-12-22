@@ -54,6 +54,7 @@ function auditEvent(actor: Principal, action: string, target: string, details: R
     "run_id",
     "run_attempt",
     "event_name",
+    "repeats",
   ]) {
     const value = details[key];
     if (typeof value === "boolean" || typeof value === "number" || value === null)
@@ -84,6 +85,18 @@ export async function audit(
     await hub(env)
       .notify()
       .catch(() => console.warn("Live update unavailable"));
+}
+
+// Anyone can cause these. Store the first one at once and count repeats, so
+// that a flood adds a bounded number of events to the history.
+export async function recordDenial(
+  env: Env,
+  actor: Principal,
+  action: "auth.cli_login_failed" | "ci.oidc_exchange_denied",
+  target: string,
+  details: Row,
+) {
+  await sink(env).deny(auditEvent(actor, action, target, details));
 }
 
 // These public endpoints have no authenticated middleware intent. Reserve
@@ -243,6 +256,9 @@ export class AuditSinkDO extends DurableObject<Env> {
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS intents(event_id TEXT PRIMARY KEY, started INTEGER NOT NULL, body TEXT NOT NULL)",
     );
+    ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS denials(key TEXT PRIMARY KEY, started INTEGER NOT NULL, repeats INTEGER NOT NULL, body TEXT NOT NULL)",
+    );
   }
   private async arm() {
     if ((await this.ctx.storage.getAlarm()) === null)
@@ -253,6 +269,42 @@ export class AuditSinkDO extends DurableObject<Env> {
     const seq = (kv.get<number>("last") ?? 0) + 1;
     sql.exec("INSERT INTO pending VALUES(?,?,?)", seq, event.id, JSON.stringify(event));
     kv.put("last", seq);
+  }
+  async deny(event: Event) {
+    await this.arm();
+    const { latencyMs: _, ...details } = event.details;
+    const key = JSON.stringify([event.action, event.target, details]);
+    this.ctx.storage.transactionSync(() => {
+      const { sql } = this.ctx.storage;
+      if (
+        sql
+          .exec("UPDATE denials SET repeats=repeats+1 WHERE key=? RETURNING repeats", key)
+          .toArray().length
+      )
+        return;
+      const body = JSON.stringify({ ...event, details });
+      sql.exec("INSERT INTO denials VALUES(?,?,0,?)", key, Date.now(), body);
+      this.append(event);
+    });
+  }
+  private closeDenials() {
+    this.ctx.storage.transactionSync(() => {
+      for (const { repeats, body } of this.ctx.storage.sql
+        .exec<{ repeats: number; body: string }>(
+          "DELETE FROM denials WHERE started<=? RETURNING repeats,body",
+          Date.now() - 60000,
+        )
+        .toArray()) {
+        if (!repeats) continue;
+        const event = JSON.parse(body) as Event;
+        this.append({
+          ...event,
+          id: id("evt"),
+          at: new Date().toISOString(),
+          details: { ...event.details, repeats },
+        });
+      }
+    });
   }
   async begin(event: Event) {
     await this.arm();
@@ -314,8 +366,11 @@ export class AuditSinkDO extends DurableObject<Env> {
       )
       .toArray())
       this.finish(row.event_id, "unknown");
-    const hasIntents = () => sql.exec("SELECT 1 FROM intents LIMIT 1").toArray().length > 0;
-    if (hasIntents()) await this.ctx.storage.setAlarm(Date.now() + 5000);
+    this.closeDenials();
+    const unsettled = () =>
+      sql.exec("SELECT 1 FROM intents UNION ALL SELECT 1 FROM denials LIMIT 1").toArray().length >
+      0;
+    if (unsettled()) await this.ctx.storage.setAlarm(Date.now() + 5000);
     const next = (kv.get<number>("archived") ?? 0) + 1;
     const high =
       kv.get<number>("sealed") ??
@@ -349,7 +404,7 @@ export class AuditSinkDO extends DurableObject<Env> {
       kv.delete("sealed");
     });
     if ((kv.get<number>("last") ?? 0) > high) await this.ctx.storage.setAlarm(Date.now() + 1000);
-    else if (hasIntents()) await this.ctx.storage.setAlarm(Date.now() + 5000);
+    else if (unsettled()) await this.ctx.storage.setAlarm(Date.now() + 5000);
     else await this.ctx.storage.deleteAlarm();
   }
   async page(before?: string) {
