@@ -46,14 +46,13 @@ export async function canWriteState(env: Env, info: WorkspaceInfo, actor: Princi
   if (info.executionMode === "local" && allowed.has("apply")) return true;
   return can(env, actor, "admin");
 }
-export async function writeAccess(env: Env, ws: string, actor: Principal) {
-  const info = await access(env, ws, actor, "state:write");
-  if (await canWriteState(env, info, actor)) return;
+export function refuseStateWrite(info: WorkspaceInfo): never {
   fail(
     403,
-    info.executionMode === "local"
-      ? "Saving state from local execution also requires permission to apply runs"
-      : "Only an organization admin can write state directly in a workspace with remote execution. Use a run instead",
+    (info.executionMode === "local"
+      ? "Saving state from local execution also requires permission to apply runs."
+      : "Only an organization admin can write state directly in a workspace with remote execution. Use a run instead.") +
+      " If Terraform locked the workspace, it stays locked until someone unlocks it.",
   );
 }
 

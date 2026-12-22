@@ -6,7 +6,8 @@ import { directorySchema } from "../../../tests/d1";
 
 // Mount production handlers, permissions and SQL for one project with the
 // workspaces "prod" and "own". Each caller is a team with the given grants,
-// except "organization", which holds the organization token.
+// except "organization", the organization token, and "admin-user", a user with
+// the organization admin role.
 export function teamApi(
   register: (app: App) => void,
   teams: Record<string, { project?: object; prod?: object; own?: object }>,
@@ -25,6 +26,9 @@ export function teamApi(
     add.run("ws-" + name, name, "prj-p", JSON.stringify(settings));
   const token = db.prepare("INSERT INTO api_tokens(id,hash,kind,subject) VALUES(?,?,?,?)");
   token.run("at-organization", "organization", "organization", "acme");
+  db.exec(`INSERT INTO users(id,email,subject,org_role)
+    VALUES('admin-user','admin@example.test','sub','admin')`);
+  token.run("at-admin-user", "admin-user", "user", "admin-user");
   const grant = db.prepare(
     "INSERT INTO team_grants(id,team_id,project_id,workspace_id,attributes) VALUES(?,?,?,?,?)",
   );
@@ -79,7 +83,7 @@ export function teamApi(
     c.set("db", env.DB.withSession("first-primary"));
     if (caller) {
       const organization = caller === "organization";
-      const kind = organization ? "organization" : "team";
+      const kind = organization ? "organization" : caller === "admin-user" ? "user" : "team";
       const id = organization ? env.ORG_NAME : caller;
       const principal: Principal = {
         kind,
@@ -109,5 +113,5 @@ export function teamApi(
     const text = await response.text();
     return { status: response.status, data: text ? JSON.parse(text).data : undefined };
   };
-  return { call, db };
+  return { call, db, env };
 }

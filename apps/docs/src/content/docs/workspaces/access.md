@@ -67,7 +67,11 @@ The access list shows grants at the selected target. Rights add up across projec
 
 Runs save state themselves. In a workspace with remote execution, only organization admins and the owner can write it any other way. This covers `terraform import`, `terraform state mv`, `terraform state rm`, `terraform state push` and moving existing state into the workspace. Others can use [`import`, `moved` and `removed` blocks](https://developer.hashicorp.com/terraform/language/import) in a reviewed run.
 
-With local execution, `terraform apply` saves state from your machine. This needs the `write` preset, or a custom grant with **Runs** set to `apply`, **State** set to `write` and **Lock workspaces** on.
+With local execution, `terraform apply` saves state from your machine. This needs the `write` preset, or a custom grant with **Runs** set to `apply`, **State** set to `write` and **Lock workspaces** on. Without the state permission or the apply permission, `terraform apply` can change resources and then fail to save its state.
+
+When a write is refused, Terraform leaves the workspace locked. Check that no local apply was running, then [unlock it](/operations/recovery/).
+
+Whoever can change the execution mode decides which of these rules applies. Anyone with settings access to the workspace, its project or the organization can.
 
 Configure [GitHub callers](/runs/github/) separately from team membership.
 

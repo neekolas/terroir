@@ -83,7 +83,10 @@ export async function commit(env: Env, ticket: Ticket, source: Source) {
 }
 
 // Rights and the execution mode can change while the bytes arrive.
-async function stillAuthorized(env: Env, { actor, workspaceId: ws, maintenance, force }: Ticket) {
+export async function stillAuthorized(
+  env: Env,
+  { actor, workspaceId: ws, maintenance, force }: Ticket,
+) {
   if ((maintenance || force) && !(await can(env, actor, "admin", ws))) return false;
   // A restore only republishes a version that Terroir already holds.
   if (maintenance) return can(env, actor, "state:write", ws);

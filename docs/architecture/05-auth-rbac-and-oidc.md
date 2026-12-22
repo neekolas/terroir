@@ -166,12 +166,12 @@ Elsewhere, an organization admin can manage projects, workspaces and teams and r
 | --- | --- | --- |
 | `read` | Project or workspace | Workspace metadata, runs, variable reads, outputs and **raw state reads** |
 | `plan` | Workspace | Read plus speculative planning |
-| `write` | Project or workspace | Read, plan, queue, apply, variable writes, state writes and locking |
+| `write` | Project or workspace | Read, plan, queue, apply, variable writes, locking and state writes from local execution |
 | `maintain` | Project | Write on inherited workspaces plus settings, project updates and workspace creation |
 | `admin` | Project or workspace | Administrative capabilities at the target, including access management. Workspace administration alone cannot move a workspace out of its project. |
 | `custom` | Project or workspace | Set runs, variables, state and locking separately. Project grants can also control creation, moves, deletion, settings, team access and variable sets. |
 
-**State writes.** `state-versions=write` covers saving state from local execution, together with `runs=apply`, and restoring a version or adopting a staged one, together with admin. In a workspace with remote execution, runs save state and only organization admins can upload it directly. This includes `terraform import`, `terraform state mv`, `rm` and `push`, and moving existing state into the workspace.
+**State writes.** `state-versions=write` covers saving state from local execution, together with `runs=apply`, and restoring a version or adopting a staged one, together with admin. In a workspace with remote execution, runs save state and only organization admins can upload it directly. This includes `terraform import`, `terraform state mv`, `rm` and `push`, and moving existing state into the workspace. A refused upload keeps the caller's lock, because a local apply may already have changed resources. Someone who may change the execution mode and apply runs can still save state after switching the workspace to local execution. They can already run any code in it.
 
 For example, a reviewer who should see runs without raw state needs a custom grant with `runs=read`, `state-versions=none` and `variables=none`. Use `read-outputs` only when the reviewer may see sensitive output details too. An API read of a sensitive variable hides its value. A plan or raw state can still expose secrets.
 
