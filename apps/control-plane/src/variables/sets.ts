@@ -3,7 +3,7 @@ import { audit } from "../events";
 import { can, requirePermission } from "../identity";
 import { fail, id, json, type Ctx, type Row } from "../platform";
 import { boolAttr, data, object, page, resource, stringAttr } from "./json";
-import { requireReach } from "./reach";
+import { requirePlanReach, requireReach, type Assigned } from "./reach";
 import { readVariables, variableResource, variableSet } from "./values";
 
 type Target = "projects" | "workspaces";
@@ -235,6 +235,15 @@ async function authorizeSecrets(c: Ctx, s: VariableSet, workspaces: string[]) {
     fail(403, "Only a project admin can attach a variable set that contains sensitive variables");
 }
 
+// Every new destination needs the right to plan, even for a set without an
+// environment variable. Values change without a new set revision, so a check of
+// the current values could miss one that is saved at the same time.
+function added(next: Assigned, old?: Assigned): Assigned {
+  const missing = (type: Target) =>
+    next[type].filter(({ id }) => !old?.[type].some((t) => t.id === id));
+  return { ...next, projects: missing("projects"), workspaces: missing("workspaces") };
+}
+
 function storageError(e: unknown): never {
   if (e instanceof Error && /constraint failed|Variable set project mismatch/i.test(e.message))
     fail(422, "Duplicate name or invalid variable set relationship");
@@ -324,6 +333,7 @@ export async function writeSet(c: Ctx) {
     workspaces: assigned("workspaces"),
   };
   await requireReach(c, old ? [old, next] : [next], "variables");
+  await requirePlanReach(c, added(next, old));
   const value = {
     managed: old?.managed ?? 0,
     id: setId ?? id("varset"),
@@ -352,6 +362,7 @@ export async function attach(c: Ctx, type: Target) {
     }
     const next = { ...s, [type]: [...ids].map((id) => ({ id })) };
     await requireReach(c, [s, next], "variables");
+    await requirePlanReach(c, added(next, s));
     if (await save(c, { ...s, revision: crypto.randomUUID() }, s.revision, { [type]: [...ids] }))
       return c.body(null, 204);
   }

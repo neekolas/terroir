@@ -119,6 +119,7 @@ export async function changeVariable(
   parent: string,
   variableId: string | undefined,
   attrs: Row | null,
+  authorizeEnvironment: () => Promise<void>,
 ) {
   const env = c.env;
   for (let attempt = 0; attempt < 16; attempt++) {
@@ -127,6 +128,7 @@ export async function changeVariable(
     if ((variableId || attrs === null) && !existing) fail(404, "Variable not found");
     requireEditable(c, existing?.managed);
     const next = attrs ? await patch(env, parent, attrs, existing) : null;
+    if (next?.category === "env") await authorizeEnvironment();
     if (next) next.managed = !dashboard(c);
     if (
       next &&
