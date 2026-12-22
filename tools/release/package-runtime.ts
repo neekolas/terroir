@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
@@ -40,6 +40,7 @@ export function runtimeRoot(expectedModules?: string): string {
     parent = tmpdir();
   }
   const dir = privateDirectory("terroir-release-", parent);
+  process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
   const tar = gunzipSync(readFileSync(archive), { maxOutputLength: 48 * 1024 * 1024 });
   const files = [...extractConfiguration(tar)];
   modulesSha256 = moduleDigest(files.map(({ name, content }) => [name, content]));

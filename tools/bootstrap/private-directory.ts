@@ -1,6 +1,6 @@
-import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { Halt } from "./probes.ts";
 
 // Node, npm, pnpm and cf all search parent directories for configuration and
@@ -33,17 +33,20 @@ export function privateParent(): string {
   );
 }
 
-const created = new Set<string>();
-/** Create a work directory. It is removed when the process exits or is interrupted. */
-export function privateDirectory(prefix: string, parent = privateParent()): string {
-  const dir = mkdtempSync(join(parent, prefix));
-  if (!created.size) {
-    process.once("exit", () => {
-      for (const path of created) rmSync(path, { recursive: true, force: true });
-    });
-    process.once("SIGINT", () => process.exit(130));
-    process.once("SIGTERM", () => process.exit(143));
+// An interrupted process leaves its directory behind. Don't handle signals to
+// prevent that. A handler would let a deployment continue with its next step.
+function removeStale(home: string) {
+  const day = 86_400_000;
+  for (const name of readdirSync(home)) {
+    const path = join(home, name);
+    // Another command can remove its own directory at the same time.
+    const stat = name.startsWith("terroir-") && lstatSync(path, { throwIfNoEntry: false });
+    if (stat && Date.now() - stat.mtimeMs > day) rmSync(path, { recursive: true, force: true });
   }
-  created.add(dir);
-  return dir;
+}
+
+/** Create a work directory. The caller removes it. */
+export function privateDirectory(prefix: string, parent = privateParent()): string {
+  if (basename(parent) === ".terroir") removeStale(parent);
+  return mkdtempSync(join(parent, prefix));
 }

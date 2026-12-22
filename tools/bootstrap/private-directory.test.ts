@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, realpathSync, rmSync, utimesSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { privateDirectory } from "./private-directory.ts";
@@ -28,6 +28,12 @@ test.skipIf(process.platform === "win32")(
         vi.stubEnv("TMPDIR", nested);
         expect(dirname(privateDirectory("c-"))).toBe(join(home, ".terroir"));
       }
+      // Interrupted commands leave directories behind. Never touch a recent one.
+      const [stale, recent] = [privateDirectory("terroir-"), privateDirectory("terroir-")];
+      const past = new Date(Date.now() - 2 * 86_400_000);
+      utimesSync(stale, past, past);
+      privateDirectory("terroir-");
+      expect([existsSync(stale), existsSync(recent)]).toEqual([false, true]);
       vi.stubEnv("HOME", nested);
       expect(() => privateDirectory("d-")).toThrow("Set TMPDIR");
     } finally {
