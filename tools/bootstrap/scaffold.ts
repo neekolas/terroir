@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { isDeepStrictEqual } from "node:util";
 import type { CliStatus } from "../../apps/cli/src/cli-types.ts";
+import { isNewerRelease, isRelease } from "../../packages/domain/src/release.ts";
 import { agentInstructions } from "./agent-instructions.ts";
 import { Halt } from "./probes.ts";
 import { platformArchive, regular, replaceFile, sha256, terraformFiles } from "./refresh.ts";
@@ -185,7 +186,7 @@ function validateRelease(r: ReleaseInfo) {
       "runtimeSha256",
       "modulesSha256",
     ]) &&
-      matches(r.version, /^0\.0\.[1-9]\d{0,14}$/) &&
+      isRelease(r.version) &&
       (r.source === undefined || r.source === "published" || r.source === "checkout") &&
       r.publicKey === null &&
       matches(r.digest, hex) &&
@@ -262,7 +263,7 @@ export function refresh(root: string, release: Release, dryRun: boolean) {
   const next = { installation: old.installation, release, files: hashes(files) };
   const same = isDeepStrictEqual(old.release, release);
   check(
-    same || Number(release.version.slice(4)) > Number(old.release.version.slice(4)),
+    same || isNewerRelease(release.version, old.release.version),
     "Use a newer release. The installed version cannot change in place.",
   );
   const changes: string[] = [];

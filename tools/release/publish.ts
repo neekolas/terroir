@@ -1,8 +1,9 @@
 // Runs on a fresh hosted runner, outside the workspace, with no package scripts.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync, readdirSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 
 const mode = process.argv[2];
@@ -20,10 +21,8 @@ const artifacts: { name: string; file: string; sha256: string }[] = manifest.pac
 assert(artifacts.some((item) => item.name === "@terroir-infra/cli"));
 assert.equal(artifacts.length, new Set(artifacts.map((item) => item.name)).size);
 assert.deepEqual(
-  readdirSync(".")
-    .filter((name) => name.endsWith(".tgz"))
-    .sort(),
-  artifacts.map((item) => item.file).sort(),
+  readdirSync(".").sort(),
+  [...artifacts.map((item) => item.file), "terroir.json"].sort(),
 );
 const todo = [];
 const registry = "https://registry.npmjs.org/";
@@ -56,6 +55,7 @@ for (const { name, file, sha256 } of artifacts) {
   }
 }
 if (mode === "publish") {
+  const cwd = mkdtempSync(join(tmpdir(), "terroir-publish-"));
   for (const file of todo) {
     execFileSync(
       "pnpm",
@@ -66,9 +66,12 @@ if (mode === "publish") {
         "--ignore-scripts",
         "--access",
         "public",
+        // npm would otherwise point `latest` at a prerelease.
+        "--tag",
+        manifest.version.includes("-") ? "next" : "latest",
         "--registry=" + registry,
       ],
-      { stdio: "inherit" },
+      { cwd, stdio: "inherit" },
     );
   }
 }

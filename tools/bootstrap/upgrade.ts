@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseManifest } from "../../apps/oidc-gateway/src/manifest.ts";
+import { isNewerRelease, isRelease } from "../../packages/domain/src/release.ts";
 import { Halt } from "./probes.ts";
 import {
   client,
@@ -102,7 +103,6 @@ function command(options: UpgradeOptions, suffix = "") {
   const cli = options.fromCheckout ? "terroir" : "npx @terroir-infra/cli@" + options.version;
   return cli + " upgrade '" + root + "'" + suffix;
 }
-const release = /^0\.0\.[1-9]\d{0,14}$/;
 const hex = /^[a-f0-9]{64}$/;
 function pinned(options: UpgradeOptions, op: Operation) {
   return (
@@ -326,11 +326,11 @@ async function execute(options: UpgradeOptions, api: Client): Promise<UpgradeRes
     ensure(status.running === options.version, "Check the repaired deployment before resuming.");
     local.save(restored, { core: "deployed" });
   }
-  ensure(release.test(status.running), "Check the running Terroir version before upgrading.");
+  ensure(isRelease(status.running), "Check the running Terroir version before upgrading.");
   if (options.statusOnly)
     return summarize(options, status, status.upgrade ? ["An upgrade is in progress."] : []);
   ensure(
-    Number(options.version.slice(4)) >= Number(status.running.slice(4)),
+    options.version === status.running || isNewerRelease(options.version, status.running),
     "Downgrades are unsupported. Use the installed release or a newer version.",
   );
   if (!status.upgrade && options.resume) {
@@ -458,7 +458,7 @@ async function execute(options: UpgradeOptions, api: Client): Promise<UpgradeRes
 
 export async function upgrade(options: UpgradeOptions): Promise<UpgradeResult> {
   ensure(
-    release.test(options.version) &&
+    isRelease(options.version) &&
       hex.test(options.releaseDigest) &&
       /^ws-[\w-]+$/.test(options.workspaceId),
     "Check the release and bootstrap workspace.",

@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createPublicKey, verify } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { isNewerRelease, isRelease } from "../../packages/domain/src/release.ts";
 import { fileDigest, moduleDigest, runtimeInput } from "../release/inputs.ts";
 import { runtimeArchive, runtimeRoot } from "../release/package-runtime.ts";
 import { installedRelease, sha256 } from "./refresh.ts";
@@ -90,7 +91,7 @@ export function releaseIdentity(): Release {
         throw new Error();
     }
     if (
-      !/^0\.0\.[1-9]\d*$/.test(manifest.version) ||
+      !isRelease(manifest.version) ||
       !/^[a-f0-9]{40}$/.test(manifest.commit) ||
       (legacy || manifest.source === "published"
         ? !/^ghcr\.io\/neekolas\/terroir-runner@sha256:[0-9a-f]{64}$/.test(manifest.runnerImage)
@@ -129,12 +130,7 @@ export function authorizeRelease(root: string, step: string, release: Release) {
     );
   if (step === "status") return;
   if (old.version === release.version && old.digest === release.digest) return;
-  if (
-    step === "upgrade" &&
-    release.publicKey &&
-    /^0\.0\.[1-9]\d*$/.test(old.version) &&
-    BigInt(old.version.slice(4)) < BigInt(release.version.slice(4))
-  )
+  if (step === "upgrade" && release.publicKey && isNewerRelease(release.version, old.version))
     return;
   throw new Halt(
     "Use the installed CLI version for this command or a newer signed version for upgrade.",

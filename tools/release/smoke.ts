@@ -4,14 +4,14 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { releaseVersion } from "./version.ts";
+import { previousVersion, releaseVersion } from "./version.ts";
 
 const version = releaseVersion();
 const output = resolve(process.argv[2]);
 const staging = mkdtempSync(join(tmpdir(), "terroir-release-"));
 const env = { PATH: process.env.PATH, HOME: staging };
-const previous = Number(version.slice(4)) - 1;
-const versions = new Set([version, "0.0.1", ...(previous ? ["0.0." + previous] : [])]);
+const previous = previousVersion(version);
+const versions = new Set([version, ...(previous ? ["0.0.1", previous] : [])]);
 const bin = (from: string) => join(staging, from, "node_modules/.bin/terroir");
 const dist = (from: string) => join(staging, from, "node_modules/@terroir-infra/cli/dist");
 const run = (from: string, ...args: string[]) =>

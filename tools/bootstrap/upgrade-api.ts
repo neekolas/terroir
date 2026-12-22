@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isRelease } from "../../packages/domain/src/release.ts";
 import { Halt } from "./probes.ts";
 
 export type Operation = {
@@ -168,7 +169,7 @@ export function client(options: Connection) {
         op === null ||
           (op &&
             /^upgrade-[a-zA-Z0-9]+$/.test(op.id) &&
-            /^0\.0\.[1-9]\d{0,14}$/.test(op.release) &&
+            isRelease(op.release) &&
             ["draining", "core", "configuring", "verifying", "complete"].includes(op.phase) &&
             (op.runId === null || /^run-[a-zA-Z0-9]+$/.test(op.runId)) &&
             (op.configurationId === null || /^cv-[\w-]+$/.test(op.configurationId)) &&

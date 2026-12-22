@@ -5,7 +5,7 @@ variable "release" {
   nullable = false
 
   validation {
-    condition     = can(regex("^0[.]0[.][1-9][0-9]*$", var.release))
+    condition     = can(regex("^0[.]0[.][1-9][0-9]*(-prerelease-[0-9a-f]{7,40})?$", var.release))
     error_message = "Use the exact Terroir release from local.terroir_version."
   }
 }
