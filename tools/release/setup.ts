@@ -25,7 +25,7 @@ if (!mode || mode === "--help") {
 Preview only. No registry calls.
 pnpm release:setup reserve USER [PACKAGE]   Publish missing names at 0.0.0-bootstrap (public)
 pnpm release:setup trust USER [PACKAGE]     Authorize ${repo} release.yml, environment release
-Add --dry-run to check without writes. Omit PACKAGE for all ${names.length} packages. See docs/release.md before running.`);
+Add --dry-run to check without writes. Omit PACKAGE for all ${names.length} packages. See .agents/skills/publish-release before running.`);
   process.exit(0);
 }
 assert(

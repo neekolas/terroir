@@ -1,0 +1,26 @@
+# Set up publishing once
+
+1. Review what becomes public. All workspace packages under `@terroir-infra` become public, including the CLI, deployment sources, UI, docs, libraries, Terraform modules, migrations and dependency lock. The private root package stays unpublished. The GHCR image includes the runner. Even with a private Git repository, these artifacts expose the repository name and the manifest exposes the commit. GitHub release assets and Actions access follow repository permissions. npm [does not generate provenance for private source repositories](https://docs.npmjs.com/trusted-publishers/).
+2. Protect the GitHub environment `release`. Allow only `main`, require a maintainer review and enable [immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases). The workflow needs GitHub-hosted Linux runners, permission to create tags and releases, and write access to `ghcr.io/neekolas/terroir-runner`. Make the [GHCR package public](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry). If GitHub creates it as private on first push, the anonymous pull check will stop the run before tagging. Review the image, set its visibility and dispatch again.
+3. Sign in to npm with a **personal account** that can create public packages under `@terroir-infra` and manage their publishing settings. Enable two-factor authentication. Use [npm 11.15 or later](https://docs.npmjs.com/cli/v11/commands/npm-trust/) and run these commands from the repository root.
+
+   ```sh
+   npm login --auth-type=web --registry=https://registry.npmjs.org/
+   npm whoami --registry=https://registry.npmjs.org/
+   npm org ls terroir-infra "$(npm whoami --registry=https://registry.npmjs.org/)" --json --registry=https://registry.npmjs.org/
+   pnpm release:setup
+   ```
+
+4. Check the printed username, membership and package names. If membership is empty, switch accounts or join the npm organization. Use the personal username printed by `npm whoami`. Check it before continuing. The commands without `--dry-run` **make public changes**. npm requires the package to exist before it can trust a workflow. The reserve step publishes only a package manifest at `0.0.0-bootstrap` under the `bootstrap` tag for each missing name. It skips existing names and never publishes the version in [VERSION](../../../../VERSION).
+
+   ```sh
+   user="$(npm whoami --registry=https://registry.npmjs.org/)"
+   pnpm release:setup reserve "$user" --dry-run
+   pnpm release:setup reserve "$user"
+   pnpm release:setup trust "$user" --dry-run
+   pnpm release:setup trust "$user"
+   ```
+
+   If the organization already owns the names, skip reservation. Check `npm access list packages terroir-infra` for the authenticated inventory. Newly reserved packages can return 404 on public metadata requests. The setup script recognizes the bootstrap tag and [npm’s staging placeholder](https://docs.npmjs.com/staged-publishing/). It skips packages with existing publishers. Review those settings separately.
+
+   Check each [trusted publisher](https://docs.npmjs.com/trusted-publishers/) prompt for `neekolas/terroir`, workflow `release.yml`, environment `release` and direct publish permission. To finish an interrupted setup, append one package name to either command, for example `pnpm release:setup trust "$user" @terroir-infra/cli`. Inspect existing settings with `npm trust list @terroir-infra/cli`. Keep npm tokens and customer cloud credentials out of GitHub.

@@ -2,7 +2,7 @@
 
 One [`VERSION`](../../VERSION) pins the npm CLI, Terraform modules, both Workers and the runner image. One organization owner runs `terroir upgrade`, which deploys the core first and then runs one approved bootstrap apply against the new API. The backend and state stay in place throughout.
 
-This chapter covers the design. Use the [upgrade runbook](../../apps/docs/src/content/docs/operations/upgrade.md) to operate an installation and the [publishing guide](../release.md) to publish.
+This chapter covers the design. Use the [upgrade runbook](../../apps/docs/src/content/docs/operations/upgrade.md) to operate an installation and the [publishing guide](../../.agents/skills/publish-release/SKILL.md) to publish.
 
 ## Publish
 

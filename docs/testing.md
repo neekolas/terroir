@@ -13,7 +13,12 @@ Test at the cheapest boundary that can expose the failure. Local suites prove pr
 | `pnpm integration node tests/cli/check.ts login` | Stock CLI login. Use `local` or `remote` for the two execution modes. |
 | `pnpm build` | Production bundles for the web app, Actions, Workers and documentation |
 
-[GitHub Actions](../.github/workflows/test.yml) runs `pnpm test` on pull requests that are not drafts, with read-only access and no secrets. Run the other commands locally when a change affects them.
+[GitHub Actions](../.github/workflows/test.yml) runs `pnpm lint` and `pnpm test` on pull requests that are not drafts, with read-only access and no secrets. Run the other commands locally when a change affects them.
+
+These procedures are written as agent skills, and people can follow them too:
+
+- [Verify a change in the running app](../.agents/skills/verify/SKILL.md), with [local lanes](../.agents/skills/verify/references/local-lanes.md) and [hosted checks](../.agents/skills/verify/references/hosted-checks.md)
+- [Run the upstream suites](../.agents/skills/run-upstream-suites/SKILL.md)
 
 ## Adding a test
 
@@ -27,34 +32,6 @@ A permanent test must:
 - have an oracle independent of the implementation, a bounded runtime and deterministic isolation.
 
 Leave out snapshots of implementation details, mock-call counts, broad happy-path matrices and tests that still pass when the feature is disabled. There is no coverage target. Drop a local case when an upstream fixture covers the same risk.
-
-## Local lanes
-
-[`tools/lane.ts`](../tools/lane.ts) runs `pnpm dev` and `pnpm integration` in an isolated lane. It leases a block of loopback ports, exports them as `TERROIR_*_PORT` and creates private scratch space at `TERROIR_TMP` under `.terroir/`. On exit it stops the process group, removes the scratch directory and releases the ports.
-
-- Run one stack per checkout. Use a separate worktree or copy for each concurrent stack.
-- Read ports from the environment. Never kill the process that holds a port. Start a new lane.
-- Run one interactive `terraform login` at a time, because its callback ports come from discovery.
-- Give each fixture its own subdirectory for `HOME`, `TF_DATA_DIR` and plugin caches. Save evidence elsewhere before exit.
-- A command that starts its own session must clean it up.
-
-The launcher removes common cloud and Terraform variables. It is **not a security sandbox**. Credential files, login profiles and the network stay reachable, and local providers run directly on the host. Use trusted fixtures and synthetic state.
-
-## Upstream suites
-
-Upstream tests are the strongest evidence of client compatibility. Run them by hand when qualifying a client version or changing a wire response. Start from the [client contract](architecture/12-terraform-client-contract.md), which also lists the assertions known to conflict with Terroir.
-
-| Source | Setup |
-| --- | --- |
-| [go-tfe v1.112.0](https://github.com/hashicorp/go-tfe/tree/v1.112.0) | Root package. Set `TFE_ADDRESS`, `TFE_HOSTNAME`, `TFE_TOKEN` and `ENABLE_TFE=1`. |
-| [hashicorp/tfe provider v0.84.0](https://github.com/hashicorp/terraform-provider-tfe/tree/v0.84.0/internal/provider) | Set `TF_ACC=1`, `TFE_HOSTNAME` and `TFE_TOKEN`. Select the resources in the [provider inventory](architecture/07-bootstrap-and-terraform-module.md#3-official-hashicorptfe-provider-inventory). |
-| [Terraform v1.17.3 cloud E2E](https://github.com/hashicorp/terraform/tree/v1.17.3/internal/cloud/e2e) | Set `TF_ACC=1`, `TFE_HOSTNAME` and `TFE_TOKEN`. The harness builds Terraform and its [helpers](https://github.com/hashicorp/terraform/blob/v1.17.3/internal/cloud/e2e/helper_test.go) manage organizations, so provisioning needs adapting. Exercise the signed release binary separately. |
-| [Terraform state fixtures](https://github.com/hashicorp/terraform/tree/v1.17.3/internal/states/statefile/testdata), [Wycheproof](https://github.com/C2SP/wycheproof/tree/main/testvectors_v1) and [X-Wing vectors](https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/) | State edge cases and cryptographic vectors. Verify the same envelope in the Worker and in the offline CLI. Never generate expected bytes with the code under test. |
-
-1. Use a disposable pinned checkout and a disposable installation. Check the target origin first. Never point an upstream test at a real organization.
-2. List test names with `go test -list '^Test' <package>`. Select them with an anchored pattern, such as `go test -json -count=1 -parallel=1 -timeout=30m -run '^(TestProjectsList|TestWorkspacesLock)$' .`.
-3. Prefer unmodified cases. Where setup assumes several organizations, adapt **only** provisioning, reset and fixture discovery. Leave client calls and assertions intact. An edited assertion is no longer upstream evidence.
-4. Count unmodified, adapted, excluded, skipped and failed cases separately. An empty selection, or a parent that passes while required children skip, is a failure. Include negative controls such as a wrong host and a revoked token.
 
 ## Property and fault models
 
@@ -73,7 +50,3 @@ Keep a minimized counterexample only when it adds lasting coverage.
 Measure a release candidate with **100 workspaces, 10 simultaneous viewers, 5 parallel plans in distinct workspaces and a 50,000-line log**, plus state push and pull at 1 and 16 MiB. Use synthetic state and deterministic output. Record cold samples separately, take at least three comparable warm rounds and keep failed samples.
 
 There is no latency gate. Wrong results, missing lines, leaked access, overlapping mutations and hangs are failures. The [performance page](../apps/docs/src/content/docs/reference/performance.md) holds published measurements.
-
-## Hosted checks
-
-Access, native SSE-C, containers, deployed Workflows, GitHub OIDC and cloud exchanges need a real deployment. Run these checks by hand against a disposable, isolated installation with synthetic data and its own buckets, database and hostname. Use dedicated cloud accounts for AWS and Google Cloud. Afterwards remove the resources and revoke the credentials. A passing local mock never stands in for a hosted result.

@@ -2,7 +2,7 @@
 
 Terroir serves the unmodified Terraform CLI and the `hashicorp/tfe` provider, so their observable behavior is part of its API contract. This chapter records what those clients send and how Terroir answers. [Chapter 03](03-tfc-api-and-webhooks.md) covers the API itself.
 
-Links point to the pinned clients: [Terraform 1.17.3](https://github.com/hashicorp/terraform/blob/v1.17.3/go.mod) and [tfe 0.84.0](https://github.com/hashicorp/terraform-provider-tfe/blob/v0.84.0/go.mod). Both use go-tfe **v1.112.0** and also depend on go-tfe v2, so testing the latest SDK alone misses them. When you qualify a new client version, recheck its transitive go-tfe version and each linked behavior, then run the [upstream suites](../testing.md#upstream-suites).
+Links point to the pinned clients: [Terraform 1.17.3](https://github.com/hashicorp/terraform/blob/v1.17.3/go.mod) and [tfe 0.84.0](https://github.com/hashicorp/terraform-provider-tfe/blob/v0.84.0/go.mod). Both use go-tfe **v1.112.0** and also depend on go-tfe v2, so testing the latest SDK alone misses them. When you qualify a new client version, recheck its transitive go-tfe version and each linked behavior, then run the [upstream suites](../../.agents/skills/run-upstream-suites/SKILL.md).
 
 ## Login, startup and selection
 

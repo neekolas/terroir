@@ -37,7 +37,7 @@ The [bootstrap root](../../tools/bootstrap/scaffold-template.ts) pins Terraform 
 
 [The lane launcher](../../tools/lane.ts) reserves one loopback port, checks six adjacent ports and creates private scratch space under `.terroir/`. [The local driver](../../tools/local.ts) supplies TLS, a test Access issuer, a local runner and migrations against that lane's state. Use `APP_ORIGIN` for clients. `TERROIR_WEB_PORT` serves the test issuer and `TERROIR_GATEWAY_PORT` serves the local runner. Use one stack per checkout. Serialize interactive Terraform login because its callback ports come from discovery.
 
-The launcher filters common environment credentials. Local providers still run directly on the host with filesystem and network access. Use trusted fixtures, synthetic state and disposable homes. See [local lanes](../testing.md#local-lanes) for isolation and cleanup.
+The launcher filters common environment credentials. Local providers still run directly on the host with filesystem and network access. Use trusted fixtures, synthetic state and disposable homes. See [local lanes](../../.agents/skills/verify/references/local-lanes.md) for isolation and cleanup.
 
 ## Worker configuration and generated output
 
@@ -58,7 +58,7 @@ The plugin generates per-app `.cloudflare/types/index.d.ts` and build output und
 
 Production attaches the `runner` image to RunnerDO using `schedulingPolicy: "durable-object"`. RunnerDO uses a separate address for each run and phase. The [attempt reducer](../../packages/runner-port/src/attempt.ts) records dispatch before sending the command. On a lost response, inspect that receipt. A second apply could repeat a real infrastructure change.
 
-Development and test mode use a loopback HTTPS origin, local key material, a local runner and [encrypted R2 emulation](../../apps/control-plane/src/artifacts.ts). These modes omit the production container and gateway binding. A passing local run cannot verify native SSE-C, container scheduling, Access policy or live cloud exchanges. Those need [hosted checks](../testing.md#hosted-checks).
+Development and test mode use a loopback HTTPS origin, local key material, a local runner and [encrypted R2 emulation](../../apps/control-plane/src/artifacts.ts). These modes omit the production container and gateway binding. A passing local run cannot verify native SSE-C, container scheduling, Access policy or live cloud exchanges. Those need [hosted checks](../../.agents/skills/verify/references/hosted-checks.md).
 
 ### Private gateway
 
