@@ -63,6 +63,8 @@ The access list shows grants at the selected target. Rights add up across projec
 | `maintain` (project) | Also change settings and create workspaces |
 | `admin` | Manage access and administer the target |
 
+A project grant can only give permissions that you have yourself, on the project and on each of its workspaces. For example, a team with the custom permission **Team access: manage** cannot make itself or another team project admin. A team that only has the organization permission to manage projects cannot create project grants, because every grant includes access to workspaces. The owner and organization admins can give any grant.
+
 ### Who can write state directly
 
 Runs save state themselves. In a workspace with remote execution, only organization admins and the owner can write it any other way. This covers `terraform import`, `terraform state mv`, `terraform state rm`, `terraform state push` and moving existing state into the workspace. Others can use [`import`, `moved` and `removed` blocks](https://developer.hashicorp.com/terraform/language/import) in a reviewed run.
@@ -79,6 +81,8 @@ Configure [GitHub callers](/runs/github/) separately from team membership.
 
 The organization starts with **Default Project** and remote execution. Create a project in **Permissions → Projects** or use the default. In **Workspaces → New workspace**, choose the project and set the working directory relative to the uploaded root, such as `api/dev`. Execution can inherit from the project, then the organization. Ordinary workspaces allow speculative and destroy plans by default. Automatic applies and output sharing start off.
 
-To move a workspace you manage in the UI, open **Settings → Edit settings**, change **Project** and select **Save changes**. The form requires workspace settings access and move rights in both projects. Workspace admin alone is insufficient. If the workspace changed during editing, reload and compare the current settings before saving again.
+To move a workspace you manage in the UI, open **Settings → Edit settings**, change **Project** and select **Save changes**. You need `admin` on both projects. Workspace admin alone is insufficient, and so is the `move` permission of a custom project grant. A team whose access to the workspace is limited by an override cannot move it. If the workspace changed during editing, reload and compare the current settings before saving again.
 
-The workspace keeps its ID. Recheck inherited execution, team grants, [variables and output sharing](/workspaces/variables/), project restrictions on GitHub callers and [cloud credentials](/runs/credentials/). Moving drops direct attachments to sets owned by the old project. A producer sharing with its project now shares with the new project.
+A move cancels the pending runs of the workspace: queued runs, running plans and plans that wait for approval. A saved plan can take up to an hour to show as canceled, but it can no longer be applied. While an apply is running, or after an interrupted apply that is not confirmed as stopped, the move is refused. Settle the apply and move the workspace then. If `platform-bootstrap` makes the move, start its apply when the workspace is idle, because a refused move fails the bootstrap apply.
+
+The workspace keeps its ID, schedule, run triggers and direct team grants, and these stay active in the new project. Recheck them together with inherited execution, [variables and output sharing](/workspaces/variables/) and [cloud credentials](/runs/credentials/). [GitHub callers](/runs/github/) of the workspace are deleted, so the owner must add them again for the new project. If Terraform manages a caller, the next bootstrap run proposes to create it again. Moving drops direct attachments to sets owned by the old project. A producer sharing with its project now shares with the new project.

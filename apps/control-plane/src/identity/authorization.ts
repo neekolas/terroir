@@ -1,4 +1,11 @@
-import { admin, ciPermissions, resolve, type Team, type Capability } from "@terroir-infra/rbac";
+import {
+  admin,
+  ciPermissions,
+  grantPermissions,
+  resolve,
+  type Team,
+  type Capability,
+} from "@terroir-infra/rbac";
 import { fail, type Env, type Ctx, type Principal, type Row } from "../platform";
 import { db, revalidate } from "./credentials";
 
@@ -225,6 +232,34 @@ export async function canEverywhere(
 export async function canContinue(env: Env, p: Principal, action: Capability, workspaceId: string) {
   return effective(await load(env, p, workspaceId, undefined, false, true), workspaceId).has(
     action,
+  );
+}
+// A project grant reaches the project, each ordinary workspace in it and every
+// workspace added later. Compare what it adds in all three places, because an
+// override can leave the caller with fewer rights on a single workspace.
+export async function canGrantProject(
+  env: Env,
+  p: Principal,
+  projectId: string,
+  next: Row,
+  previous: Row | null,
+) {
+  const grants = await load(env, p, undefined, undefined, true);
+  if (!grants) return false;
+  const held = effective(grants, undefined, projectId);
+  // Bootstrap applies carry the owner's approval but not the run and state rights.
+  if (held.has("owner")) return true;
+  const covers = (permitted: Set<Capability>, projectOnly: boolean) => {
+    const prior = new Set(previous ? grantPermissions(previous, projectOnly) : []);
+    return grantPermissions(next, projectOnly).every((c) => prior.has(c) || permitted.has(c));
+  };
+  const added = { id: "ws-added-later", project_id: projectId, bootstrap: 0 };
+  grants.workspaces.set(added.id, added);
+  return (
+    covers(held, true) &&
+    [...grants.workspaces.values()]
+      .filter((w) => w.project_id === projectId && !w.bootstrap)
+      .every((w) => covers(effective(grants, w.id), false))
   );
 }
 export async function requirePermission(

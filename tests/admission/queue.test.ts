@@ -14,7 +14,12 @@ import {
   acceptConfiguration,
   writeConfiguration,
 } from "../../apps/control-plane/src/runs/configuration-store";
-import { sha256, systemRunId, type RunRecord } from "../../apps/control-plane/src/runs/model";
+import {
+  authorizeExecutor,
+  sha256,
+  systemRunId,
+  type RunRecord,
+} from "../../apps/control-plane/src/runs/model";
 import { indexReference, references } from "../../apps/control-plane/src/runs/references";
 import type { Phase } from "../../apps/control-plane/src/state/admission";
 import { WorkspaceDO } from "../../apps/control-plane/src/state/actor";
@@ -722,6 +727,112 @@ test("a deferred apply keeps its approval across restart and resumes under the s
   assert.equal(replay.snapshot()?.status, "applied");
   assert.equal(replay.snapshot()?.apply.result?.resourceAdditions, 1);
   assert.equal(q.deploymentBlocker(), null);
+});
+
+// Owner: execution. A move must reach work that the queue no longer lists, and
+// it must never interrupt an apply that can already have changed something.
+test("a run stops when its workspace moves, unless its apply has started", async () => {
+  const move = (db: DatabaseSync) =>
+    db.exec(`INSERT INTO projects(id,name) VALUES('other','Other');
+      UPDATE workspaces SET project_id='other',revision=revision+1`);
+  const settle = async (actor: RunDO) => {
+    for (let i = 0; i < 4 && !actor.snapshot()?.published; i++) await actor.alarm();
+    const r = actor.snapshot();
+    assert.equal(r?.status, "canceled");
+    assert.match(r?.decisions?.at(-1)?.reason ?? "", /moved/);
+  };
+  {
+    // The move happens between the queue grant and the start of the plan. The
+    // requester is an organization admin, so their rights do not change with it.
+    using db = new DatabaseSync(":memory:");
+    const executed: unknown[] = [];
+    const { ctx, env, run, q, jobs } = await runHost(db, {
+      RUNNERS: { getByName: () => ({ execute: async (spec: unknown) => executed.push(spec) }) },
+    });
+    const actor = new RunDO(ctx, env);
+    await actor.start(run);
+    await actor.alarm();
+    move(db);
+    await actor.execute(jobs.shift()!);
+    await settle(actor);
+    assert.deepEqual(executed, []);
+    assert.equal(q.busy(), false);
+  }
+  {
+    // The cancellation can meet a run that the new project already queued.
+    using db = new DatabaseSync(":memory:");
+    const { ctx, env, run, approver } = await runHost(db);
+    move(db);
+    const actor = new RunDO(ctx, env);
+    await actor.start({ ...run, projectId: "other" });
+    await actor.cancelMoved(approver, true);
+    assert.equal(actor.snapshot()?.stop, undefined);
+  }
+  {
+    // A running plan loses its access with the move, before it has stopped.
+    using db = new DatabaseSync(":memory:");
+    let token = "";
+    const { ctx, env, run, jobs, q } = await runHost(db, {
+      RUNNERS: {
+        getByName: () => ({
+          async execute(spec: PhaseSpec) {
+            token = spec.token;
+          },
+          inspect: async () => null,
+        }),
+      },
+    });
+    const id = "run-" + "a".repeat(16);
+    const actor = new RunDO(ctx, env);
+    Object.assign(env, { RUNS: { getByName: () => actor } });
+    await actor.start({ ...run, id });
+    await actor.alarm();
+    await actor.execute(jobs.shift()!);
+    assert.equal((await authorizeExecutor(env, token))?.runId, id);
+    assert.equal(q.applying(), false);
+    move(db);
+    assert.equal(await authorizeExecutor(env, token), null);
+  }
+  {
+    using db = new DatabaseSync(":memory:");
+    const { ctx, env, q, accepted } = await loseTransfer(db);
+    const actor = new RunDO(ctx, env);
+    await actor.alarm();
+    assert.equal(actor.snapshot()?.status, "planned");
+    move(db);
+    await actor.alarm();
+    await settle(actor);
+    assert.deepEqual(accepted, []);
+    assert.equal(q.busy(), false);
+  }
+  {
+    using db = new DatabaseSync(":memory:");
+    const { ctx, env, q, approver, jobs, finish } = await loseTransfer(db);
+    const actor = new RunDO(ctx, env);
+    await actor.alarm();
+    assert.equal(q.applying(), false);
+    assert(await actor.confirm(approver));
+    await actor.alarm();
+    await actor.execute(jobs.shift()!);
+    assert.equal(q.applying(), true);
+    await actor.cancelMoved(approver);
+    assert.equal(actor.snapshot()?.stop, undefined);
+    finish();
+    await actor.alarm();
+    await actor.alarm();
+    assert.equal(actor.snapshot()?.status, "applied");
+    assert.equal(q.applying(), false);
+    // An apply that may still be running keeps the workspace in its project.
+    const { run, apply } = job();
+    await q.admit(run, "apply", apply);
+    await q.dispatch(run, "apply", apply, null, "token", 0);
+    q.close(run, "apply", apply);
+    assert.equal(q.applying(), true);
+    q.release(run, "apply", apply, true);
+    assert.equal(q.applying(), true);
+    q.markStopped(apply);
+    assert.equal(q.applying(), false);
+  }
 });
 
 // Owner: state. A stalled upload must neither block a newer checkpoint from
