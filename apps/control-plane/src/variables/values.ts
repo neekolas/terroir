@@ -87,6 +87,13 @@ async function patch(
     fail(422, "Variable value exceeds 256 KiB");
   const preserve = existing?.sensitive && attrs.value === undefined;
   if (preserve && !sensitive) fail(422, "Supply a new value to remove sensitivity");
+  // The key, category and HCL setting decide where Terraform puts a value.
+  // Whoever changes them must know the secret, not only hold write access.
+  if (preserve && (key !== existing.key || category !== existing.category || hcl !== existing.hcl))
+    fail(
+      422,
+      "Supply a new value to change the key, category or HCL setting of a sensitive variable",
+    );
   const ciphertext = preserve
     ? existing.ciphertext
     : sensitive
