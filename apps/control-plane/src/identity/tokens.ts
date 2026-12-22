@@ -1,7 +1,7 @@
 import { mediaType } from "@terroir-infra/tfe-protocol";
 import { fail, json, type App, type Ctx, type Principal } from "../platform";
 import { body, checkOrg, list, now, object, string } from "./common";
-import { newToken, revalidate, type Token } from "./credentials";
+import { activeUser, newToken, revalidate, type Token } from "./credentials";
 import { requirePermission } from "./authorization";
 
 // A bearer token alone cannot fetch static assets behind Access.
@@ -65,17 +65,27 @@ function resource(t: TokenInfo, raw?: string) {
     },
   };
 }
+// Access cannot end a token, and the owner cannot be removed as a member. Let a
+// signed-in admin list and revoke, so that access can end without the owner.
+async function adminMayRevoke(c: Ctx, kind: Token["kind"], subject: string) {
+  if (c.req.method === "POST") return false;
+  const p = await revalidate(c.env, c.var.principal);
+  if (p?.kind !== "user" || p.tokenId || p.orgRole !== "admin") return false;
+  return kind !== "user" || !!(await activeUser(c.env, subject))?.owner;
+}
 async function authorize(c: Ctx, kind: Token["kind"], subject: string) {
   if (kind === "user") {
     const p = await revalidate(c.env, c.var.principal);
     if (!p) fail(403, "Session is no longer active");
     if (p.kind === "user" && p.id === subject && (!p.tokenId || c.req.method !== "POST")) return;
     if (p.kind === "user" && p.owner && c.req.method === "DELETE") return;
+    if (await adminMayRevoke(c, kind, subject)) return;
     fail(403, "Manage your own tokens from a browser session");
   }
   if (!["team", "organization"].includes(kind)) fail(403, "Token is not user-managed");
   if (c.var.principal.kind === "management" && ["GET", "HEAD"].includes(c.req.method))
     return requirePermission(c, "read");
+  if (await adminMayRevoke(c, kind, subject)) return;
   await requirePermission(c, "tokens");
 }
 

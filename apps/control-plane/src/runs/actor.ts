@@ -26,9 +26,11 @@ import { LogSockets } from "./log-socket";
 import {
   acceptsCaller,
   automationApprovalCurrent,
+  coversConfiguration,
   indexReference,
   movedAway,
   sha256,
+  surrenderAutomaticApproval,
   terminal,
   transition,
   tryTransition,
@@ -418,12 +420,13 @@ export class RunDO extends DurableObject<Env> {
       const store = workspace(this.env, r.workspaceId);
       const timeoutMinutes = r[phase].timeoutMinutes;
       // A queued run cannot carry automatic approval across schedule
-      // revisions or a change to its trigger destination.
+      // revisions, a change to its trigger destination or a partial apply.
       if (!(await automationApprovalCurrent(this.env, r))) {
         if (phase === "apply") {
           this.fail("Automatic approval changed. Queue a fresh plan for manual approval.");
           return;
         }
+        await surrenderAutomaticApproval(this.env, r);
         const queued = this.activePreparation(job);
         if (!queued) return;
         queued.autoApply = false;
@@ -700,6 +703,7 @@ export class RunDO extends DurableObject<Env> {
           ordinal: r.config.ordinal,
           runId: r.id,
           receiptId: receipt.id,
+          complete: coversConfiguration(r),
         });
         // Persist this checkpoint before release. Completion replay must never
         // replace the configuration of a newer writer.
@@ -712,6 +716,7 @@ export class RunDO extends DurableObject<Env> {
     }
     // Recheck after the plan and lease transfer, before automatic confirmation.
     const approvalCurrent = phase !== "plan" || (await automationApprovalCurrent(this.env, r));
+    if (!approvalCurrent) await surrenderAutomaticApproval(this.env, r);
     const fresh = this.current();
     if (fresh.stop) {
       await this.wake();

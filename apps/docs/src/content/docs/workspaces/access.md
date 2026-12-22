@@ -46,6 +46,15 @@ Only the owner can use **Change role** to promote an active member to organizati
 
 For offboarding, the owner can choose **Permissions → Members → Remove**. This disables sign-in, removes team memberships and revokes the member's user tokens. Returning users need a new invitation.
 
+The owner cannot be removed. If the owner leaves:
+
+1. Block their sign-in at the identity provider.
+2. End their open session. In Cloudflare Zero Trust, [revoke the user's sessions](https://developers.cloudflare.com/cloudflare-one/access-controls/access-settings/session-management/), or wait until the [eight-hour session](/reference/trust/) has expired. An open session can still create tokens.
+3. Have an organization admin sign in to the dashboard and open **API tokens**. Select **Owner** and revoke every token.
+4. Revoke the organization token and any team token the owner may have a copy of. Reload each list to confirm it is empty.
+
+An admin can revoke these tokens but cannot create replacements.
+
 ## Grant access to runs only
 
 1. In **Permissions → Teams**, create a **New team** named `reviewers`.
@@ -53,7 +62,7 @@ For offboarding, the owner can choose **Permissions → Members → Remove**. Th
 3. Choose `custom`. Set **Runs** to `read`, **State** and **Variables** to `none` and leave **Lock workspaces** off. The `read-outputs` state setting would include sensitive outputs.
 4. Review logs for sensitive content, then add members to `reviewers`. Check their other grants before relying on this restriction.
 
-The access list shows grants at the selected target. Rights add up across project grants, workspace grants, organization privileges and teams. **Override this team’s project permissions** drops only this team's inherited project grant on this workspace. The team can then no longer change project variable sets that reach this workspace, unless it has variable write access here. Values it saved earlier stay in place, so review **Effective variables** after you add an override. **Revoke** removes one grant.
+The access list shows grants at the selected target. Teams with organization-wide rights, such as **Manages all workspaces**, appear above it and in **Permissions → Teams**. Rights add up across project grants, workspace grants, organization privileges and teams. **Override this team’s project permissions** drops only this team's inherited project grant on this workspace. The team can then no longer change project variable sets that reach this workspace, unless it has variable write access here. Values it saved earlier stay in place, so review **Effective variables** after you add an override. **Revoke** removes one grant.
 
 Saving a grant with **Override this team’s project permissions** needs permission to manage team access on the project as well as `admin` on the workspace. A workspace admin alone cannot use it to limit the admins of the project, but can remove an override or the whole grant.
 
