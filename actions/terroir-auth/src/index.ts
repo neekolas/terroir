@@ -1,4 +1,4 @@
-import { exchange, settings, type Permission } from "../../shared/src/client.ts";
+import { exchange, requireLatest, settings, type Permission } from "../../shared/src/client.ts";
 import { execute, flag, input, output, requireThat } from "../../shared/src/github.ts";
 
 execute(async () => {
@@ -10,6 +10,10 @@ execute(async () => {
     !exportToken || !config.hostname.includes(":"),
     "Terraform token export requires a DNS hostname without a port",
   );
+  await requireLatest(config, {
+    deadline: Date.now() + 30_000,
+    signal: AbortSignal.timeout(30_000),
+  });
   const grant = await exchange(config);
   output("token", grant.token);
   output("token-id", grant.token_id);
