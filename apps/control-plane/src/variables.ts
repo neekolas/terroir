@@ -107,11 +107,11 @@ async function effective(c: Ctx) {
 }
 
 // An environment variable configures Terraform and its providers themselves,
-// down to the servers they talk to and the programs they start. It has the
-// reach of plan code, so writing one takes the right to run such code.
+// down to the servers they talk to and the programs they start. Changing one
+// takes the right to run code in the workspace.
 async function authorizeEnvironment(c: Ctx, scope: string) {
   const setId = c.req.param("setId");
-  if (setId) return requirePlanReach(c, await getSet(c, setId, true));
+  if (setId) return requirePlanReach(c, [await getSet(c, setId, true)]);
   // Bootstrap management writes variables but never starts runs.
   if (await can(c.env, c.var.principal, "owner", scope)) return;
   await requirePermission(c, "plan", scope);

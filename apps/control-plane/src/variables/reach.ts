@@ -23,7 +23,7 @@ export async function requireReach(c: Ctx, assignments: Assigned[], action: Perm
 
 // Environment variables need the right to plan wherever they arrive. Bootstrap
 // management writes variables for the owner but never starts runs.
-export async function requirePlanReach(c: Ctx, assigned: Assigned) {
+export async function requirePlanReach(c: Ctx, assignments: Assigned[]) {
   if (await can(c.env, c.var.principal, "owner")) return;
-  await requireReach(c, [assigned], "plan");
+  await requireReach(c, assignments, "plan");
 }

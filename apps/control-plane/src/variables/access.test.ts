@@ -193,7 +193,8 @@ test("an environment variable needs the right to plan wherever it arrives", asyn
   const saved = `${prod}/${(await call("editors", "POST", prod, input("a"))).data.id}`;
   expect(await status("editors", "PATCH", saved, variable({ category: "env" }))).toBe(403);
   const { id } = (await call("admins", "POST", prod, env("A"))).data;
-  expect(await status("editors", "PATCH", `${prod}/${id}`, variable({ value: "y" }))).toBe(403);
+  const shadow = `${prod}/${id}`;
+  expect(await status("editors", "PATCH", shadow, variable({ value: "y" }))).toBe(403);
 
   const workspace = (name: string) => [{ type: "workspaces", id: "ws-" + name }];
   const create = (caller: string, name: string, data: object[]) =>
@@ -214,6 +215,14 @@ test("an environment variable needs the right to plan wherever it arrives", asyn
   expect(await status("admins", "POST", attach, workspace("prod"))).toBe(204);
   expect(await status("editors", "POST", vars, env("B"))).toBe(403);
   expect(await status("editors", "POST", vars, input("b"))).toBe(201);
-  // Removing a destination gives it no new value.
-  expect(await status("editors", "DELETE", attach, workspace("prod"))).toBe(204);
+
+  // Each of these would change which stored value production gets.
+  const description = { type: "varsets", attributes: { description: "d" } };
+  expect(await status("editors", "PATCH", set, description)).toBe(200);
+  const priority = { type: "varsets", attributes: { priority: true } };
+  expect(await status("editors", "PATCH", set, priority)).toBe(403);
+  expect(await status("editors", "PATCH", shadow, variable({ category: "terraform" }))).toBe(403);
+  expect(await status("editors", "DELETE", shadow)).toBe(403);
+  expect(await status("editors", "DELETE", attach, workspace("prod"))).toBe(403);
+  expect(await status("editors", "DELETE", set)).toBe(403);
 });
