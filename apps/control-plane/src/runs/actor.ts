@@ -16,7 +16,7 @@ import { onRunComplete } from "../automation";
 import { audit } from "../events";
 import { issueManagement, revokeManagement } from "../identity";
 import type { Admission } from "../identity/credentials";
-import { planArtifacts, runner } from "../runner";
+import { planArtifacts, publishedPlan, runner } from "../runner";
 import { resolveVariables } from "../variables";
 import { workspace, run, type Env, type Principal } from "../platform";
 import { moveReason } from "../directory/moves";
@@ -481,6 +481,7 @@ export class RunDO extends DurableObject<Env> {
       const bound = dispatch[phase].dispatch;
       if (bound.stage !== "bound" || !advanceDispatch(dispatch[phase], "send")) return;
       this.save(dispatch);
+      const saved = r.plan.result?.savedPlan;
       const result = await runner(this.env, runId, phase).execute({
         boundAt: bound.startedAt,
         protectedLogs: policy.protectedLogs,
@@ -498,7 +499,7 @@ export class RunDO extends DurableObject<Env> {
         workingDirectory: r.workingDirectory,
         configKey: r.config.configKey,
         configDigest: r.config.digest!,
-        savedPlan: phase === "apply" ? r.plan.result?.savedPlan : undefined,
+        savedPlan: phase === "apply" && saved ? publishedPlan(r, saved) : undefined,
       });
       // A null result means the runner accepted the job. Reconcile the
       // receipt by alarm, without holding the Workflow RPC open for hours.

@@ -613,7 +613,15 @@ async function loseTransfer(db: DatabaseSync, policy?: "scheduled" | "auto-apply
   let finished = false;
   const receiver = {
     async execute({ runId, phase, token, receiptId, savedPlan: approved }: PhaseSpec) {
-      if (phase === "plan") return { ...result, savedPlan };
+      if (phase === "plan") {
+        // Only the digests of a runner result count. Its object names do not.
+        const other = {
+          planKey: "runs/ws-other/plan",
+          planJsonKey: "logs/other",
+          lockKey: "other",
+        };
+        return { ...result, savedPlan: { ...savedPlan, ...other } };
+      }
       const fence = q.executor(runId, await sha256(token))?.receiptId;
       accepted.push({ receiptId, fence, savedPlan: approved });
       throw new Error("Runner accepted the command but the reply was lost");
