@@ -36,6 +36,8 @@ function host() {
   grant.run("g1", "admins", "prj-p", null, JSON.stringify({ access: "admin" }));
   const sets = { "project-access": { "variable-sets": "write" }, "workspace-access": {} };
   grant.run("g2", "editors", "prj-p", null, JSON.stringify({ access: "custom", ...sets }));
+  const prod = { access: "custom", runs: "read", variables: "write" };
+  grant.run("g4", "editors", null, "ws-prod", JSON.stringify(prod));
   grant.run("g3", "editors", null, "ws-own", JSON.stringify({ access: "write" }));
   const session = {
     prepare(sql: string) {
@@ -145,7 +147,6 @@ test("only a project admin can extend a set with secrets to another workspace", 
     relationships: { workspaces: { data: workspaces } },
   });
   expect((await call("editors", "POST", path + attach, own)).status).toBe(403);
-  // A full replacement also needs variable rights on production.
   expect((await call("editors", "PATCH", path, replace(both))).status).toBe(403);
   expect((await call("admins", "POST", path + attach, own)).status).toBe(204);
   expect((await call("editors", "POST", path + attach, own)).status).toBe(204);

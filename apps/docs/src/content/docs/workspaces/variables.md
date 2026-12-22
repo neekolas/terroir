@@ -31,12 +31,12 @@ Terroir resolves each category and key separately. The first matching row wins.
 
 Ties within an attachment level go to the first set by name, then ID, in byte order. **Effective variables** shows saved inputs before per-run overrides. If the variable configuration changes after planning, create a new plan.
 
-Choose the set owner at creation. Only the organization owner manages organization sets. A project-owned set stays in its project. Attaching a set requires write access to the set. On the target, you need project admin for a project attachment or variable write access for a workspace attachment. If a project-owned set contains sensitive variables, attaching it to another workspace also requires project admin, because plans in that workspace can read them.
+Choose the set owner at creation. Only the organization owner manages organization sets. A project-owned set stays in its project. Attaching a set requires write access to the set. On the target, you need project admin for a project attachment or variable write access for a workspace attachment. If a project-owned set contains sensitive variables, attaching it to another workspace also requires project admin, because plans in that workspace can read them. Before you add a secret to a set, check its attachments. Every workspace already attached receives it.
 
 **Apply to all workspaces** includes `platform-bootstrap`. Keep application inputs scoped to their projects.
 
 :::caution[Who can read a secret]
-**Sensitive · write only** hides a saved value in the UI and variable API. Anyone who can run arbitrary plan code can still read it. Leave the value blank when editing to preserve a secret. Supply a value to rotate it, remove sensitivity or change its key, category or HCL setting.
+**Sensitive · write only** hides a saved value in the UI and variable API. Anyone who can run arbitrary plan code can still read it. Leave the value blank when editing to preserve a secret. Supply a value to rotate it, remove sensitivity or change its key, category or HCL setting. If Terraform manages the variable and you change only `hcl`, run `terraform apply -replace=<address>`.
 :::
 
 ## Share outputs from core-network with api-dev

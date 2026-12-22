@@ -284,7 +284,8 @@ function Assignments({ item, kind }: { item: Resource; kind: "workspaces" | "pro
           />
           <p>
             All variables, including secrets, become available to Terraform at this destination.
-            Attaching a set that contains secrets requires project admin access.
+            {rels(item, "parent")[0]?.startsWith("prj-") &&
+              " Attaching a set that contains secrets to a workspace requires project admin access."}
           </p>
         </Action>
       }
