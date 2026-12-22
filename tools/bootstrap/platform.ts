@@ -6,6 +6,7 @@ import type { BootstrapOptions, CliStatus } from "../../apps/cli/src/cli-types.t
 import { parseManifest } from "../../apps/oidc-gateway/src/manifest.ts";
 import { deploy } from "./deploy.ts";
 import { installedWorkspace, ownerConnection, runOrganization } from "./owner.ts";
+import { privateParent } from "./private-directory.ts";
 import { Halt, probe, workers } from "./probes.ts";
 import { recoveryFilePath } from "./recovery-file.ts";
 import { confirm, interactive, secret, askPath } from "./prompt.ts";
@@ -93,6 +94,8 @@ async function installCloud(
   bytes: Uint8Array,
 ) {
   const { dryRun, account, idp } = input;
+  // Stop before creating resources, not when the deployment starts.
+  if (!dryRun) privateParent();
   const files = uploadFiles(root);
   const configurationDigest = digest(bytes);
   let recoveryFile: string | undefined;
@@ -192,6 +195,7 @@ async function upgradePlatform(
     config.cloud?.deployed && config.cloud.fingerprint,
     "Finish installation before upgrading.",
   );
+  privateParent();
   const owner = await ownerConnection("https://" + config.hostname);
   const workspaceId = await installedWorkspace(owner, config.id, config.cloud.fingerprint);
   const connection = { ...owner, workspaceId };

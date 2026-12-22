@@ -193,6 +193,7 @@ function render(result: CliStatus) {
     ...(result.files ?? []).map((f) => "  " + f),
     result.digest && "Review SHA-256   " + result.digest,
     ...(result.changes ?? []).map((line) => "  " + line),
+    ...(result.warnings ?? []).map((line) => "Warning   " + line),
     ...result.blockers.map((line) => "Blocked   " + line),
     result.nextCommand && "Next   " + result.nextCommand,
   ]

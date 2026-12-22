@@ -24,6 +24,7 @@ export interface CliStatus {
   blockers: string[];
   nextCommand: string | null;
   message?: string;
+  warnings?: string[];
   runId?: string;
   upgradeId?: string;
   changes?: string[];
