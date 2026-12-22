@@ -66,7 +66,7 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
-      - uses: neekolas/terroir/actions/terroir-run@49d8c193e946c5ed0f57c017f23d94e51777446a
+      - uses: neekolas/terroir/actions/terroir-run@67cc8bf1c49906efbcb70155682d898237867d87
         with:
           hostname: tf.example.org
           organization: acme
@@ -78,6 +78,8 @@ jobs:
 The [job permissions](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-cloud-providers) let GitHub issue a proof. Terroir decides what it can do. The action reads the committed files at `GITHUB_SHA`. Keep the checkout at repository root for `api/prod` and any shared modules.
 
 `mode: apply` requests a run that can apply. With `auto-approve: "false"`, the action requests **queue** access only. A successful job can leave the run waiting for your decision. If the job ends with `incomplete`, inspect the run in Terroir before trying again.
+
+By default the action stops if `main` has a newer commit than the job. This keeps a re-run of an old job from bringing back an earlier configuration. If a path filter or a slow environment review makes your jobs fall behind `main`, set `allow-outdated-commit: "true"` and require a reviewer on the environment. See [outdated commits](https://github.com/neekolas/terroir/blob/main/actions/README.md#outdated-commits).
 
 ## Choose the permission
 

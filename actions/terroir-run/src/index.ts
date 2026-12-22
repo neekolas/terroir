@@ -1,7 +1,9 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   connect,
+  isLatest,
   request,
+  requireLatest,
   settings,
   type Client,
   type Resource,
@@ -138,6 +140,7 @@ async function follow(
   ref: Reference,
   watching: Watching,
   deadline: number,
+  signal: AbortSignal,
 ) {
   const { id } = ref;
   let last: unknown;
@@ -179,11 +182,21 @@ async function follow(
       let wait = Math.max(delay, retryAfter);
       if (step.kind === "approve" && Date.now() < deadline) {
         requireThat(plan?.id === run.relationships?.plan?.data?.id, "Approval plan changed");
-        const result = await client.approve(id);
+        const latest = await isLatest(config, { deadline, signal });
+        // A plan left waiting would hold up the run of the newer commit.
+        const result = latest
+          ? await client.decide(
+              id,
+              "apply",
+              "Explicitly approved by the protected GitHub Actions job",
+            )
+          : await client.decide(id, "discard", "main moved to a newer commit before approval");
+        if (!latest && result.kind === "accepted")
+          console.log("::warning::Discarded the plan because main has a newer commit.");
         if (result.kind === "paused") {
-          // No approval reached the run. Re-read before deciding again.
+          // No decision reached the run. Re-read before deciding again.
           if (pauseDelay === 500)
-            console.log("Maintenance paused approval. Waiting to recheck the run.");
+            console.log("Maintenance paused the decision. Waiting to recheck the run.");
           watching = "automatic";
           wait = Math.max(wait, pauseDelay, result.retryAfter);
           pauseDelay = Math.min(pauseDelay * 2, 30_000);
@@ -208,6 +221,7 @@ async function enqueue({ config, speculative, attributes, deadline }: ReturnType
   const signal = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
   const client = await connect(config, { deadline, signal });
   const cv = await upload(client, config, speculative, deadline, signal);
+  await requireLatest(config, { deadline, signal });
   requireThat(Date.now() < deadline, "Deadline expired before enqueue");
   const url = `${config.origin}/workspaces/${client.workspaceId}/runs`;
   try {
@@ -222,7 +236,7 @@ async function enqueue({ config, speculative, attributes, deadline }: ReturnType
       },
     });
     requireThat(/^run-[\w-]+$/.test(run.id), "Invalid run ID");
-    return { client, ref: { id: run.id, url: url + "/" + run.id } };
+    return { client, signal, ref: { id: run.id, url: url + "/" + run.id } };
   } catch (error) {
     console.log("::warning::Could not verify run creation. Inspect " + url + " before retrying.");
     throw error;
@@ -232,7 +246,7 @@ async function enqueue({ config, speculative, attributes, deadline }: ReturnType
 execute(async () => {
   const job = options();
   const { config, auto, speculative, deadline } = job;
-  const { client, ref } = await enqueue(job).catch((error: unknown) => {
+  const { client, signal, ref } = await enqueue(job).catch((error: unknown) => {
     output("status", "incomplete");
     throw error;
   });
@@ -257,5 +271,6 @@ execute(async () => {
     ref,
     speculative ? "speculative" : auto ? "automatic" : "manual",
     deadline,
+    signal,
   );
 });
