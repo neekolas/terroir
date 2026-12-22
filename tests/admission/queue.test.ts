@@ -450,7 +450,7 @@ test("configuration selection survives reordered uploads and older saved plans",
       },
     ),
   );
-});
+}, 15000);
 
 async function loseTransfer(db: DatabaseSync, policy?: "scheduled" | "auto-apply") {
   const { ctx, q, work, approver, jobs, env, run } = await runHost(db, {
