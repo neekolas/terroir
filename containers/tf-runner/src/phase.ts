@@ -15,6 +15,7 @@ import { ProtectedLog } from "./protected-log.ts";
 import { digest, relay } from "./relay.ts";
 import {
   confined,
+  confinedUser,
   daemonDirectory,
   daemonFile,
   handOver,
@@ -151,7 +152,8 @@ function kill(group: number | undefined, signal: NodeJS.Signals) {
   try {
     process.kill(-group, signal);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    // macOS reports EPERM for a group that holds only exited processes.
+    if (!["ESRCH", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
   }
 }
 
@@ -221,6 +223,7 @@ export async function phase(
         signal,
       });
     const version = await execute(...confined(terraform, ["version", "-json"]), {
+      ...confinedUser,
       cwd: kept,
       env,
       signal,
@@ -265,6 +268,7 @@ export async function phase(
       const events = args[0] === command.phase ? protectedLog : undefined;
       if (events) args.splice(1, 0, "-json");
       const child = spawn(...confined(terraform, args), {
+        ...confinedUser,
         cwd,
         env,
         detached: true,
@@ -413,6 +417,7 @@ export async function phase(
       if (!planBytes) throw new Error("Missing saved plan");
       await writeFile(file, planBytes, daemonFile);
       const { stdout } = await execute(...confined(terraform, ["show", "-json", file]), {
+        ...confinedUser,
         cwd,
         env,
         signal,
