@@ -6,7 +6,7 @@ import {
   type RunState,
 } from "@terroir-infra/domain";
 export { waiting, terminal } from "@terroir-infra/domain";
-import { scheduleAuthorization, triggerAuthorization } from "../automation/lifecycle";
+import { scheduleAuthorization, surrenderApproval, triggerAuthorization } from "../automation/lifecycle";
 import type { Versioned } from "../records";
 import type { Phase, PhaseOptions, PhaseResult } from "@terroir-infra/runner-port";
 import { fail, run, workspace, type Env, type Principal, type Row } from "../platform";
@@ -190,6 +190,18 @@ export async function automationApprovalCurrent(env: Env, r: RunRecord) {
     .prepare(triggerAuthorization)
     .bind(r.workspaceId, r.triggerRevision)
     .first());
+}
+
+// Call before saving the run without its approval. A replay repeats both steps.
+export async function surrenderAutomaticApproval(env: Env, r: RunRecord) {
+  if (!r.autoApply || r.automation !== "scheduled") return;
+  const db = env.DB.withSession("first-primary");
+  const slot = await db
+    .prepare("SELECT pending_slot FROM schedules WHERE workspace_id=?")
+    .bind(r.workspaceId)
+    .first<string>("pending_slot");
+  if (slot && r.id === (await systemRunId(r.workspaceId, r.automation, slot)))
+    await db.prepare(surrenderApproval).bind(r.id, r.workspaceId, slot).run();
 }
 
 export async function livePhase(

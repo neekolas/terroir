@@ -41,6 +41,8 @@ npx "@terroir-infra/cli@$target" upgrade ./platform --resume --approve run-REPLA
 
 Wait for publication, unlock, private gateway deployment and service verification. Verify the expected release, sign-in and [cloud grants](/runs/credentials/#3-deploy-verify-and-enable). Revoke the deployment token at Cloudflare. Review and commit the release lock, generated files and modules. Require a [zero-change run](/operations/recovery/#check-the-remote-run) before resuming automation.
 
+Applies made before this version have no record of covering the whole configuration. In each workspace with automatic scheduled or triggered applies, the next such plan with changes waits for one approval, unless someone applies the whole configuration first.
+
 ## Resume after interruption
 
 Confirm the previous process stopped. Keep other writers paused. Use the same target, reviewed directory and owner identity. Keep the local `.terroir` upgrade journal through verification.

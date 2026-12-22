@@ -607,24 +607,42 @@ test.each([
   assert(await manual.confirm(approver));
   assert.equal(await settle(manual, "applied"), "applied");
 
-  const slot = "scheduled:60";
-  const runId = await systemRunId(run.workspaceId, "scheduled", slot);
-  db.prepare(`UPDATE schedules SET pending_kind='scheduled',pending_policy='auto-apply',
-    pending_slot=?,pending_run=?,pending_revision=revision`).run(slot, runId);
-  const system: Principal = {
-    id: "system-scheduled",
-    name: "Terroir",
-    kind: "organization",
-    owner: false,
+  const tick = async (slot: string) => {
+    const runId = await systemRunId(run.workspaceId, "scheduled", slot);
+    db.prepare(`UPDATE schedules SET pending_kind='scheduled',pending_policy='auto-apply',
+      pending_slot=?,pending_run=NULL,pending_revision=revision`).run(slot);
+    const system: Principal = {
+      id: "system-scheduled",
+      name: "Terroir",
+      kind: "organization",
+      owner: false,
+    };
+    const { ctx } = host(new DatabaseSync(":memory:"));
+    const record = await prepareRun(
+      env,
+      run.workspaceId,
+      system,
+      run.config,
+      { "auto-apply": true },
+      runId,
+      { kind: "scheduled" },
+    );
+    const actor = new RunDO(ctx, env);
+    await actor.start(record);
+    return { actor, status: await settle(actor, "applied") };
   };
-  using storage = new DatabaseSync(":memory:");
-  const scheduled = new RunDO(host(storage).ctx, env);
-  await scheduled.start(
-    await prepareRun(env, run.workspaceId, system, run.config, { "auto-apply": true }, runId, {
-      kind: "scheduled",
-    }),
-  );
-  assert.equal(await settle(scheduled, "applied"), expected);
+  const { actor, status } = await tick("scheduled:60");
+  assert.equal(status, expected);
+  if (expected === "applied") return;
+  // Nobody may be around to decide. The schedule can still be paused and the
+  // workspace deleted. After an approval, automatic applies resume.
+  assert.equal(db.prepare("SELECT policy_editable AS ok FROM schedules").get()?.ok, 1);
+  const reserve = db.prepare("UPDATE workspaces SET delete_token=? RETURNING id");
+  assert(reserve.get("deletion"));
+  reserve.get(null);
+  assert(await actor.confirm(approver));
+  assert.equal(await settle(actor, "applied"), "applied");
+  assert.equal((await tick("scheduled:120")).status, "applied");
 });
 
 // Owner: execution. The runner asks once more after a slow terraform init.

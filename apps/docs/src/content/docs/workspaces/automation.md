@@ -33,7 +33,9 @@ For a dashboard schedule, with settings access, choose **Schedule** on the works
 Both clocks can run on the same workspace. If they coincide, the regular run goes first and the check remains due. A busy workspace can delay either. If another editor changed the schedule, reopen it and review the saved settings. Wait for a pending automatic apply to finish before editing.
 
 :::note[A partial apply pauses automatic approval]
-Scheduled and triggered runs use the last applied configuration. If that apply was limited by `-target`, `-refresh-only`, `-destroy` or run variables such as `-var`, nobody has approved the rest of the configuration. The next scheduled or triggered plan with changes then waits for approval, even with automatic apply on. Approve it, or apply the whole configuration yourself, to resume automatic applies.
+Scheduled and triggered runs use the last applied configuration. If that apply was limited by `-target`, `-refresh-only`, `-destroy` or run variables, nobody has approved the rest of the configuration. The next scheduled or triggered plan with changes then waits for approval, even with automatic apply on. Approve it to resume automatic applies. You can also discard it and apply the whole configuration yourself.
+
+Run variables come from `-var`, `-var-file`, exported `TF_VAR_*` values and the GitHub Action's `vars` input. If every apply uses them, automatic applies never resume. Set [workspace variables](/workspaces/variables/) instead.
 :::
 
 :::note[Pausing leaves existing plans in place]

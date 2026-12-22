@@ -46,7 +46,14 @@ Only the owner can use **Change role** to promote an active member to organizati
 
 For offboarding, the owner can choose **Permissions → Members → Remove**. This disables sign-in, removes team memberships and revokes the member's user tokens. Returning users need a new invitation.
 
-The owner cannot be removed. If the owner leaves, block their sign-in at the identity provider. Then have an organization admin sign in to the dashboard and open **API tokens**. Select **Owner** and revoke every token there first. Then revoke the organization token and any team token the owner may have a copy of. An admin can revoke these tokens but cannot create replacements.
+The owner cannot be removed. If the owner leaves:
+
+1. Block their sign-in at the identity provider.
+2. End their open session. In Cloudflare Zero Trust, [revoke the user's sessions](https://developers.cloudflare.com/cloudflare-one/access-controls/access-settings/session-management/), or wait until the [eight-hour session](/reference/trust/) has expired. An open session can still create tokens.
+3. Have an organization admin sign in to the dashboard and open **API tokens**. Select **Owner** and revoke every token.
+4. Revoke the organization token and any team token the owner may have a copy of. Reload each list to confirm it is empty.
+
+An admin can revoke these tokens but cannot create replacements.
 
 ## Grant access to runs only
 

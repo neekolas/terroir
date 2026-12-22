@@ -28,6 +28,7 @@ import {
   coversConfiguration,
   indexReference,
   sha256,
+  surrenderAutomaticApproval,
   terminal,
   transition,
   tryTransition,
@@ -397,6 +398,7 @@ export class RunDO extends DurableObject<Env> {
           this.fail("Automatic approval changed. Queue a fresh plan for manual approval.");
           return;
         }
+        await surrenderAutomaticApproval(this.env, r);
         const queued = this.activePreparation(job);
         if (!queued) return;
         queued.autoApply = false;
@@ -681,6 +683,7 @@ export class RunDO extends DurableObject<Env> {
     }
     // Recheck after the plan and lease transfer, before automatic confirmation.
     const approvalCurrent = phase !== "plan" || (await automationApprovalCurrent(this.env, r));
+    if (!approvalCurrent) await surrenderAutomaticApproval(this.env, r);
     const fresh = this.current();
     if (fresh.stop) {
       await this.wake();

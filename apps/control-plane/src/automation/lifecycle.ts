@@ -104,6 +104,13 @@ export const scheduleAuthorization = `SELECT s.pending_slot FROM schedules s
     AND s.pending_kind='scheduled' AND s.pending_policy='auto-apply'
     AND (s.pending_run IS NULL OR s.pending_run=?) AND NOT w.bootstrap AND w.delete_token IS NULL`;
 
+// A run that lost its automatic approval waits for a person, possibly for days.
+// Hold the slot like any other scheduled plan, so that the schedule stays
+// editable and the workspace deletable. Attach the run if the worker has not.
+export const surrenderApproval = `UPDATE schedules SET pending_policy='scheduled',pending_run=?1
+  WHERE workspace_id=?2 AND pending_slot=?3 AND pending_kind='scheduled' AND pending_policy='auto-apply'
+    AND (pending_run IS NULL OR pending_run=?1)`;
+
 // The run machine settles an expired approval as discarded. Neither a human
 // decision nor an expiry tells us whether a drift check succeeded.
 export function scheduleOutcome(status: RunStatus, hasChanges: boolean) {

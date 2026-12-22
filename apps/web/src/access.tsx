@@ -355,9 +355,9 @@ function Grants({ teams }: { teams: Resource[] }) {
     </Panel>
   );
 }
-function OrganizationMember({ membership, teams }: { membership: Resource; teams: Resource[] }) {
+function OrganizationMember({ membership, teams }: { membership: Resource; teams?: Resource[] }) {
   const { session } = useOrg();
-  const wide = teams.filter(
+  const wide = teams?.filter(
     (team) => rels(membership, "teams").includes(team.id) && organizationAccess(team).length,
   );
   const userId = rel(membership, "user");
@@ -399,7 +399,8 @@ function OrganizationMember({ membership, teams }: { membership: Resource; teams
                   This removes organization-wide admin privileges. Access granted through team
                   memberships stays in place.
                 </p>
-                {wide.map((team) => (
+                {!wide && <p className="warning">Team access could not be checked.</p>}
+                {wide?.map((team) => (
                   <p key={team.id} className="warning">
                     Still in <strong>{team.attributes.name}</strong>:{" "}
                     {organizationAccess(team).join(", ").toLowerCase()}.
@@ -502,7 +503,7 @@ export function Permissions({ tab = "" }: { tab?: string }) {
           <Data result={members}>
             {(rows) =>
               rows.map((row) => (
-                <OrganizationMember key={row.id} membership={row} teams={teams.data ?? []} />
+                <OrganizationMember key={row.id} membership={row} teams={teams.data} />
               ))
             }
           </Data>
