@@ -39,9 +39,12 @@ function removeStale(home: string) {
   const day = 86_400_000;
   for (const name of readdirSync(home)) {
     const path = join(home, name);
-    // Another command can remove its own directory at the same time.
-    const stat = name.startsWith("terroir-") && lstatSync(path, { throwIfNoEntry: false });
-    if (stat && Date.now() - stat.mtimeMs > day) rmSync(path, { recursive: true, force: true });
+    try {
+      if (name.startsWith("terroir-") && Date.now() - lstatSync(path).mtimeMs > day)
+        rmSync(path, { recursive: true, force: true });
+    } catch {
+      // Another command removed it, or it belongs to another user, such as root.
+    }
   }
 }
 
