@@ -12,5 +12,12 @@
       }
     }
   ],
-  "ignorePatterns": ["**/dist/**", "docs/**", "**/.astro/**", "**/.cloudflare/**"]
+  "ignorePatterns": [
+    ".agents/**",
+    ".claude/**",
+    "**/dist/**",
+    "docs/**",
+    "**/.astro/**",
+    "**/.cloudflare/**"
+  ]
 }
