@@ -13,7 +13,29 @@
    ```
 
    The workflow needs GitHub-hosted Linux runners, permission to create tags and releases, and write access to `ghcr.io/neekolas/terroir-runner`. Make the [GHCR package public](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry). If GitHub creates it as private on first push, the anonymous pull check will stop the run before tagging. Review the image, set its visibility and dispatch again.
-3. Sign in to npm with a **personal account** that can create public packages under `@terroir-infra` and manage their publishing settings. Enable two-factor authentication. Use [npm 11.15 or later](https://docs.npmjs.com/cli/v11/commands/npm-trust/) and run these commands from the repository root.
+3. Create a [GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app) that sets the version on `main` after a stable release. Make it private, turn its webhook off and give it one repository permission, **Contents: Read and write**. Install it on this repository only. Generate a private key and store it with the client ID in the environment `release`. Then delete the downloaded file. A stable release stops before tagging if either value is missing.
+
+   ```sh
+   gh variable set RELEASE_APP_CLIENT_ID --repo neekolas/terroir --env release --body CLIENT_ID
+   gh secret set RELEASE_APP_PRIVATE_KEY --repo neekolas/terroir --env release < app.private-key.pem
+   ```
+
+   Protect `main` with two rulesets. The ruleset `main` requires a pull request and the check `test`, and the App can bypass it. The ruleset `main history` blocks deletion and force pushes for everyone. These commands add the second ruleset, then move its rules out of the first one and add the App. Replace `APP_ID` with the numeric App ID.
+
+   ```sh
+   gh api -X POST repos/neekolas/terroir/rulesets --input - <<'E'
+   {"name":"main history","target":"branch","enforcement":"active","bypass_actors":[],
+    "conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]}},
+    "rules":[{"type":"deletion"},{"type":"non_fast_forward"}]}
+   E
+   id="$(gh api repos/neekolas/terroir/rulesets --jq '.[] | select(.name == "main") | .id')"
+   gh api "repos/neekolas/terroir/rulesets/$id" | jq --argjson app APP_ID '
+     .rules |= map(select(.type != "deletion" and .type != "non_fast_forward"))
+     | .bypass_actors += [{actor_id: $app, actor_type: "Integration", bypass_mode: "always"}]
+     | {name, target, enforcement, conditions, rules, bypass_actors}' |
+     gh api -X PUT "repos/neekolas/terroir/rulesets/$id" --input -
+   ```
+4. Sign in to npm with a **personal account** that can create public packages under `@terroir-infra` and manage their publishing settings. Enable two-factor authentication. Use [npm 11.15 or later](https://docs.npmjs.com/cli/v11/commands/npm-trust/) and run these commands from the repository root.
 
    ```sh
    npm login --auth-type=web --registry=https://registry.npmjs.org/
@@ -22,7 +44,7 @@
    pnpm release:setup
    ```
 
-4. Check the printed username, membership and package names. If membership is empty, switch accounts or join the npm organization. Use the personal username printed by `npm whoami`. Check it before continuing. The commands without `--dry-run` **make public changes**. npm requires the package to exist before it can trust a workflow. The reserve step publishes only a package manifest at `0.0.0-bootstrap` under the `bootstrap` tag for each missing name. It skips existing names and never publishes the version in [VERSION](../../../../VERSION).
+5. Check the printed username, membership and package names. If membership is empty, switch accounts or join the npm organization. Use the personal username printed by `npm whoami`. Check it before continuing. The commands without `--dry-run` **make public changes**. npm requires the package to exist before it can trust a workflow. The reserve step publishes only a package manifest at `0.0.0-bootstrap` under the `bootstrap` tag for each missing name. It skips existing names and never publishes the version in [VERSION](../../../../VERSION).
 
    ```sh
    user="$(npm whoami --registry=https://registry.npmjs.org/)"
