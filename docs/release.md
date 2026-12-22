@@ -15,7 +15,7 @@ The [manual workflow](../.github/workflows/release.yml) publishes the version al
    pnpm release:setup
    ```
 
-4. Check the printed username, membership and package names. If membership is empty, switch accounts or join the npm organization. Use the personal username printed by `npm whoami`. Check it before continuing. The commands without `--dry-run` **make public changes**. npm requires the package to exist before it can trust a workflow. The reserve step publishes only a package manifest at `0.0.0-bootstrap` under the `bootstrap` tag for each missing name. It skips existing names and leaves `0.0.1` for the first release.
+4. Check the printed username, membership and package names. If membership is empty, switch accounts or join the npm organization. Use the personal username printed by `npm whoami`. Check it before continuing. The commands without `--dry-run` **make public changes**. npm requires the package to exist before it can trust a workflow. The reserve step publishes only a package manifest at `0.0.0-bootstrap` under the `bootstrap` tag for each missing name. It skips existing names and never publishes the version in [VERSION](../VERSION).
 
    ```sh
    user="$(npm whoami --registry=https://registry.npmjs.org/)"
@@ -31,7 +31,7 @@ The [manual workflow](../.github/workflows/release.yml) publishes the version al
 
 ## Publish a version
 
-Start with `0.0.1`. For subsequent releases, run `pnpm release:bump` on a clean branch. It increments the patch in [VERSION](../VERSION), all workspace package manifests, the Terraform release pin and operator examples. Both Workers use the root version. Review the diff, run `pnpm release:check` and commit. The script leaves tags and publication to the workflow.
+The first release publishes the version already in [VERSION](../VERSION). For each later release, run `pnpm release:bump` on a clean branch. It increments the patch in that file, all workspace package manifests, the Terraform release pin and operator examples. Both Workers use the root version. Review the diff, run `pnpm release:check` and commit. The script leaves tags and publication to the workflow.
 
 After integrating on `main`, choose **Actions → Publish Terroir → Run workflow → main** or run the following command from the repository.
 

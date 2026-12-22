@@ -66,7 +66,7 @@ stateDiagram-v2
     Stopping --> errored
 ```
 
-`Stopping` is the durable stop decision, not a public status. Closing admission invalidates executor authority. A graceful cancel records the request time and immediately closes execution authority. If the runner is still planning or applying after 30 seconds, an admin can force a stop. This local grace period implements the [Runs API prerequisite](https://developer.hashicorp.com/terraform/cloud-docs/api-docs/run#forcefully-cancel-a-run). A timed out executor has its own deadline. A plan with an unverified stop remains in closing and blocks deployment. A late success cannot win. Terminal records never become executable again. Stop verification and a single retry link can still be appended. A fresh retry has its own plan and ID. The [CLI wire projection](../research/terraform-client-contract.md) preserves failure exit codes.
+`Stopping` is the durable stop decision, not a public status. Closing admission invalidates executor authority. A graceful cancel records the request time and immediately closes execution authority. If the runner is still planning or applying after 30 seconds, an admin can force a stop. This local grace period implements the [Runs API prerequisite](https://developer.hashicorp.com/terraform/cloud-docs/api-docs/run#forcefully-cancel-a-run). A timed out executor has its own deadline. A plan with an unverified stop remains in closing and blocks deployment. A late success cannot win. Terminal records never become executable again. Stop verification and a single retry link can still be appended. A fresh retry has its own plan and ID. The [CLI wire projection](12-terraform-client-contract.md#cli-projection-for-a-forced-stop) preserves failure exit codes.
 
 | Decision | Guard | What survives a restart |
 | --- | --- | --- |
@@ -229,10 +229,10 @@ The provider treats one missing-configuration error as a successful destroy. A [
 
 ## Live views
 
-The [directory sync reducer](../../apps/web/README.md) processes connection, watermark, snapshot, invalidation, gap, disconnection and denial. A new generation discards stale HTTP completions. The hub sends sequence numbers. Clients reread authorized views. No list of other tenants' names travels on the socket.
+The [directory sync reducer](../../apps/web/README.md) processes connection, watermark, snapshot, invalidation, gap, disconnection and denial. A new generation discards stale HTTP completions. The hub sends sequence numbers. Clients reread authorized views. No entity names travel on the socket.
 
 [Log subscriptions](../../apps/control-plane/src/runs/log-socket.ts) have a separate authorization check and byte cursor. Ready → awaiting acknowledgement → ready allows one outstanding binary frame. ETX ends delivery. Reconnect and signed HTTP fallback retain the cursor and UTF-8 decoder. Check access again after reading storage and before sending. A bad acknowledgement closes with 1008. Revocation closes with 4003. Expiration of logs never grants a retry.
 
 ## Verify a change
 
-Run `pnpm test` for shrinking histories over the run, queue, runner, scheduling, identity, trust, browser and stream transitions. Run `pnpm integration node tests/state/check.ts` for real TLS and workerd state histories. Pass the printed seed and shrink path to replay a failure. The admission test runs production SQLite transitions with a small in-memory host adapter. It cannot establish runtime scheduling, network delivery or eviction behavior. Use the [milestone checks](../sprint/testing.md) for those. A property is worth retaining when a plausible broken transition yields a small reproducible counterexample.
+Run `pnpm test` for shrinking histories over the run, queue, runner, scheduling, identity, trust, browser and stream transitions. Run `pnpm integration node tests/state/check.ts` for real TLS and workerd state histories. Pass the printed seed and shrink path to replay a failure. The admission test runs production SQLite transitions with a small in-memory host adapter. It cannot establish runtime scheduling, network delivery or eviction behavior. Use [integration and hosted checks](../testing.md) for those. A property is worth retaining when a plausible broken transition yields a small reproducible counterexample.

@@ -2,7 +2,7 @@
 
 One control-plane Worker serves the browser app, answers Terraform requests and coordinates runs for one organization. A second, private Worker exchanges managed OIDC tokens for short-lived cloud credentials. A container runs Terraform and its providers. This separation keeps the root encryption key and storage bindings out of user-supplied Terraform code.
 
-See [07 for deployment ownership](07-bootstrap-and-terraform-module.md), [09 for binding decisions](09-implementation-contracts.md) and [10 for transitions, recovery and replay](10-state-machines.md). Use the [stock client contract](../research/terraform-client-contract.md) when changing a wire response.
+See [07 for deployment ownership](07-bootstrap-and-terraform-module.md), [09 for the rules to preserve](09-implementation-contracts.md) and [10 for transitions, recovery and replay](10-state-machines.md). Use the [stock client contract](12-terraform-client-contract.md) when changing a wire response.
 
 ## Where to make a change
 
@@ -23,7 +23,7 @@ Keep all six core packages portable. [Oxlint](../../.oxlintrc.json) rejects `@cl
 
 ## Local development and verification
 
-Use Node 24.22.1, pnpm 10.33.4 and `pnpm install --frozen-lockfile`. The [root scripts](../../package.json) and [lockfile](../../pnpm-lock.yaml) select TypeScript 5.9.3, `cf` 1.1.0, Vite 8.4.4, `@cloudflare/vite-plugin` 2.1.1 and local `workerd` 1.20261210.1. Both Worker configs set compatibility date `2026-12-16`.
+Install with `pnpm install --frozen-lockfile`. The [root manifest](../../package.json) and [lockfile](../../pnpm-lock.yaml) pin Node, pnpm and every tool. The [control-plane](../../tools/bootstrap/deploy-config.ts) and [gateway](../../tools/bootstrap/deploy-gateway-config.ts) settings pin the Workers compatibility date.
 
 The [bootstrap root](../../tools/bootstrap/scaffold-template.ts) pins Terraform 1.17.3, TFE 0.84.0 and REST API 2.0.1. The [container installer](../../containers/tf-runner/install.sh) accepts only Terraform 1.17.3 on Linux amd64 and verifies the signed checksums and archive. Qualify each new release, update admission and runner checks together, and rebuild the image when its installer changes.
 
@@ -31,17 +31,17 @@ The [bootstrap root](../../tools/bootstrap/scaffold-template.ts) pins Terraform 
 | --- | --- |
 | `pnpm dev` | Build the SPA and launch an ephemeral local installation. Use a trusted local mkcert CA and the printed owner link. See the [walkthrough](../../README.md#try-it-locally). |
 | `pnpm integration node tests/cli/check.ts remote` | Start an isolated stack and run the [stock CLI harness](../../tests/cli/check.ts). The same driver accepts `login` and `local`. An integration child replaces the interactive owner link and skips the SPA build. |
-| `pnpm check` | Run strict TypeScript checks for the [root](../../tsconfig.json), [web app](../../apps/web/tsconfig.json) and [Actions](../../actions/tsconfig.json). Compare generated Action bundles byte for byte with the files in the checkout. |
-| `pnpm lint` and `pnpm test` | Run Oxlint and Vitest. Use the [test plan](../sprint/testing.md) for integration selection, compatibility suites and performance baselines. |
-| `pnpm build` | Build web assets, regenerate tracked Action bundles, then run `cf build --mode test` for the gateway and control plane in order. Inspect the resulting Git diff. |
+| `pnpm check` | Run strict TypeScript checks for the [root](../../tsconfig.json), [web app](../../apps/web/tsconfig.json) and [Actions](../../actions/tsconfig.json). Check the documentation site. Compare generated Action bundles byte for byte with the files in the checkout. |
+| `pnpm lint` and `pnpm test` | Run Oxlint and Vitest. See [Testing](../testing.md) for integration checks, upstream suites and the performance scenario. |
+| `pnpm build` | Build web assets, regenerate tracked Action bundles, then run `cf build --mode test` for the gateway and control plane in order. Build the documentation site. Inspect the resulting Git diff. |
 
 [The lane launcher](../../tools/lane.ts) reserves one loopback port, checks six adjacent ports and creates private scratch space under `.terroir/`. [The local driver](../../tools/local.ts) supplies TLS, a test Access issuer, a local runner and migrations against that lane's state. Use `APP_ORIGIN` for clients. `TERROIR_WEB_PORT` serves the test issuer and `TERROIR_GATEWAY_PORT` serves the local runner. Use one stack per checkout. Serialize interactive Terraform login because its callback ports come from discovery.
 
-The launcher filters common environment credentials. Local providers still run directly on the host with filesystem and network access. Use trusted fixtures, synthetic state and disposable homes. See [parallel worktrees](../sprint/ways-of-working.md#parallel-worktrees) for isolation and cleanup.
+The launcher filters common environment credentials. Local providers still run directly on the host with filesystem and network access. Use trusted fixtures, synthetic state and disposable homes. See [local lanes](../testing.md#local-lanes) for isolation and cleanup.
 
 ## Worker configuration and generated output
 
-Edit the [control-plane config](../../apps/control-plane/cloudflare.config.ts) or [gateway config](../../apps/oidc-gateway/cloudflare.config.ts). Both use `cf/config`. The [control-plane Vite config](../../apps/control-plane/vite.config.ts) takes the [web build](../../apps/web/vite.config.ts) from `apps/web/dist/client`. API, discovery, OAuth, signed, internal and WebSocket paths run the Worker before the SPA fallback. Check a new path against the [Access application rules](09-implementation-contracts.md#access-streams-and-protocol-r13r15-r30r39) as well as the Worker route list.
+Edit [deploy-config.ts](../../tools/bootstrap/deploy-config.ts) for the control plane or [deploy-gateway-config.ts](../../tools/bootstrap/deploy-gateway-config.ts) for the gateway. The [app](../../apps/control-plane/cloudflare.config.ts) [configs](../../apps/oidc-gateway/cloudflare.config.ts) and the published CLI share these typed `cf/config` declarations. The [control-plane Vite config](../../apps/control-plane/vite.config.ts) takes the [web build](../../apps/web/vite.config.ts) from `apps/web/dist/client`. Every request reaches the Worker first. The [router](../../apps/control-plane/src/index.ts) serves static assets and the SPA fallback for paths no handler claims. Check a new path against the [Access application rules](09-implementation-contracts.md#access-streams-and-protocol).
 
 The plugin generates per-app `.cloudflare/types/index.d.ts` and build output under `.cloudflare/output/v1/`. Inspect `config.json` for build mode and the generated `worker.config.json` for bindings. Production container output also has `container.config.json`. Keep these generated files out of Git. The control plane declares its own [Env](../../apps/control-plane/src/platform.ts) and the gateway declares its own [Env](../../apps/oidc-gateway/src/index.ts). The root TypeScript check does not compare them against the generated files. Update the config, runtime type, entrypoint exports and consumers as one change.
 
@@ -58,7 +58,7 @@ The plugin generates per-app `.cloudflare/types/index.d.ts` and build output und
 
 Production attaches the `runner` image to RunnerDO using `schedulingPolicy: "durable-object"`. RunnerDO uses a separate address for each run and phase. The [attempt reducer](../../packages/runner-port/src/attempt.ts) records dispatch before sending the command. On a lost response, inspect that receipt. A second apply could repeat a real infrastructure change.
 
-Development and test mode use a loopback HTTPS origin, local key material, a local runner and [encrypted R2 emulation](../../apps/control-plane/src/artifacts.ts). These modes omit the production container and gateway binding. A passing local run leaves native SSE-C, container scheduling, Access policy and live cloud exchanges to [hosted validation](../sprint/sandbox.md).
+Development and test mode use a loopback HTTPS origin, local key material, a local runner and [encrypted R2 emulation](../../apps/control-plane/src/artifacts.ts). These modes omit the production container and gateway binding. A passing local run cannot verify native SSE-C, container scheduling, Access policy or live cloud exchanges. Those need [hosted checks](../testing.md#hosted-checks).
 
 ### Private gateway
 

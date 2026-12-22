@@ -2,7 +2,7 @@
 
 **WorkspaceDO decides which state is current.** An R2 object can be a partial upload, a refused checkpoint or a historical version. Proving the latest head offline requires the commit chain and an independently retained receipt.
 
-[Chapter 09](09-implementation-contracts.md) defines the contracts. [Chapter 10](10-state-machines.md) maps the guarded transitions. This chapter locates the durable records, describes what can be reconstructed after an outage and identifies which credentials can read them.
+[Chapter 09](09-implementation-contracts.md) defines the rules to preserve. [Chapter 10](10-state-machines.md) maps the guarded transitions. This chapter locates the durable records, describes what can be reconstructed after an outage and identifies which credentials can read them.
 
 ## 1. Actor topology
 
@@ -10,7 +10,7 @@ A single installation serves one organization. D1 owns the directory and shared 
 
 ### 1.1 Actor addressing, pinning & concurrency rules
 
-Use the [registered bindings](../../apps/control-plane/cloudflare.config.ts) and their `getByName` adapters. IDs survive renames. A workspace move preserves the state path and changes the applicable project grants.
+Use the [registered bindings](../../tools/bootstrap/deploy-config.ts) and their `getByName` adapters. IDs survive renames. A workspace move preserves the state path and changes the applicable project grants.
 
 | Actor and binding | Name | Durable responsibility |
 | --- | --- | --- |
@@ -22,7 +22,7 @@ Use the [registered bindings](../../apps/control-plane/cloudflare.config.ts) and
 | [OrgHubDO](../../apps/control-plane/src/events.ts) · `ORG_HUB` | `org-hub:primary` | Track a change sequence and hibernatable browser sockets. |
 | [AuditSinkDO](../../apps/control-plane/src/events.ts) · `AUDIT` | `audit-sink:shard-0` | Own mutation intents, pending events, the sealed batch and archive cursor. |
 
-[Workspace and run adapters](../../apps/control-plane/src/platform.ts) use stable IDs. State version and configuration IDs encode their workspace. Resolve the parent and check both access and the stored identity. RepoDO is deferred. GitHub Actions exchanges proof against workspace or project policy.
+[Workspace and run adapters](../../apps/control-plane/src/platform.ts) use stable IDs. State version and configuration IDs encode their workspace. Resolve the parent and check both access and the stored identity. GitHub Actions exchanges proof against workspace or project policy, so there is no repository actor.
 
 ## 2. RPC and transaction boundaries
 
@@ -32,7 +32,7 @@ Use the [registered bindings](../../apps/control-plane/cloudflare.config.ts) and
 * [Admission](../../apps/control-plane/src/state/admission.ts) briefly uses `blockConcurrencyWhile` for the primary deployment-gate lookup and local decision. A failed lookup blocks new work. Existing writers can checkpoint and release during a [deployment drain](../../apps/control-plane/MAINTENANCE.md).
 * A Workflow carries phase references. RunnerDO persists dispatch before the execute request. Recover a lost response by inspecting the same receipt. Only verified termination settles a stop. The [attempt reducer](../../packages/runner-port/src/attempt.ts) and [run reducer](../../packages/domain/src/run.ts) preserve separate execution and approval decisions.
 
-## 3. ADR-2 — D1 for the shared directory
+## 3. D1 for the shared directory
 
 Project and workspace names, membership, grants, policy revisions and deployment state require indexed joins, unique constraints and conditional writes across entities. A singleton organization actor could serialize those mutations but would route unrelated lookups through one actor. D1 provides these constraints in SQL. The trade-off is a primary round trip for fresh decisions and explicit repair when an actor update fails after a directory write.
 
@@ -71,7 +71,7 @@ A [configuration version](../../apps/control-plane/src/runs/configuration-store.
 
 ### 5.1 Container state path
 
-The [stock client contract](../research/terraform-client-contract.md) governs the wire behavior. The [runner override](../../containers/tf-runner/src/phase.ts) selects Terraform's HTTP backend. `TF_HTTP_USERNAME=run` and the phase credential in `TF_HTTP_PASSWORD` supply Basic authentication over TLS. The [backend](../../apps/control-plane/src/state/backend.ts) verifies the run, workspace, receipt, phase and token hash. Plans read the pinned version. Applies read the current head and can take a subordinate backend lock. The container receives plaintext state as needed and has no R2 credentials or object keys.
+The [stock client contract](12-terraform-client-contract.md) governs the wire behavior. The [runner override](../../containers/tf-runner/src/phase.ts) selects Terraform's HTTP backend. `TF_HTTP_USERNAME=run` and the phase credential in `TF_HTTP_PASSWORD` supply Basic authentication over TLS. The [backend](../../apps/control-plane/src/state/backend.ts) verifies the run, workspace, receipt, phase and token hash. Plans read the pinned version. Applies read the current head and can take a subordinate backend lock. The container receives plaintext state as needed and has no R2 credentials or object keys.
 
 ### 5.2 Write authority
 
@@ -151,7 +151,7 @@ Local loopback emulation uses the separate `local-aes-gcm` mode. Large local obj
 
 ### 6.4 Key lifetime
 
-There is one supported seed generation. Rotation is deferred. Replacing the secret in place would prevent the service from authenticating prior envelopes or reading their contents. Retain all sidecars and escrow for as long as any dependent data must remain recoverable.
+There is one supported seed generation. Key rotation is not supported. It is planned for a later release. Replacing the secret in place would prevent the service from authenticating prior envelopes or reading their contents. Retain all sidecars and escrow for as long as any dependent data must remain recoverable.
 
 ### 6.5 Offline recovery
 
@@ -186,4 +186,4 @@ Producers replay stable event IDs for state publication and run decisions. The s
 
 `GET /api/internal/audit` requires `audit:read`. A page spans pending events and up to five archived segments, returning at most 50 events. Keep tokens, request bodies, signed URLs and state out of audit details and free-text reasons.
 
-For validation, use the [property and fault models](../sprint/testing.md#property-and-fault-models) and [state integration histories](../../tests/state/check.ts). Record the environment and evidence for each milestone. Use a deployed rehearsal to verify native encryption and recovery across the Workers and S3 APIs.
+When changing this area, use the [property and fault models](../testing.md#property-and-fault-models) and [state integration histories](../../tests/state/check.ts). Only a deployed rehearsal can verify native encryption and recovery across the Workers and S3 APIs.

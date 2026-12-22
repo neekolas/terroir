@@ -68,4 +68,4 @@ The deployment used the Cloudflare CLI to provision infrastructure. The bootstra
 - **Owner sign-in and self-management.** Complete the managed installation on a dedicated deployment. Verify vault recovery, Access sign-in, first remote approval and a clean second run. Resume from a fresh clone with a new credential. Earlier tests of a local backend and token replacement covered the legacy installer.
 - **Cloud identities.** Verify exchange, scope, refresh and revocation on dedicated AWS and Google Cloud targets. A Cloudflare-managed proof and provider refresh with simulated responses have separate evidence.
 
-See the [validation record](https://github.com/neekolas/terroir/blob/main/docs/sprint/validation.md) for revisions, exclusions and the [provider inventory](https://github.com/neekolas/terroir/blob/main/docs/architecture/07-bootstrap-and-terraform-module.md#3-official-hashicorptfe-provider-inventory) for individual resources.
+See the [provider inventory](https://github.com/neekolas/terroir/blob/main/docs/architecture/07-bootstrap-and-terraform-module.md#3-official-hashicorptfe-provider-inventory) for individual resources.

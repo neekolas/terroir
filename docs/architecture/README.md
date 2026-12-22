@@ -2,7 +2,7 @@
 
 One Cloudflare installation serves one organization. The CLI, provider, GitHub Actions and browser share the same workspace, run and state decisions. A job can end while its plan awaits approval. A run can finish while its workspace still requires recovery.
 
-Start with the [product requirements](../product/prd-1.0.md) and [user flows](../product/user-flows.md). The [implementation contracts](09-implementation-contracts.md) settle design conflicts. [State machines](10-state-machines.md) identifies who can authorize each transition and how to recover a lost reply. Check the [validation record](../sprint/validation.md) for actual coverage and outstanding release gates.
+Start with the [product requirements](../product/prd-1.0.md) and [user flows](../product/user-flows.md). The [implementation contracts](09-implementation-contracts.md) are the rules every change must preserve. [State machines](10-state-machines.md) identifies who can authorize each transition and how to recover a lost reply. The [compatibility page](../../apps/docs/src/content/docs/reference/compatibility.md) lists what has been verified and what still needs a live check.
 
 ## 1. High-level system architecture
 
@@ -63,6 +63,6 @@ flowchart TB
 - [Versioned releases](11-versioned-releases.md) describes one version for the CLI, modules and service, with independent Action upgrades.
 - [Try the local setup](../../README.md#try-it-locally). Use only synthetic inputs on a trusted workstation.
 - [Install and configure](07-bootstrap-and-terraform-module.md). Use the [quickstart](../../apps/docs/src/content/docs/start/install.md) and [operator manual](../../apps/docs/README.md).
-- [Verify a client change](../research/terraform-client-contract.md) against a pinned client. Record the selector and preserve upstream assertions.
+- [Check what stock clients send](12-terraform-client-contract.md) before changing a wire response, and test against the pinned client.
 - [Drain an installation](../../apps/control-plane/MAINTENANCE.md) or [recover offline](../../apps/cli/README.md). Never infer the current writer or committed head from a filename.
-- [Work in parallel](../sprint/ways-of-working.md) and choose [tests](../sprint/testing.md) for the failure being prevented. The [original design review](../sprint/review.md) and [reference designs](../other-implementations/README.md) explain earlier alternatives.
+- [Choose and run tests](../testing.md), including parallel local stacks and the upstream suites.

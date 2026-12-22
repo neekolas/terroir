@@ -1,12 +1,10 @@
 # 05 — Authentication, permissions, workload identity and audit
 
-<a name="architecture-05-authentication-granular-rbac-oidc-workload-identity--r2-audit-logging"></a>
-
 A caller, a queued run and a running Terraform process have different credentials. To decide whether an operation may proceed, identify **who made the request, which resource it targets and which grant must still be live**. Check again when moving from a request to a phase or releasing protected data.
 
-This chapter maps the implementation. [Chapter 09](09-implementation-contracts.md) sets the requirements. [Chapter 10](10-state-machines.md) covers transitions and replay. See the [stock client contract](../research/terraform-client-contract.md) for Terraform 1.17.3 and [chapter 07](07-bootstrap-and-terraform-module.md) for installation. Hosted Access, GitHub and cloud provider checks require separate [milestone evidence](../sprint/testing.md).
+This chapter maps the implementation. [Chapter 09](09-implementation-contracts.md) sets the rules to preserve. [Chapter 10](10-state-machines.md) covers transitions and replay. See the [stock client contract](12-terraform-client-contract.md) for Terraform 1.17.3 and [chapter 07](07-bootstrap-and-terraform-module.md) for installation. The [compatibility page](../../apps/docs/src/content/docs/reference/compatibility.md) lists which hosted Access, GitHub and cloud provider checks are complete.
 
-## 1. Executive summary & security architecture
+## 1. Authorities
 
 | Decision | Authority | Evidence |
 | --- | --- | --- |
@@ -19,17 +17,11 @@ This chapter maps the implementation. [Chapter 09](09-implementation-contracts.m
 
 **Restrict who can change running code.** Terraform providers and configurations can read the inputs available during planning. Merged bootstrap code can read provider credentials in state before anyone approves apply. Legacy installations include a Cloudflare write token there. Protect the merge branch, release credentials and key escrow separately. A person who can deploy the control plane also controls the code that reads state and authorizes the gateway.
 
-<a name="2-identity--org-config-storage-d1-global-read-replication--sessions-vs-orgdo"></a>
-
 ## 2. Identity and directory storage
-
-<a name="21-architectural-decision-record-why-d1-with-read-replication-instead-of-a-single-orgdo"></a>
 
 ### 2.1 Why D1 and resource actors share the work
 
 A permission check joins a member, teams, group bindings, project grants and the workspace’s current project. D1 holds these related rows together. This avoids routing every authorization through one organization actor or calling an actor per team. The workspace still serializes state writes, locks and execution grants. A directory permission cannot advance the state head on its own.
-
-<a name="22-d1-session--bookmark-propagation-protocol"></a>
 
 ### 2.2 Primary reads and bookmarks
 
@@ -37,15 +29,15 @@ A permission check joins a member, teams, group bindings, project grants and the
 
 A session bookmark gives a lower bound on the writes a reader has observed. Another administrator can revoke a permission after that point. The GitHub exchange may return `X-Terroir-D1-Bookmark`, but authorization works without a client echo or a bookmark cookie. Do not replace primary checks with a cached permission set. A D1 read and a later actor write are separate operations. Long uploads and delayed starts need their own commit or dispatch checks.
 
-### 2.3 Bounded D1 schema (identity, RBAC directory, tokens & OIDC)
+### 2.3 D1 schema
 
 The [initial schema](../../apps/control-plane/migrations/0001_initial.sql) stores users, delegated roles, team relationships, grants, token hashes, OAuth codes, GitHub trust and replay records, and day-zero revocations. A trigger revokes gateway grants when a workspace moves to another project. D1 holds neither cloud session credentials nor the audit archive.
 
 The [control plane](../../apps/control-plane/src/artifacts.ts) uses the Secrets Store seed to unwrap per-object R2 customer keys. The [X-Wing envelope](../../packages/crypto/src/index.ts) binds the bucket, object key and expected content. A bucket reader also needs the key material to recover state. A trusted run can read decrypted state through the backend without receiving R2 credentials or keys. Restrict both kinds of access.
 
-## 3. Cloudflare Access edge SSO & cryptographic verification
+## 3. Cloudflare Access
 
-### 3.1 Path-scoped Cloudflare Access topology
+### 3.1 Protected and bypassed paths
 
 The [installer](../../apps/docs/src/content/docs/start/install.md) protects the hostname with a self-hosted Access application. Its initial allow policy selects the configured owner, a single IdP and MFA. Add a domain only if every eligible address may join.
 
@@ -63,9 +55,9 @@ Use these exact machine exceptions. A Bypass policy skips the interactive login 
 | `/internal/tf-credentials/*` | Bypass | Phase bearer, run ID and activation epoch |
 | `/internal/executor/*` | Bypass | Phase bearer and runner secret, with a separate bounded recovery check |
 
-Keep the default protection over every browser route. The [Worker configuration](../../apps/control-plane/cloudflare.config.ts) sends API requests to the Worker before the static asset fallback. That routing rule grants no Access exception. The router maps `/api/internal/v2/` and `/api/internal/admin/` to shared handlers. It selects the **credential type from the original URL**. A bearer cannot stand in for browser SSO, and an Access assertion cannot replace machine authorization. Mixed credentials fail authentication on those protected routes. Both Workers disable preview URLs and `workers.dev`.
+Keep the default protection over every browser route. The [Worker configuration](../../tools/bootstrap/deploy-config.ts) sends every request to the Worker before static assets. That routing grants no Access exception. The router maps `/api/internal/v2/` and `/api/internal/admin/` to shared handlers. It selects the **credential type from the original URL**. A bearer cannot stand in for browser SSO, and an Access assertion cannot replace machine authorization. Mixed credentials fail authentication on those protected routes. Both Workers disable preview URLs and `workers.dev`.
 
-### 3.2 Mandatory `Cf-Access-Jwt-Assertion` verification (why `ctx.access` is forbidden)
+### 3.2 Verifying `Cf-Access-Jwt-Assertion`
 
 The [authentication adapter](../../apps/control-plane/src/identity/credentials.ts) passes the signed assertion to the [verifier](../../apps/control-plane/src/identity/common.ts). Identity comes from verified claims. Request email headers, cookies and runtime context are insufficient. Require RS256, a key ID, the configured team issuer and application audience, `sub`, `iat` and `exp`. Validate time bounds, reject issuance more than 30 seconds ahead, require an email and reject a supplied token type other than `app`. The verifier uses `jose` with the team’s `/cdn-cgi/access/certs`, a five-minute key cache and a 30-second refresh cooldown. Loopback fixtures are restricted to local development.
 
@@ -83,13 +75,13 @@ The [authentication adapter](../../apps/control-plane/src/identity/credentials.t
 
 The [team directory](../../apps/control-plane/src/identity/teams.ts) distinguishes direct assignments from signed `custom.groups` or `groups`. Newer assertions replace the stored groups. A missing list on a newer assertion clears old memberships. Group access expires with the assertion that supplied it, even for a longer-lived CLI token. Removing a direct assignment leaves a matching group grant intact. For immediate removal, change the binding or disable the member. Public team relationships report direct assignments so Terraform can reconcile them. The browser reports direct, group or both.
 
-## 4. `terraform login` (`login.v1`) OAuth 2.0 + PKCE protocol
+## 4. `terraform login`
 
-### 4.1 Remote service discovery (`GET /.well-known/terraform.json`)
+### 4.1 Discovery
 
 [Discovery](../../apps/control-plane/src/index.ts) advertises `login.v1` with client `terraform-cli`, grant `authz_code`, ports 10000–10010, `/oauth/authorize` and `/oauth/token`. The [consent handler](../../apps/control-plane/src/identity/oauth.ts) accepts the Terraform callback `http://localhost:<port>/login` within that range. The installer uses a distinct `http://127.0.0.1:<port>/install` callback in the same range. Terraform may listen on IPv4 loopback while sending this literal hostname.
 
-### 4.2 Authorization & consent (`GET /oauth/authorize` & `POST /oauth/authorize`)
+### 4.2 Consent (`/oauth/authorize`)
 
 1. The CLI generates a verifier and opaque state. Require `response_type=code`, `S256`, a 43-character challenge, nonempty state up to 512 characters, unique parameters and the exact callback.
 2. The browser signs in through Access. Consent names the account and distinguishes the Terraform and Terroir CLIs. Only the Terraform owner login can administer team and organization tokens. A ten-minute HMAC binds the user, deadline and original query.
@@ -100,8 +92,6 @@ The [team directory](../../apps/control-plane/src/identity/teams.ts) distinguish
 The CLI submits a form with `grant_type=authorization_code`, the same redirect, code and verifier. Accept the public client via Basic with an empty secret or the form’s `client_id`. Reject conflicting identities, nonempty secrets, repeated fields and Access assertions.
 
 `issued → consumed` is a single-use transition. The successful batch checks the live code and member, inserts one user token and deletes the code. A well-formed but wrong verifier or redirect consumes the code. A concurrent redemption cannot mint a second token. Expiry, failed redemption or a lost success response requires a fresh login. Terraform receives a 90-day bearer. The Terroir installer checks for a verified owner and keeps its one-hour bearer in process memory. Neither receives a refresh token. Group access may end sooner. Sign in through Access again to supply fresh groups.
-
-<a name="5-6-tier-api-token-partitioning--lifecycle"></a>
 
 ## 5. Principals, credential lifetimes and revocation
 
@@ -121,7 +111,7 @@ The [credential adapter](../../apps/control-plane/src/identity/credentials.ts) r
 
 For database tokens, the wire value is `<prefix><id suffix>.<secret>`. The server generates a 16-character ID suffix and a 32-byte random secret encoded as 43 base64url characters. Look up `api_tokens.id` with the `at-` prefix, check kind and expiry and compare `SHA-256(full bearer)` with `hash` using the timing-safe comparison. Only the legacy installer supplies the day-zero hash and deadline as Worker secrets. Executor hashes live in workspace admission, outside the token table.
 
-### 5.2 Authentication middleware & anti-amplification rules
+### 5.2 Token issuance and rotation
 
 - [Token endpoints](../../apps/control-plane/src/identity/tokens.ts) return plaintext once on creation. Later reads return metadata. `last_used` writes are throttled to about once per five minutes. An inventory timestamp cannot establish whether a token is still usable.
 - Only a browser session can create a personal token through the user endpoint, for its own user. CLI authorization is a separate consent flow. A user can list and revoke their own tokens. An owner can also delete another user’s token by ID.
@@ -142,7 +132,7 @@ A [signed path](../../apps/control-plane/src/signed.ts) carries an encrypted pri
 | --- | --- |
 | State and plan JSON download redirects | 60 seconds |
 | Configuration and state upload | Remaining reservation, up to 15 minutes |
-| Signed HTTP log stream | Three hours, subject to current identity, permissions and log retention |
+| Signed HTTP log stream | Three hours, or up to 25 hours for an unfinished apply with a longer timeout. Subject to current identity, permissions and log retention. |
 
 ### 5.4 Bootstrap and executor phases
 
@@ -160,17 +150,17 @@ The [bootstrap defaults](../../apps/control-plane/src/directory/input.ts) disabl
 
 The [runner](../../containers/tf-runner/src/phase.ts) writes host-specific credentials under its disposable home. It supplies `TF_VAR_management_token` to an ephemeral, sensitive Terraform input only for bootstrap. The HTTP backend keeps its own executor credential. Legacy bootstrap state also holds a longer-lived Cloudflare infrastructure token. Keep the separate Worker deployment token outside the runner. See [credential lifetimes](07-bootstrap-and-terraform-module.md#23-credential-lifetimes).
 
-## 6. Centralized 3-tier granular RBAC (`packages/rbac`)
+## 6. Permissions
 
-### 6.1 Authoritative data ownership across D1 & noun DOs
+### 6.1 Who can administer what
 
 [Authorization](../../apps/control-plane/src/identity/authorization.ts) checks that the requested workspace exists and belongs to the referenced project. CI, executor, management and day-zero identities have distinct rules. An owner has the full administrative set. The bootstrap workspace rejects ordinary team, organization-token and delegated admin access.
 
 Elsewhere, an organization admin can manage projects, workspaces and teams and read audit history. Only the owner’s browser may assign an organization role. The role is stored in D1. Assigning a team preset cannot promote a member to organization admin. Deleting a team with a live token or a group mapping requires an owner, initial provisioning authority or an approved bootstrap apply.
 
-### 6.2 Granular capability schema & preset mappings
+### 6.2 Presets and capabilities
 
-[Grant input](../../apps/control-plane/src/identity/grants.ts) and the [resolver](../../packages/rbac/src/index.ts) share these workspace effects. Project grants also determine access to the project itself.
+[Grant input](../../apps/control-plane/src/identity/grants.ts) and the [resolver](../../packages/rbac/src/index.ts) share these workspace effects. The resolver is the authoritative list of capabilities. Project grants also determine access to the project itself.
 
 | Preset | Applicable scope | Effective access |
 | --- | --- | --- |
@@ -183,8 +173,6 @@ Elsewhere, an organization admin can manage projects, workspaces and teams and r
 
 For example, a reviewer who should see runs without raw state needs a custom grant with `runs=read`, `state-versions=none` and `variables=none`. Use `read-outputs` only when the reviewer may see sensitive output details too. An API read of a sensitive variable hides its value. A plan or raw state can still expose secrets.
 
-<a name="63-deterministic-resolution-algorithm-packagesrbacresolvets"></a>
-
 ### 6.3 Deterministic resolution algorithm
 
 1. Load every effective team for the subject. A team token selects only its team.
@@ -196,11 +184,9 @@ For example, replacing one team’s project write grant with a custom read-only 
 
 **Output sharing.** An ordinary producer can share globally, within its project or with named consumers. The [output handler](../../apps/control-plane/src/state/resources.ts) rechecks authorization and the current head. An approved consumer executor can retrieve every current output, including sensitive values through individual detail reads. Historical output access requires state read permission. Sharing grants no state download. A regular `tfe_outputs` data source may copy secrets into consumer state. The reserved bootstrap workspace cannot publish shared outputs.
 
-### 6.4 Strict HTTP status semantics (`401` vs. `403` vs. `404`)
+### 6.4 HTTP status codes
 
 Missing or invalid authentication normally returns 401. The common permission guard returns 404 for an unreadable project or workspace and 403 for a denied action on a visible resource. Route-specific checks can deny earlier. For example, an invalid signed path returns 403. A stale trust editor receives 409 and must reload before deciding again.
-
-<a name="65-real-time-revocation-tombstones-via-orghubdo"></a>
 
 ### 6.5 Revocation and live views
 
@@ -212,7 +198,7 @@ For example, a CI job can hand a plan to an owner and exit. When the owner retur
 
 A bootstrap change may replace the very rule that queued it. Require the rule through the [final runner check](../../apps/control-plane/src/runner.ts) after initialization. At that point the run records an active management grant for its exact apply receipt. Afterward the provider uses [the approving owner's authority](../../apps/control-plane/src/runs/model.ts). Its token must still match the live workspace, phase, receipt and explicit token delegation. Stopping the run, closing its receipt, losing owner authority or expiring the credential ends that access. Updating the GitHub rule invalidates the previous CI credential immediately. This distinction lets the provider finish its own trust update and continue managing the approved resources.
 
-## 7. Inbound GitHub OIDC & managed outbound OIDC gateway (`apps/oidc-gateway` + `packages/oidc`)
+## 7. Inbound GitHub proof and outbound cloud identity
 
 **Inbound.** [Chapter 08](08-github-actions-and-inbound-oidc.md) covers workflow setup. The [exchange](../../apps/control-plane/src/identity/trust.ts) verifies GitHub’s proof and [evaluates policy](../../packages/oidc/src/index.ts) for a single workspace. Record the hashed proof ID and insert the bearer hash in one transaction. A running job must supply fresh proof to obtain another bearer. It can act on its run only when the verified admission identity still matches.
 
@@ -227,9 +213,9 @@ The [route allowlist](../../apps/control-plane/src/identity/credentials.ts) and 
 
 **Outbound.** Cloudflare issues the workload token. Terroir holds no OIDC signing key and publishes no OIDC discovery document or JWKS. Only provider session credentials reach the runner from this exchange. The raw Cloudflare JWT stays out of the runner. Inbound GitHub authorization by itself conveys no cloud role.
 
-### 7.1 Dedicated isolated gateway Worker (`terroir-oidc-gateway`)
+### 7.1 The private gateway Worker
 
-The [gateway configuration](../../apps/oidc-gateway/cloudflare.config.ts) creates static RS256 token bindings for distinct audiences. Only the private gateway has these bindings. The [gateway entrypoint](../../apps/oidc-gateway/src/index.ts) returns 404 for HTTP. The control plane uses the `OIDC_GATEWAY` service binding. The gateway calls back to `GatewayAuthority` for live authorization.
+The [gateway configuration](../../tools/bootstrap/deploy-gateway-config.ts) creates static RS256 token bindings for distinct audiences. Only the private gateway has these bindings. The [gateway entrypoint](../../apps/oidc-gateway/src/index.ts) returns 404 for HTTP. The control plane uses the `OIDC_GATEWAY` service binding. The gateway calls back to `GatewayAuthority` for live authorization.
 
 The [generated manifest](../../infra/bootstrap/modules/terroir-workspace/gateway.tf) binds one tenant workspace ID, project ID and phase to fixed destinations. For example, `terroir:acme:Network.Core:prod:plan` represents project `Network Core`. The [AWS](../../infra/bootstrap/modules/terroir-oidc-aws/main.tf) and [GCP](../../infra/bootstrap/modules/terroir-oidc-gcp/main.tf) examples constrain issuer `https://oidc.cloudflare.com/accounts/<account-id>`, deployed gateway subject `worker:<worker-id>` and phase audience. Configure trust and least-privilege permissions in a separate IAM root. The template does not automatically combine audiences when a provider reaches a limit.
 
@@ -254,37 +240,32 @@ The [generated manifest](../../infra/bootstrap/modules/terroir-workspace/gateway
 | AWS | STS `AssumeRoleWithWebIdentity` for 900 seconds | `AWS_CONTAINER_CREDENTIALS_FULL_URI` and a random `AWS_CONTAINER_AUTHORIZATION_TOKEN` |
 | GCP | Workload Identity Federation through STS, then `generateAccessToken` for the target service account for 3,600 seconds | `GCE_METADATA_HOST` and the Google metadata protocol. Return a final access token with expiry. An executable subject-token source expects a different credential type. |
 
-Both integrations require live identity and refresh checks with the stock providers on dedicated targets. A mocked response or a successful activation probe alone cannot qualify refresh. Other outbound exchanges are deferred.
-
-<a name="8-unbounded-append-only-audit-log-auditsinkdo--r2-never-d1"></a>
+Live identity and refresh checks with the stock providers are still outstanding for both clouds. A mocked response or a successful activation probe cannot qualify refresh. AWS and Google Cloud are the only supported exchanges.
 
 ## 8. Append-only audit history
 
-### 8.1 Architectural invariant
+### 8.1 Where history lives
 
 Mutation receipts belong beside the operation or in the [audit sink](../../apps/control-plane/src/events.ts). Keep unbounded history in the audit bucket. State and audit history are retained indefinitely. Closed-run log and plan retention is separate and defaults to 30 days.
 
-### 8.2 Audit event schema
+### 8.2 Event contents
 
 An event contains `id`, `at`, `actor`, `action`, `target` and `details`. Use a route template and bounded target for API mutations. Explicit events allowlist fields such as workspace, run, receipt, decision reason and credential expiry. Keep secrets out of reasons. Never record bearer values, signed URLs, raw claims documents, state or plan contents.
 
 [GitHub activity](../../apps/web/src/organization.tsx) uses the same authorized pages. Exchange events record latency and, when verified and associated with a known workspace, workflow context. Planned and terminal run events identify the originating workflow separately from the person who approved or canceled the run. Their elapsed time includes approval waits. The UI resolves a rule name only for the same revision and links runs through visible workspaces.
 
-<a name="83-auditsinkdo-batching-r2-partitioning--daily-manifests"></a>
-
-### 8.3 AuditSinkDO batching and archive recovery
+### 8.3 Batching and archive recovery
 
 - `intent → pending`. After authentication, middleware records an intent before a protected API mutation. Completion atomically replaces it with an outcome. A stranded intent becomes `unknown` after five minutes. Inspect the resource before repeating the operation. Run decisions use a separate durable outbox.
 - **Credential exchange.** Store a neutral intent before consuming an OAuth authorization code or GitHub proof. An unavailable intent store returns 503 before redemption. Once the credential commits, return it even if audit completion fails. An unconfirmed intent can age into `unknown`. This does not authorize a second redemption.
-
 - `pending → sealed → archived`. Freeze the upper sequence number for a batch of up to 100 events. Write the JSON array to `audit/v1/<16-digit-segment>.json`. For replayable event IDs write deduplication receipts under `audit/receipts/v1/`. Advance the archived cursor and delete pending rows only after publication.
 - A retry uses the same sealed bytes. The [artifact store](../../apps/control-plane/src/artifacts.ts) conditionally publishes wrapped keys and objects, checks content identity and rejects conflicting writes. Stable event IDs are checked against pending rows and archived receipts.
 
-### 8.4 Audit retrieval API (`GET /api/internal/audit`)
+### 8.4 Reading the audit log (`GET /api/internal/audit`)
 
 Browser users need `audit:read`, granted to the owner and organization admins. Read `{ events, next }` newest sequence first. Pass `next` unchanged as `?before=` until it is null. Each page contains at most 50 events and reads at most five archive segments. UI filters apply to that page. A page without GitHub events can still have older matches.
 
-## 9. Security threat model & mitigations
+## 9. Operational risks
 
 | Operational risk | Response |
 | --- | --- |
@@ -294,4 +275,4 @@ Browser users need `audit:read`, granted to the owner and organization admins. R
 | Configuration or a provider discloses secrets | Limit code authors and reviewers, protect state readers, use synthetic inputs for untrusted tests and separate plan and apply cloud permissions. Masking logs cannot constrain arbitrary code. |
 | Access or control-plane lockout | Follow the [operator procedure](../../apps/docs/src/content/docs/operations/backup.md) and [offline reader](../../apps/cli/README.md). Verify the authenticated chain under an external fence. Never infer the committed head from the newest object or expose escrow through the UI. |
 
-For changes, start with [identity histories](../../apps/control-plane/src/identity/lifecycle.test.ts), [trust properties](../../packages/oidc/src/index.test.ts) and [gateway exchange checks](../../apps/oidc-gateway/src/exchange.test.ts). Use the [testing plan](../sprint/testing.md) for browser, CLI, revocation and hosted milestones.
+For changes, start with [identity histories](../../apps/control-plane/src/identity/lifecycle.test.ts), [trust properties](../../packages/oidc/src/index.test.ts) and [gateway exchange checks](../../apps/oidc-gateway/src/exchange.test.ts). [Testing](../testing.md) covers integration and hosted checks.

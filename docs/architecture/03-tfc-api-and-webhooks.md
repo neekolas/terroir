@@ -2,9 +2,9 @@
 
 Terroir serves a single organization over HTTPS. A stock Terraform CLI selects its workspace through `cloud {}`. The official TFE provider manages resources through the same API. Inside a remote run, Terraform uses a separate HTTP backend scoped to that run.
 
-**Only Terraform 1.17.3 is qualified.** The reference provider is `hashicorp/tfe` 0.84.0. Each newer stable release needs its own qualification. These versions identify the client contract. The [verification plan](../sprint/testing.md) defines the evidence required before release.
+**Only Terraform 1.17.3 is qualified.** The reference provider is `hashicorp/tfe` 0.84.0. Each newer stable release needs its own qualification. These versions identify the client contract. The [compatibility page](../../apps/docs/src/content/docs/reference/compatibility.md) lists what has been verified.
 
-[Execution and ownership](#1-execution-and-ownership) · [Login](#2-discovery-and-login) · [Operations](#3-operation-guide) · [Limits](#4-wire-format-and-limits) · [Transfers](#5-signed-transfers) · [GitHub Actions](#6-github-actions) · [Validation](#7-validation)
+[Execution and ownership](#1-execution-and-ownership) · [Login](#2-discovery-and-login) · [Operations](#3-operation-guide) · [Limits](#4-wire-format-and-limits) · [Transfers](#5-signed-transfers) · [GitHub Actions](#6-github-actions) · [Testing a change](#7-testing-a-change)
 
 ## 1. Execution and ownership
 
@@ -28,11 +28,11 @@ The [directory](../../apps/control-plane/src/directory/store.ts) reserves names 
 3. `terraform login <hostname>` opens `/oauth/authorize`. Access authenticates the user. Consent binds the request to the signed-in user, S256 challenge, client and exact `http://localhost:<port>/login` callback on ports 10000–10010. The callback echoes the CLI's opaque state. `POST /oauth/token` accepts the client identity in Basic or the form body and exchanges a single-use, 60-second code for a revocable 90-day user token. A failed verifier consumes the code.
 4. `terraform init` reads the entitlement set and workspace permissions, execution mode, version and project. Check `operations` and the effective mode. For migration, use interactive `terraform init`. For legacy installations, follow [cutover and verification](../../infra/bootstrap/README.md#migrate-once) before releasing the local backup.
 
-[Discovery and routing](../../apps/control-plane/src/index.ts) keep the browser and machine paths distinct. Browser aliases under `/api/internal/v2/` require verified Access. Browser writes and socket handshakes check the origin. Stock clients use a bearer token under `/api/v2/` except for public ping. A signed transfer validates its own path. See [OAuth](../../apps/control-plane/src/identity/oauth.ts), [credential scopes](../../apps/control-plane/src/identity/credentials.ts) and the [edge route policy](09-implementation-contracts.md#access-streams-and-protocol-r13r15-r30r39).
+[Discovery and routing](../../apps/control-plane/src/index.ts) keep the browser and machine paths distinct. Browser aliases under `/api/internal/v2/` require verified Access. Browser writes and socket handshakes check the origin. Stock clients use a bearer token under `/api/v2/` except for public ping. A signed transfer validates its own path. See [OAuth](../../apps/control-plane/src/identity/oauth.ts), [credential scopes](../../apps/control-plane/src/identity/credentials.ts) and the [edge route policy](09-implementation-contracts.md#access-streams-and-protocol).
 
 ## 3. Operation guide
 
-Paths in this section are relative to `/api/v2` unless they start with `/internal/` or `/api/v1/`. Treat IDs, upload URLs and download URLs as opaque. Use the [provider inventory](07-bootstrap-and-terraform-module.md#3-official-hashicorptfe-provider-inventory) to map each Terraform resource and data source to its acceptance scenario.
+Paths in this section are relative to `/api/v2` unless they start with `/internal/` or `/api/v1/`. Treat IDs, upload URLs and download URLs as opaque. Use the [provider inventory](07-bootstrap-and-terraform-module.md#3-official-hashicorptfe-provider-inventory) for the supported Terraform resources and data sources.
 
 ### 3.1 Organizations and projects
 
@@ -65,11 +65,11 @@ List or create at `/organizations/:org/workspaces`. Read, PATCH, DELETE or POST 
 | `apply` or `destroy` | Neither flag | Join the writer queue. Respect explicit `auto-apply=false`. Destroy also sets `is-destroy` and checks workspace policy. |
 | `apply FILE` | Reuse saved run | Reauthorize, rejoin the queue and recheck the pinned state and inputs before dispatch. A stale plan needs a new plan. |
 
-The [admission rules](../../apps/control-plane/src/runs/admission.ts) cover refresh, refresh-only, minimal refresh, targets, replacements, run variables and empty applies. For example, refresh-only cannot combine with destroy or minimal refresh. Configuration generation and action invocation are unsupported. See [configuration publication](../../apps/control-plane/src/runs/configuration-store.ts), [run routes](../../apps/control-plane/src/runs.ts) and [client flags](../research/terraform-client-contract.md#upload-execute-and-follow-logs).
+The [admission rules](../../apps/control-plane/src/runs/admission.ts) cover refresh, refresh-only, minimal refresh, targets, replacements, run variables and empty applies. For example, refresh-only cannot combine with destroy or minimal refresh. Configuration generation and action invocation are unsupported. See [configuration publication](../../apps/control-plane/src/runs/configuration-store.ts), [run routes](../../apps/control-plane/src/runs.ts) and [client flags](12-terraform-client-contract.md#upload-execute-and-follow-logs).
 
 **The `tfe_workspace_run` destroy sentinel is a success signal.** The [pinned provider](https://github.com/hashicorp/terraform-provider-tfe/blob/v0.84.0/internal/provider/workspace_run_helpers.go#L161-L174) treats the 422 detail `Configuration version is missing` as a successful no-op during destruction. Reserve it for an authorized public destroy with no selected version on a pristine, unlocked remote workspace where destroy is enabled. Exclude CI, bootstrap and browser requests. The [workspace guard](../../apps/control-plane/src/state/actor.ts) checks for prior state, pending writes, recovery and publication evidence. Missing artifacts, explicit bad IDs and uncertain outcomes must stay errors. Reusing that text could make Terraform forget resources that still exist.
 
-While `pending` or `confirmed`, Terraform may also read [the organization queue and capacity](../research/terraform-client-contract.md#following-a-queued-run). Both must stay readable for the authorized caller. Abandoning the CLI does not revoke an accepted approval. Inspect the original run before resubmitting.
+While `pending` or `confirmed`, Terraform may also read [the organization queue and capacity](12-terraform-client-contract.md#following-a-queued-run). Both must stay readable for the authorized caller. Abandoning the CLI does not revoke an accepted approval. Inspect the original run before resubmitting.
 
 ### 3.4 Approval, cancellation and recovery
 
@@ -97,7 +97,7 @@ The [cloud state API](../../apps/control-plane/src/state.ts) serves CLI state op
 - A producer manages explicit consumers at `/workspaces/:id/relationships/remote-state-consumers`. A shared executor gets a minimal workspace with `include=outputs` and **all current outputs, including sensitive values**. Historical values require state read access. A consumer grant gives no raw state access. A regular data source may persist secrets in downstream state. Bootstrap cannot share its outputs.
 - Use POST and [DELETE](https://developer.hashicorp.com/terraform/cloud-docs/api-docs/workspaces#delete-remote-state-consumers) for individual grants. Deleting a workspace removes its grant. A later DELETE ignores absent IDs and still removes the requested live grants. Live targets must be readable. [PATCH](https://developer.hashicorp.com/terraform/cloud-docs/api-docs/workspaces#replace-remote-state-consumers) on the stock API requires organization-wide workspace management. The browser uses a separate, revision-checked edit that requires visibility of the complete prior list.
 
-An upload acknowledgement identifies the version created by that declaration. It may already be historical. Terroir exposes `is-current` in the version attributes and `X-Terroir-State-Current` on a successful raw PUT. See [replay and forced writes](../research/terraform-client-contract.md#state-has-two-different-protocols).
+An upload acknowledgement identifies the version created by that declaration. It may already be historical. Terroir exposes `is-current` in the version attributes and `X-Terroir-State-Current` on a successful raw PUT. See [replay and forced writes](12-terraform-client-contract.md#state-has-two-different-protocols).
 
 #### Internal runner HTTP backend
 
@@ -159,17 +159,15 @@ State downloads, `GET /plans/:id/json-output` and `GET /plans/:id/json-output-re
 | 8 | go-tfe recognizes pending state by error text | Return 422 with `latest state version is still pending` on delayed unlock. A generic 409 means lock conflict. |
 | 9 | The CLI treats `canceled` as failure | With both `X-Terraform-Integration: cloud` and `Terraform-Version`, project `force_canceled` to `canceled`. Keep `cancellation-kind=force_canceled` and the original audit outcome. These headers grant no access. |
 
-<a id="6-github-inbound-webhook-engine-webhooksgithub---repodo"></a>
-
 ## 6. GitHub Actions
 
-The older webhook design was superseded. Terroir has no inbound GitHub App webhook or repository actor in v1. [The Actions](../../actions/README.md) exchange GitHub proof at `POST /api/v1/ci/token-exchange`. [Trust rules](../../apps/control-plane/src/identity/trust.ts) bind the workspace, workflow, repository, event and permitted scope. A 60–900 second credential can be renewed only with fresh proof.
+Terroir has no GitHub App and receives no webhooks. [The Actions](../../actions/README.md) exchange GitHub proof at `POST /api/v1/ci/token-exchange`. [Trust rules](../../apps/control-plane/src/identity/trust.ts) bind the workspace, workflow, repository, event and permitted scope. A 60–900 second credential can be renewed only with fresh proof.
 
 A speculative plan requires a plan grant. A protected main push can request queue or apply according to the workspace rule. The Action uploads an archive, creates a run and polls metadata. It reports a link and counts. CI has no raw logs, plan JSON or state download. A manual handoff ends the job after the plan and link are published. A job that reaches its deadline first must report an incomplete result. Neither outcome confirms the run. Bootstrap allows a protected main push to queue a normal plan and requires owner approval in Terroir.
 
-## 7. Validation
+## 7. Testing a change
 
-Use the [pinned client contract](../research/terraform-client-contract.md) and [milestone test budget](../sprint/testing.md). Terraform and the provider both use go-tfe v1.112.0 and also depend on different v2 releases. Test the clients that users run. A historical go-tfe assertion expects plaintext in a sensitive output list. Record that mismatch without changing the assertion or relaxing redaction.
+Start from the [stock client contract](12-terraform-client-contract.md) and its [known upstream mismatches](12-terraform-client-contract.md#known-mismatches-with-upstream-tests). [Testing](../testing.md#upstream-suites) explains how to run the upstream suites. Test the clients that users run.
 
 - Compare local and remote execution with the same trusted configuration. Check state identity, the presence or absence of a remote run, explicit target inputs and the output of `terraform.workspace`.
 - Exercise saved-plan confirmation after a competing state write. Require stale rejection. Confirm a forced stop produces a failing CLI exit.
