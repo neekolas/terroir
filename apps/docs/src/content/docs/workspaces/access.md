@@ -75,6 +75,8 @@ When a write is refused, Terraform leaves the workspace locked. Check that no lo
 
 Whoever can change the execution mode decides which of these rules applies. Anyone with settings access to the workspace, its project or the organization can.
 
+**Override this team’s project permissions** replaces what a team inherits from the project with its grant on one workspace. It needs permission to manage team access on the project as well as `admin` on the workspace. A workspace admin alone cannot limit the admins of the project.
+
 Configure [GitHub callers](/runs/github/) separately from team membership.
 
 ## Create or move a workspace
