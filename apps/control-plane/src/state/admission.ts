@@ -477,6 +477,7 @@ export class Admission extends Records {
     timeoutMinutes = 120,
     sensitiveInputs = false,
     bootstrap?: BootstrapScope,
+    appliedSecrets?: string,
   ): Promise<DispatchDecision> {
     return this.guardExecution(runId, bootstrap, (policy) =>
       this.tx<DispatchDecision>(() => {
@@ -508,6 +509,7 @@ export class Admission extends Records {
         // attribute. A future plan can print it after the input is removed.
         // Record the boundary before the first possible provider mutation.
         if (phase === "apply" && sensitiveInputs) this.kv.put("logs:protected", true);
+        if (phase === "apply" && appliedSecrets) this.kv.put("logs:secrets", appliedSecrets);
         const boundAt = Date.now();
         this.sql.exec(
           "UPDATE admission SET state='dispatched',tokenHash=?,headId=?,boundAt=?,expires=? WHERE receiptId=?",
@@ -533,6 +535,10 @@ export class Admission extends Records {
   protected protectedLogs() {
     // State without recorded provenance must keep its logs protected.
     return this.kv.get<boolean>("logs:protected") ?? this.current !== null;
+  }
+  // Encrypted values of the secrets that earlier applies received.
+  appliedSecrets() {
+    return this.kv.get<string>("logs:secrets") ?? null;
   }
   executionPolicy(runId: string, phase: Phase, receiptId: string) {
     if (!this.livePhase(runId, phase, receiptId)) return null;

@@ -11,6 +11,7 @@ import {
   type PhaseResult,
 } from "../../../packages/runner-port/src/index.ts";
 import { credentials } from "./credentials.ts";
+import { sensitiveValues, type Secret } from "./mask.ts";
 import { ProtectedLog } from "./protected-log.ts";
 import { digest, relay } from "./relay.ts";
 import {
@@ -193,17 +194,18 @@ export async function phase(
     command.relaySecret,
     Buffer.from("run:" + command.token).toString("base64"),
   ]);
-  // Matching today's inputs cannot mask old values in a diff, rendered HCL,
-  // provider messages or the previous state of a deleted variable.
+  // Masking is a safeguard for errors, not a boundary. A diff or a rendered plan
+  // prints far more values, so only errors show any of Terraform's own text.
   const protectedLog =
     command.protectedLogs || command.managementToken || command.variables.some((v) => v.sensitive)
-      ? new ProtectedLog(command.phase)
+      ? { init: new ProtectedLog("init"), phase: new ProtectedLog(command.phase) }
       : undefined;
   if (command.managementToken) secrets.add(command.managementToken);
   const io = relay(command, secrets, signal);
   let created = false;
   let close = () => {};
   let stage = "preparation";
+  let explain: (() => Promise<string>) | undefined;
   try {
     if (
       command.terraformVersion !== "1.17.3" ||
@@ -265,7 +267,7 @@ export async function phase(
     close = await credentials(command, env, secrets);
     const invoke = async (args: string[]) => {
       signal.throwIfAborted();
-      const events = args[0] === command.phase ? protectedLog : undefined;
+      const events = args[0] === "init" ? protectedLog?.init : protectedLog?.phase;
       if (events) args.splice(1, 0, "-json");
       const child = spawn(...confined(terraform, args), {
         ...confinedUser,
@@ -327,6 +329,54 @@ export async function phase(
       }
     };
 
+    const show = async (args: string[]) => {
+      const { stdout } = await execute(...confined(terraform, ["show", "-json", ...args]), {
+        ...confinedUser,
+        cwd,
+        env,
+        signal,
+        timeout: 60_000,
+        maxBuffer: 32 * 1024 * 1024,
+      });
+      return stdout;
+    };
+    // Terraform saves a plan even when planning fails. It holds secrets that
+    // a data source returned in this run and that no state has yet.
+    const planned = join(root, "saved.tfplan");
+    const known = async (): Promise<Secret[] | null> => {
+      if (!command.formerSecrets) return null;
+      const found = [
+        ...[...secrets].map((value) => ({ value, hcl: false })),
+        ...command.variables.filter((v) => v.sensitive),
+        ...command.formerSecrets,
+      ];
+      if (!result.started) return found;
+      const documents: string[][] = [[]];
+      if (command.phase === "apply") {
+        documents.push([file]);
+        // A refused checkpoint can hold the only record of a new secret.
+        const refused = await readOutput(join(cwd, "errored.tfstate"), artifactLimit);
+        if (refused) {
+          const copy = join(kept, "errored.tfstate");
+          await writeFile(copy, refused, daemonFile);
+          documents.push([copy]);
+        }
+      } else {
+        const bytes = await readOutput(planned, artifactLimit);
+        if (bytes) {
+          const copy = join(kept, "errored.tfplan");
+          await writeFile(copy, bytes, daemonFile);
+          documents.push([copy]);
+        }
+      }
+      const shown = [];
+      for (const args of documents) shown.push(sensitiveValues(JSON.parse(await show(args))));
+      return found.concat(...shown);
+    };
+    if (protectedLog)
+      explain = async () =>
+        protectedLog[result.started ? "phase" : "init"].failure(await known().catch(() => null));
+
     if (protectedLog) {
       // The stock cloud client skips the first three apply log lines.
       await io.log(
@@ -386,14 +436,13 @@ export async function phase(
     } else {
       const { isDestroy, refreshOnly, refresh, minimalRefresh, targetAddrs, replaceAddrs } =
         command.options;
-      const output = join(root, "saved.tfplan");
       const args = [
         "plan",
         "-input=false",
         "-no-color",
         "-lock=false",
         "-detailed-exitcode",
-        "-out=" + output,
+        "-out=" + planned,
       ];
       if (isDestroy) args.push("-destroy");
       if (refreshOnly) args.push("-refresh-only");
@@ -413,16 +462,10 @@ export async function phase(
       stage = "plan publication";
       // Show the bytes that are uploaded, not a file that a provider can change
       // when this command loads it again.
-      const planBytes = await readOutput(output, artifactLimit);
+      const planBytes = await readOutput(planned, artifactLimit);
       if (!planBytes) throw new Error("Missing saved plan");
       await writeFile(file, planBytes, daemonFile);
-      const { stdout } = await execute(...confined(terraform, ["show", "-json", file]), {
-        ...confinedUser,
-        cwd,
-        env,
-        signal,
-        maxBuffer: 32 * 1024 * 1024,
-      });
+      const stdout = await show([file]);
       count(result, stdout);
       stage = "saved plan upload";
       const plan = await io.upload("plan", planBytes);
@@ -441,7 +484,7 @@ export async function phase(
       };
     }
     timing.execution = Math.round(performance.now() - executing);
-    if (protectedLog) await io.log(protectedLog.success(result), true);
+    if (protectedLog) await io.log(protectedLog.phase.success(result), true);
     result.exitCode = 0;
   } catch {
     result.error = signal.aborted
@@ -449,6 +492,10 @@ export async function phase(
       : stage === "phase authorization"
         ? "Could not verify the current inputs and permissions. Check the workspace and queue a fresh plan."
         : "Runner failed during " + stage;
+    if (explain && !signal.aborted)
+      await explain()
+        .then((text) => io.log(text, true))
+        .catch(() => {});
     await io.log(result.error + "\n", true).catch(() => {});
   } finally {
     if (io.logsIncomplete) result.logsIncomplete = true;

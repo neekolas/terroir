@@ -1,7 +1,9 @@
 import type { Phase, PhaseResult } from "../../../packages/runner-port/src/index.ts";
+import { mask, type Secret } from "./mask.ts";
 
 // Terraform 1.17.3 JSON UI 1.3. The human message, IDs, diagnostic details,
 // provisioner output and even instance keys can contain current or prior state.
+// Only errors show Terraform's own text, after known secrets are masked.
 const actions = new Map([
   ["create", ["Creating", "Created"]],
   ["read", ["Reading", "Read"]],
@@ -38,6 +40,11 @@ function resource(value: unknown) {
   return "a resource";
 }
 
+function place(diagnostic: Row) {
+  const { filename, start } = row(diagnostic.range);
+  return typeof filename === "string" ? `${filename} line ${row(start).line}` : "";
+}
+
 // The cloud CLI and its integration tests expect Terraform's summary format.
 // Never forward @message or report a phase success before checking the exit code.
 function applySummary(changes: Row) {
@@ -54,13 +61,19 @@ function applySummary(changes: Row) {
   return `Apply complete! Resources: ${imported}${add} added, ${change} changed, ${remove} destroyed.\n`;
 }
 
+const errorLimit = 1024 * 1024;
+
 export class ProtectedLog {
-  private readonly phase: Phase;
+  private readonly phase: Phase | "init";
+  private readonly errors: Row[] = [];
+  private errorSize = 0;
+  private omitted = false;
+  private ephemeral = false;
   private ready = false;
   private line: string | null = "";
   private summary?: string;
 
-  constructor(phase: Phase) {
+  constructor(phase: Phase | "init") {
     this.phase = phase;
   }
 
@@ -76,6 +89,55 @@ export class ProtectedLog {
     return `Plan: ${imports}${add} to add, ${change} to change, ${remove} to destroy.\n`;
   }
 
+  // Report the errors once Terraform has stopped and its secrets are known.
+  // Pass null when they are not. The place still comes from the source code.
+  async failure(secrets: Secret[] | null) {
+    // Terraform keeps ephemeral values out of the state and the plan, so
+    // nothing here can recognize one.
+    const reason = this.ephemeral
+      ? "this run uses ephemeral values"
+      : "its secrets could not be masked";
+    const more = this.omitted ? "Some messages were too long to show.\n" : "";
+    if (!this.errors.length) return more;
+    if (secrets && !this.ephemeral) {
+      const texts = this.errors.flatMap(({ summary, address, detail, snippet }) => {
+        const { code, values } = row(snippet);
+        const used = (Array.isArray(values) ? values : [])
+          .map(row)
+          .map(({ traversal, statement }) => `      ${traversal} ${statement}\n`);
+        return [summary, address, code, used.join(""), detail].map((text) =>
+          typeof text === "string" ? text : "",
+        );
+      });
+      const masked = await mask(texts, secrets).catch(() => null);
+      if (masked)
+        return (
+          this.errors
+            .map((error, index) => {
+              const [summary, address, code, used, detail] = masked.slice(index * 5);
+              return (
+                `\nError: ${summary}\n` +
+                (address && `  with ${address}\n`) +
+                (place(error) && `  on ${place(error)}\n`) +
+                (code && `    ${code}\n`) +
+                used +
+                (detail && `\n${detail.trimEnd()}\n`)
+              );
+            })
+            .join("") +
+          "\n" +
+          more
+        );
+    }
+    return (
+      this.errors
+        .map((error) => `Terraform reported an error${place(error) && ` in ${place(error)}`}.\n`)
+        .join("") +
+      `The error text is hidden because ${reason}.\n` +
+      more
+    );
+  }
+
   // Only complete newline-framed records can emit text. Drop an oversized
   // record through its delimiter, even when its suffix looks like a new event.
   write(chunk: string) {
@@ -84,8 +146,10 @@ export class ProtectedLog {
       const newline = chunk.indexOf("\n", at);
       const end = newline < 0 ? chunk.length : newline;
       if (this.line !== null)
-        this.line = this.line.length + end - at > 65_536 ? null : this.line + chunk.slice(at, end);
+        this.line =
+          this.line.length + end - at > errorLimit ? null : this.line + chunk.slice(at, end);
       if (newline < 0) break;
+      if (this.line === null) this.omitted = true;
       if (this.line) output += this.event(this.line);
       this.line = "";
       at = end + 1;
@@ -110,7 +174,13 @@ export class ProtectedLog {
     switch (event.type) {
       case "diagnostic":
         if (event["@level"] === "warn") return "Terraform reported a warning.\n";
-        if (event["@level"] === "error") return "Terraform reported an error.\n";
+        if (event["@level"] !== "error") return "";
+        this.errorSize += line.length;
+        if (this.errorSize > errorLimit) this.omitted = true;
+        else this.errors.push(row(event.diagnostic));
+        return "";
+      case "ephemeral_op_start":
+        this.ephemeral = true;
         return "";
       case "refresh_start":
         return "Refreshing " + resource(hook.resource) + ".\n";

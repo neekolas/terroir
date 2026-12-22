@@ -18,6 +18,7 @@ import { issueManagement, revokeManagement } from "../identity";
 import type { Admission } from "../identity/credentials";
 import { planArtifacts, publishedPlan, runner } from "../runner";
 import { resolveVariables } from "../variables";
+import { rememberSecrets } from "./secrets";
 import { workspace, run, type Env, type Principal } from "../platform";
 import { moveReason } from "../directory/moves";
 import { checkPins } from "./dispatch";
@@ -433,6 +434,15 @@ export class RunDO extends DurableObject<Env> {
         this.save(queued);
       }
       const tokenHash = await sha256(token);
+      const sensitive = variables.some((variable) => variable.sensitive);
+      // Unreadable former values only cost the text of an error. They must not
+      // stop the run, and the runner hides that text without them.
+      const secrets = await rememberSecrets(
+        this.env,
+        r.workspaceId,
+        await store.appliedSecrets(),
+        variables,
+      ).catch(() => null);
       if (!this.activePreparation(job)) return;
       const decision = await store.dispatch(
         runId,
@@ -442,8 +452,10 @@ export class RunDO extends DurableObject<Env> {
         tokenHash,
         pins.generation,
         timeoutMinutes,
-        r.bootstrap || variables.some((variable) => variable.sensitive),
+        r.bootstrap || sensitive,
         bootstrapScope(r),
+        // An apply whose secrets were not recorded must hide later errors.
+        secrets ? secrets.applied : sensitive ? "unreadable" : undefined,
       );
       const active = this.activePreparation(job);
       if (!active) return;
@@ -485,6 +497,7 @@ export class RunDO extends DurableObject<Env> {
       const result = await runner(this.env, runId, phase).execute({
         boundAt: bound.startedAt,
         protectedLogs: policy.protectedLogs,
+        formerSecrets: secrets?.former,
         gatewayRevision: pins.gateway,
         timeoutMinutes,
         runId,
@@ -573,7 +586,9 @@ export class RunDO extends DurableObject<Env> {
           this.fail(
             receipt.result.started
               ? "Terraform " + phase + " failed. Check the phase log."
-              : "Runner startup or authorization failed. Queue a fresh plan.",
+              : receipt.result.error === "Runner failed during init"
+                ? "Terraform initialization failed. Check the phase log."
+                : "Runner startup or authorization failed. Queue a fresh plan.",
           );
           await this.finishStopped(this.current());
         } else await this.complete(r);

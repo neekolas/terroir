@@ -248,9 +248,7 @@ async function check() {
     const response = await api(workspace + "/runs");
     return ((await response.json()) as { data: Run[] }).data;
   };
-  writeFileSync(
-    join(client, "main.tf"),
-    `terraform {
+  const configuration = `terraform {
   cloud {
     hostname = "${host}"
     organization = "${org}"
@@ -260,8 +258,9 @@ async function check() {
 variable "label" { default = "${name}" }
 resource "terraform_data" "fixture" { input = var.label }
 output "proof" { value = terraform_data.fixture.output }
-`,
-  );
+`;
+  const configure = (text: string) => writeFileSync(join(client, "main.tf"), text);
+  configure(configuration);
   await cli("init");
   const pull = async () => JSON.parse(await cli("state", "pull"));
   const output = () => cli("output", "-raw", "proof");
@@ -328,6 +327,29 @@ output "proof" { value = terraform_data.fixture.output }
       after.lineage === head.lineage && after.serial === head.serial,
       "Stale plan changed state",
     );
+    // Errors must explain a failure in a workspace that has held a secret. The
+    // old override is no longer an input, but an unmarked field still holds it.
+    configure(
+      configuration.replace(
+        "input = var.label }",
+        `
+  input = var.label
+  lifecycle { ignore_changes = [input] }
+}
+resource "terraform_data" "broken" {
+  lifecycle {
+    precondition {
+      condition     = var.label == ""
+      error_message = "Refused \${urlencode(terraform_data.fixture.output)}."
+    }
+  }
+}`,
+      ),
+    );
+    const failed = await terraform(client, ["plan"], "", 1);
+    assert(failed.includes("Refused [sensitive]."), "Missing the masked error: " + failed);
+    assert(!failed.includes(privateLabel), "An error disclosed an old override");
+    configure(configuration);
   }
   // The destroy has no override to mask. Terraform can still print the old
   // value through the unmarked computed output in the prior state.

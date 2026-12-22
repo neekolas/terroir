@@ -39,6 +39,8 @@ An environment variable can change which servers a provider talks to and which p
 
 :::caution[Who can read a secret]
 **Sensitive · write only** hides a saved value in the UI and variable API. Anyone who can run arbitrary plan code can still read it. Leave the value blank when editing to preserve a secret. Supply a value to rotate it, remove sensitivity or change its key, category or HCL setting. If Terraform manages the variable and you change only `hcl`, run `terraform apply -replace=<address>`.
+
+When a run that involves secrets fails, everyone who may view the run sees Terraform's error with known secrets replaced by `[sensitive]`. Terroir cannot recognize values shorter than four characters or secrets that are not marked as sensitive. A run that opens an ephemeral resource shows only where the error is.
 :::
 
 ## Share outputs from core-network with api-dev
