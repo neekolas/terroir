@@ -6,13 +6,13 @@ The first plan imports the existing organization as `tfe_organization.this`. The
 
 ## Follow the references
 
-| Declaration                        | Example use                                                                                 |
-| ---------------------------------- | ------------------------------------------------------------------------------------------- |
-| `tfe_organization.this.name`       | Set `organization` on `tfe_project.apps` and `tfe_team.developers`.                         |
-| `tfe_project.apps`                 | Use `.id` as the `project_id` of each application workspace. |
-| `tfe_project.apps.id`              | Attach `tfe_variable_set.region` with `tfe_project_variable_set`.                           |
-| `tfe_workspace.api_prod.id` | Grant the team read access with `tfe_team_access` or identify a run trigger destination.    |
-| `tfe_team.developers.id`           | Use the same team for multiple grants. Membership is independent of the grants.             |
+| Declaration                  | Example use                                                                              |
+| ---------------------------- | ---------------------------------------------------------------------------------------- |
+| `tfe_organization.this.name` | Set `organization` on `tfe_project.apps` and `tfe_team.developers`.                      |
+| `tfe_project.apps`           | Use `.id` as the `project_id` of each application workspace.                             |
+| `tfe_project.apps.id`        | Attach `tfe_variable_set.region` with `tfe_project_variable_set`.                        |
+| `tfe_workspace.api_prod.id`  | Grant the team read access with `tfe_team_access` or identify a run trigger destination. |
+| `tfe_team.developers.id`     | Use the same team for multiple grants. Membership is independent of the grants.          |
 
 Declare a `tfe_workspace` for each root and a `tfe_workspace_settings` for its execution and sharing policy. Reference the resource directly, for example `workspace_id = tfe_workspace.api_prod.id`. The generated `org.tf` looks up the reserved workspace.
 
@@ -59,7 +59,7 @@ Changing a rule's workspace changes its ID. Expect a replacement that removes th
 
 ## Grant access to a cloud provider
 
-GitHub trust controls who can submit a run. Outbound credentials use a separate [workspace grant module](../bootstrap/modules/terroir-workspace-grants/main.tf). First set up the cloud identities in a **separate, trusted IAM root**. Start with dedicated test accounts. Live exchange and refresh checks are [still pending](../../docs/sprint/validation.md#release-gates).
+GitHub trust controls who can submit a run. Outbound credentials use a separate [workspace grant module](../bootstrap/modules/terroir-workspace-grants/main.tf). First set up the cloud identities in a **separate, trusted IAM root**. Start with dedicated test accounts. Live exchange and refresh checks are [still pending](../../apps/docs/src/content/docs/reference/compatibility.md#what-still-needs-a-live-check).
 
 | IAM root                                | Resources                                                                                                                        | Values to supply                                               |
 | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |

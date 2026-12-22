@@ -2,7 +2,7 @@
 
 **One organization can manage Terraform using its own Cloudflare account.** An engineer can use stock Terraform, inspect a plan in the browser, leave it for approval, apply it once and recover if execution stops halfway through. The platform team controls where state, credentials and audit evidence live.
 
-The [implementation contracts](../architecture/09-implementation-contracts.md) define the agreed safety properties. The [state machines](../architecture/10-state-machines.md) describe how to enforce them. This document describes release requirements. Use the [validation record](../sprint/validation.md) to distinguish demonstrated features from pending qualification.
+The [implementation contracts](../architecture/09-implementation-contracts.md) define the safety properties. The [state machines](../architecture/10-state-machines.md) describe how to enforce them. This document states what 1.0 must do. The product is a release candidate. The [compatibility page](../../apps/docs/src/content/docs/reference/compatibility.md) separates verified behavior from checks that are still outstanding. Items under **Later** are not implemented.
 
 ## 1. People and responsibilities
 
@@ -14,7 +14,7 @@ The [implementation contracts](../architecture/09-implementation-contracts.md) d
 
 ## 2. Scope
 
-| v1 | Later |
+| 1.0 | Later, not implemented |
 | --- | --- |
 | Stock Terraform 1.17.3 and `hashicorp/tfe` 0.84.0 for the [named resources and data sources](../architecture/07-bootstrap-and-terraform-module.md#3-official-hashicorptfe-provider-inventory) | Additional versions after qualification, OpenTofu, private module and provider registries |
 | One organization, projects, workspaces, direct and inherited team grants, remote and local execution | Multi-tenant hosting, billing, external agent pools |
@@ -28,7 +28,7 @@ Use a pinned published CLI or a reviewed checkout. [Initialize](../../apps/docs/
 
 - Support human and [agent operation](../../apps/docs/src/content/docs/start/agents.md). A preview identifies the target, release, uploaded files and changes. Deployment authorization and owner approval of a specific Terraform plan are distinct decisions. Resume from observed state and receipts. Never automatically retry an uncertain mutation.
 - Keep global secret values, owner sessions, deployment credentials, plans and Terraform state out of installer files and logs. Only an explicit file recovery choice can write a plaintext recovery key outside the project. Bind runtime keys through Cloudflare Secrets Store. Verify independent seed escrow before relying on the installation. Default to Cloudflare-only recovery with an explicit warning about unrecoverable key loss.
-- Protect browser and OAuth consent paths with Cloudflare Access. Keep discovery and the exact machine routes in [chapter 09](../architecture/09-implementation-contracts.md#access-streams-and-protocol-r13r15-r30r39) reachable without an interactive login. Verify credentials at the service on every protected path.
+- Protect browser and OAuth consent paths with Cloudflare Access. Keep discovery and the exact machine routes in [chapter 09](../architecture/09-implementation-contracts.md#access-streams-and-protocol) reachable without an interactive login. Verify credentials at the service on every protected path.
 - Bind management authority to each live bootstrap phase, including the first run. Permit team and organization token changes only for authorized owners and explicitly delegated later applies. A deployment token must never enter bootstrap Terraform or its state.
 - Keep releases pinned by version and SHA-256. Preserve legacy installations' original backend, release identity and recovery procedure. Never implicitly convert a legacy installation or switch release source.
 - Support maintenance drain, interruption, lockout, authenticated offline export, repair, verification and teardown. Keep the root seed separate from storage access. Preserve independent evidence of the committed head. Never infer success from an upload or an object listing.
@@ -37,7 +37,7 @@ Use a pinned published CLI or a reviewed checkout. [Initialize](../../apps/docs/
 
 ### 4.1 CLI and provider
 
-Support [Terraform discovery and the client contract](../research/terraform-client-contract.md), including `login.v1` with PKCE, `tfe.v2`, `tfe.v2.1`, `tfe.v2.2` and `state.v2`. Keep JSON:API IDs, relationships, pagination, errors, signatures and framing compatible with the pinned clients. Qualify a new version before it becomes selectable.
+Support [Terraform discovery and the client contract](../architecture/12-terraform-client-contract.md), including `login.v1` with PKCE, `tfe.v2`, `tfe.v2.1`, `tfe.v2.2` and `state.v2`. Keep JSON:API IDs, relationships, pagination, errors, signatures and framing compatible with the pinned clients. Qualify a new version before it becomes selectable.
 
 | Workflow | Required behavior |
 | --- | --- |
@@ -109,6 +109,6 @@ Use a dense, readable layout, clear type, hairline dividers and tabular numbers.
 
 Make `⌘K` or `Ctrl+K` useful for navigation, workspaces, projects, run lookup, variable sets and permitted actions. Keep filter and live views responsive. A gap or reconnect must refresh the authorized snapshot. Keep the run console responsive through 50,000 lines, resumable byte delivery and archival. Distinguish a live directory from an interrupted log stream.
 
-## 6. Release requirements
+## 6. Criteria for leaving release candidate
 
-Use [milestone checks](../sprint/testing.md). Preserve upstream assertions and report original and adapted fixtures separately. Require the supported CLI and provider workflows, AWS and GCP live refresh, a clean isolated installation, first remote approval, fresh-clone resumption, interruption, offline repair, a verified no-change plan and teardown. The approved isolated Cloudflare installation is sufficient. Measure a baseline with 100 workspaces, ten viewers, five concurrent plans and 50,000 lines. Wrong results and hangs block release. Timing alone sets no pass threshold.
+These conditions must hold before 1.0 is declared complete. The [compatibility page](../../apps/docs/src/content/docs/reference/compatibility.md#what-still-needs-a-live-check) tracks what is outstanding. Follow [Testing](../testing.md) to produce the evidence. Require the supported CLI and provider workflows, AWS and GCP live refresh, a clean isolated installation, first remote approval, fresh-clone resumption, interruption, offline repair, a verified no-change plan and teardown. A disposable, isolated Cloudflare installation is sufficient. Measure the [performance scenario](../testing.md#performance-scenario). Wrong results and hangs block release. Timing alone sets no pass threshold.

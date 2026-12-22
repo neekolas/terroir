@@ -2,7 +2,7 @@
 
 A single-organization Terraform service for your Cloudflare account. Use a stock Terraform `cloud {}` block to store state, queue remote plans and review changes in the browser. Manage projects, workspaces and access with the Terraform Enterprise provider.
 
-**Release candidate.** The starting client is Terraform 1.17.3 with `hashicorp/tfe` 0.84.0. Compatibility is scoped to [the supported workflows](docs/architecture/09-implementation-contracts.md). Check the [validation record](docs/sprint/validation.md) before trusting the service with live state.
+**Release candidate.** The starting client is Terraform 1.17.3 with `hashicorp/tfe` 0.84.0. Compatibility is scoped to [the supported workflows](docs/architecture/09-implementation-contracts.md). Check the [compatibility and release status](apps/docs/src/content/docs/reference/compatibility.md) before trusting the service with live state.
 
 Run `pnpm run docs` after installing dependencies to open the [Astro manual](apps/docs/README.md) locally. It includes a small organization, a GitHub Actions trust simulator and a run you can step through from approval to recovery.
 
@@ -76,7 +76,7 @@ Review the single addition and approve it. The output should read `Hello from Te
 
 ## Develop
 
-Read [ways of working](docs/sprint/ways-of-working.md) and the [verification plan](docs/sprint/testing.md). Use one checkout per concurrent stack.
+Read [Testing](docs/testing.md) and the [architecture overview](docs/architecture/README.md). Use one checkout per concurrent stack.
 
 ```sh
 pnpm check

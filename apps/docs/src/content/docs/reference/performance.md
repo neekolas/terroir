@@ -58,4 +58,4 @@ An isolated deployment at `605ee17` used real Worker and storage bindings. The h
 
 A separate 95 MiB limit check uploaded in 87.287 seconds and downloaded in 3.395 seconds. The bytes matched. A separate GitHub Actions plan took 16.27 seconds, including 4.583 seconds of runner startup. Allow for container startup and network transfer when estimating hosted performance.
 
-For raw repeat values, phase timings, CPU samples and methodology, see the [benchmark record](https://github.com/neekolas/terroir/blob/main/docs/sprint/benchmarks.md). Check the [release limitations](/reference/compatibility/) before planning production capacity.
+Check the [release limitations](/reference/compatibility/) before planning production capacity.

@@ -1,6 +1,6 @@
 # 07 — Self-hosting and Terraform provider coverage
 
-Use the [installation guide](../../apps/docs/src/content/docs/start/install.md) for commands. The [implementation contracts](09-implementation-contracts.md) and [stock client behavior](../research/terraform-client-contract.md) govern v1.
+Use the [installation guide](../../apps/docs/src/content/docs/start/install.md) for commands. Changes must preserve the [implementation contracts](09-implementation-contracts.md) and [stock client behavior](12-terraform-client-contract.md).
 
 ## 1. Deployment responsibilities
 
@@ -79,11 +79,11 @@ Only legacy roots retain a long-lived Cloudflare infrastructure token. The legac
 
 ## 3. Official `hashicorp/tfe` provider inventory
 
-The [verification plan](../sprint/testing.md) uses these v1 targets. The milestone report records which options and upstream cases passed. Test the resources with the pinned provider against a disposable organization. Include refresh, a clean second plan, import where supported and deletion. Adapt single-organization fixture provisioning only and report adapted cases separately.
+These are the supported resources. The [compatibility page](../../apps/docs/src/content/docs/reference/compatibility.md) records upstream results. When [testing a change](../testing.md#upstream-suites), exercise the resources with the pinned provider against a disposable organization. Include refresh, a clean second plan, import where supported and deletion. Adapt single-organization fixture provisioning only and report adapted cases separately.
 
-### 3.1 Resource targets
+### 3.1 Resources
 
-| Resource | Behavior to verify |
+| Resource | Behavior |
 | --- | --- |
 | `tfe_organization` | Import the installed organization by name, refresh and require a clean plan. Creation, renaming and deletion are unavailable. |
 | `tfe_project` | Create, read, rename and delete. Keep the project ID stable on rename. Reject names that differ only by case from another project. |
@@ -118,10 +118,10 @@ The [project data source](https://github.com/hashicorp/terraform-provider-tfe/bl
 
 ### 3.3 Exclusions
 
-- The installation has one organization. Exclude multi-organization CRUD, organization sharing and administration of separate tenants. Use Cloudflare Access for login.
-- Exclude `tfe_oauth_client`, `data.tfe_oauth_client`, native `vcs_repo` and GitHub App webhooks. GitHub Actions uses inbound OIDC.
-- Private registries, no-code modules, agent pools, policy sets, run tasks, Stacks, Explorer, test variables, `tfe_notification_configuration` and `tfe_audit_trail_token` are outside v1.
-- HCP-specific key and workload identity resources do not configure this installation. The private gateway supports AWS and GCP. Other exchanges and automated encryption key rotation are deferred.
+- The installation has one organization. There is no multi-organization CRUD, organization sharing or administration of separate tenants. Use Cloudflare Access for login.
+- `tfe_oauth_client`, `data.tfe_oauth_client`, native `vcs_repo` and GitHub App webhooks are unsupported. GitHub Actions uses inbound OIDC.
+- Private registries, no-code modules, agent pools, policy sets, run tasks, Stacks, Explorer, test variables, `tfe_notification_configuration` and `tfe_audit_trail_token` are unsupported.
+- HCP-specific key and workload identity resources do not configure this installation. The private gateway supports AWS and GCP. Other exchanges and automated encryption key rotation are unsupported. The [product requirements](../product/prd-1.0.md#2-scope) list planned later work.
 
 ### 3.4 Cloud identity
 
@@ -135,7 +135,7 @@ The gateway exchanges Cloudflare's managed token. The runner receives short-live
 
 ## 4. Governance
 
-### 4.1 Explicit Project & Workspace Management Policy
+### 4.1 Terraform and dashboard ownership
 
 Use Terraform for projects, workspaces, teams, grants and OIDC configuration. Use the dashboard for plan review, approvals and run history. Cloudflare Access authenticates dashboard sessions. The bootstrap runner receives a separate management credential bound to the live run, phase and receipt. Plan credentials are read-only. Apply credentials expire and are revoked at phase end.
 
@@ -157,4 +157,4 @@ The reserved `platform-bootstrap` workspace cannot be a sharing producer. Pass n
 
 Follow the [installer transitions](10-state-machines.md#installation-and-upgrade). Check the published head, recovery marker and zero-change second run. Only [legacy installations](../../infra/bootstrap/README.md#installer-transitions) migrate local state. Preserve their private receipts, signing pins, escrow and original upgrade procedure.
 
-Before an upgrade, [drain active writers](../../apps/control-plane/MAINTENANCE.md). For lockout, follow the [offline recovery runbook](../../apps/docs/src/content/docs/operations/backup.md). Preserve the immutable source and reconcile the destination under a lock. If an interrupted apply might have changed infrastructure, preserve the evidence and require the [warned retry decision](09-implementation-contracts.md#state-and-runner-safety-r01r12-r25r26-r29).
+Before an upgrade, [drain active writers](../../apps/control-plane/MAINTENANCE.md). For lockout, follow the [offline recovery runbook](../../apps/docs/src/content/docs/operations/backup.md). Preserve the immutable source and reconcile the destination under a lock. If an interrupted apply might have changed infrastructure, preserve the evidence and require the [warned retry decision](09-implementation-contracts.md#state-and-runner-safety).

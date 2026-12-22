@@ -1,6 +1,6 @@
 # Core user flows
 
-These journeys describe what the operator should see, when a job can end and how to resume after an interruption. Use [chapter 10](../architecture/10-state-machines.md) for durable records and guards. The [validation record](../sprint/validation.md) distinguishes local demonstrations from hosted tests.
+These journeys describe what the operator should see, when a job can end and how to resume after an interruption. Use [chapter 10](../architecture/10-state-machines.md) for durable records and guards.
 
 ## 1. Finding your work
 
@@ -82,7 +82,3 @@ Open **Settings → Output sharing** on the producer. Prefer named consumers. Or
 ### Flow 7 · Approve a service token change
 
 On the bootstrap run use **Review proposed changes**. Compare the token resource, related grants and proposed replacements with the reviewed commit. Terraform stores service tokens in state. An organization owner can delegate permission to change team and organization tokens in the approval dialog. Leave it clear for other runs. The choice is audited and expires with the phase. A retry always needs a fresh approval.
-
-## 3. Design references
-
-The [original interactive prototype](wireframes/index.html) illustrates the design direction. Its sample identities, settings, timestamps, navigation and success states are illustrative. Use the routes and safeguards above for actual operation. See [the current web application](../../apps/web/README.md) for synchronization behavior.

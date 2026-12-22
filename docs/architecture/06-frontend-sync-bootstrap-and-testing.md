@@ -2,13 +2,13 @@
 
 A tab uses three paths. **Authenticated HTTP** supplies records and accepts decisions. **One organization socket** tells the tab when to read again. **A separate run socket** streams bytes for the visible plan or apply. Check the run status to learn whether an operation succeeded.
 
-The [v1 contracts](09-implementation-contracts.md) govern authorization and recovery. The [state machines](10-state-machines.md) describe the durable decisions behind these views. For the CLI wire format, see the [Terraform client contract](../research/terraform-client-contract.md).
+The [implementation contracts](09-implementation-contracts.md) govern authorization and recovery. The [state machines](10-state-machines.md) describe the durable decisions behind these views. For the CLI wire format, see the [Terraform client contract](12-terraform-client-contract.md).
 
 ## 1. Frontend real-time sync architecture
 
 ### 1.1 Application runtime and build
 
-[Vite builds the React client](../../apps/web/vite.config.ts) into `apps/web/dist/client`. The [control plane build](../../apps/control-plane/vite.config.ts) uses that directory for static assets and checks for an entry page in production. The [Worker configuration](../../apps/control-plane/cloudflare.config.ts) enables single-page fallback and routes `/api/*`, `/.well-known/*`, `/oauth/*`, `/signed/*`, `/internal/*` and `/ws/*` to the Worker first. A direct visit to a workspace URL loads the shell, then the browser resolves the record.
+[Vite builds the React client](../../apps/web/vite.config.ts) into `apps/web/dist/client`. The [control plane build](../../apps/control-plane/vite.config.ts) uses that directory for static assets and checks for an entry page in production. Every request reaches the [Worker](../../apps/control-plane/src/index.ts) first. It serves static assets, with a single-page fallback, for GET requests outside `/api`, `/.well-known`, `/oauth`, `/signed`, `/internal` and `/ws`. A direct visit to a workspace URL loads the shell, then the browser resolves the record.
 
 The [edge policy in chapter 09](09-implementation-contracts.md) requires Cloudflare Access for the UI, assets, browser APIs, WebSocket upgrades and CLI consent page. The [request handler](../../apps/control-plane/src/index.ts) checks the configured origin for browser mutations and socket upgrades. [Authentication](../../apps/control-plane/src/identity/credentials.ts) verifies the Access assertion and resolves the active user.
 
@@ -81,21 +81,21 @@ Use domain terms in headings, badges, errors and empty states. Keep internal ser
 
 [The router](../../apps/web/src/main.tsx) registers `/` and a catch-all route. The shell parses path segments and dispatches to typed React components. [Resource types and relationship helpers](../../apps/web/src/api.ts) describe API data. Link destinations are strings, so TypeScript alone cannot check every deep link. Verify direct loads and redirects when changing paths.
 
-| [Wireframe](../product/wireframes/index.html) | Browser destination | Current behavior |
-| --- | --- | --- |
-| 01 | `/`, `/workspaces`, `/projects/:id` | [Directory](../../apps/web/src/workspaces.tsx) with local filtering, project scope and workspace creation |
-| 02 | `/workspaces/:id`, `/workspaces/:id/settings` | Connection instructions, outputs, recent runs, locks, triggers, sharing and workspace settings |
-| 03 | `/runs`, `/workspaces/:id/runs`, `/workspaces/:id/runs/:runId` | [Run history and console](../../apps/web/src/runs.tsx), approval, cancellation and recovery |
-| 04 | `/workspaces/:id/state` | [Version history](../../apps/web/src/state.tsx), comparisons, staged state and restore |
-| 05 | `/workspaces/:id/variables`, `/variables`, `/variables/:id` | [Workspace values and sets](../../apps/web/src/variables.tsx). Effective values show inheritance. CLI overrides can still change a run. |
-| 06 | `/drift` | [Drift evidence, checks and schedules](../../apps/web/src/organization.tsx). A check queues a refresh-only plan. Remediation requires a separate decision. |
-| 07 | `/permissions` with `teams`, `members` and `access` tabs | [Projects, members, teams and direct grants](../../apps/web/src/access.tsx) for admins and owners |
-| 08 | `/oidc` | Owner view of the managed issuer and AWS or GCP grants |
-| 09 | `/github` | Owners manage caller rules and simulate claims. Activity filters the current audit page. Workspace settings show applicable project and workspace rules. |
-| 10 | `/oauth/authorize` | [Standalone CLI consent](../../apps/control-plane/src/identity/oauth.ts) with an Access session and a PKCE loopback callback |
-| 11 | `/general` | Organization metadata, default execution and bootstrap status |
-| 12 | `/tokens` | Personal tokens and owner controls for team and organization tokens |
-| 13 | `/audit` | [Audit pages](../../apps/control-plane/src/events.ts) for admins and owners. Filtering applies to the current page. |
+| Browser destination | Behavior |
+| --- | --- |
+| `/`, `/workspaces`, `/projects/:id` | [Directory](../../apps/web/src/workspaces.tsx) with local filtering, project scope and workspace creation |
+| `/workspaces/:id`, `/workspaces/:id/settings` | Connection instructions, outputs, recent runs, locks, triggers, sharing and workspace settings |
+| `/runs`, `/workspaces/:id/runs`, `/workspaces/:id/runs/:runId` | [Run history and console](../../apps/web/src/runs.tsx), approval, cancellation and recovery |
+| `/workspaces/:id/state` | [Version history](../../apps/web/src/state.tsx), comparisons, staged state and restore |
+| `/workspaces/:id/variables`, `/variables`, `/variables/:id` | [Workspace values and sets](../../apps/web/src/variables.tsx). Effective values show inheritance. CLI overrides can still change a run. |
+| `/drift` | [Drift evidence, checks and schedules](../../apps/web/src/organization.tsx). A check queues a refresh-only plan. Remediation requires a separate decision. |
+| `/permissions` with `teams`, `members` and `access` tabs | [Projects, members, teams and direct grants](../../apps/web/src/access.tsx) for admins and owners |
+| `/oidc` | Owner view of the managed issuer and AWS or GCP grants |
+| `/github` | Owners manage caller rules and simulate claims. Activity filters the current audit page. Workspace settings show applicable project and workspace rules. |
+| `/oauth/authorize` | [Standalone CLI consent](../../apps/control-plane/src/identity/oauth.ts) with an Access session and a PKCE loopback callback |
+| `/general` | Organization metadata, default execution and bootstrap status |
+| `/tokens` | Personal tokens and owner controls for team and organization tokens |
+| `/audit` | [Audit pages](../../apps/control-plane/src/events.ts) for admins and owners. Filtering applies to the current page. |
 
 The shell accepts `/settings/:section` for the six organization destinations and `/variable-sets` as an alias for `/variables`. Name-based workspace links resolve against the current organization. A project-qualified link also checks the relationship. `/app/:org/workspaces/:name` and `/app/:org/:name/runs/:runId` support external links. `/runs/:runId` resolves the authorized workspace before redirecting. The run detail checks that relationship again.
 
@@ -109,15 +109,13 @@ Open the command palette with **⌘K**, **Ctrl+K** or the search button. Arrow k
 
 For complete lockout, follow [the operator procedure](../../apps/docs/src/content/docs/operations/backup.md) and [offline recovery guide](../../apps/cli/README.md). Keep writers fenced and recover into a protected destination. The browser has no offline key or lockout recovery screen.
 
-## 4. Integration and release validation
+## 4. Testing browser changes
 
-Follow the [verification plan](../sprint/testing.md) and [ways of working](../sprint/ways-of-working.md). The orchestrator selects expensive checks at milestones. Preserve an upstream assertion when adapting its fixture and report adapted cases separately. Keep disposable browser drivers, screenshots and generated data out of the repository.
+[Testing](../testing.md) covers commands, local stacks and hosted checks. Keep disposable browser drivers, screenshots and generated data out of the repository.
 
-| Evidence | What to check |
+| Where | What to check |
 | --- | --- |
 | [Sync properties](../../apps/web/src/sync.test.ts) and [stream properties](../../tests/log-stream.test.ts) | Generate gaps, duplicates, refresh bursts, late completions, denied sessions, torn UTF-8 and empty polls. These tests exercise reducers and decoding. |
 | Local browser and [isolated stack](../../tools/local.ts) | Load deep links, exercise keyboard and small-screen controls, interrupt both transports and change a grant from another tab. Verify that a stale dialog cannot release a replacement lock. Check that a failed apply opens its own diagnostics. |
-| Selected hosted checks | Verify actual Access policy, browser consent and permission changes with a live socket on the disposable deployment. Record hosted observations separately from local checks. |
-| [Final baseline](../sprint/testing.md#required-final-performance-baseline) | Use 100 workspaces, ten viewers, five concurrent plans and a 50,000-line log. Measure cold and warm behavior separately. Reconnect half the viewers and compare complete bytes. Record search latency, long tasks, heap and frame gaps alongside correctness. |
-
-Keep a permanent test when a realistic regression produces a reproducible failure and existing coverage misses it. The benchmark establishes a baseline. Incorrect results, missing output, unauthorized data or hangs block validation. No latency threshold applies.
+| [Hosted checks](../testing.md#hosted-checks) | Verify actual Access policy, browser consent and permission changes with a live socket on a disposable deployment. |
+| [Performance scenario](../testing.md#performance-scenario) | Reconnect half the viewers and compare complete bytes. Record search latency, long tasks, heap and frame gaps alongside correctness. |
