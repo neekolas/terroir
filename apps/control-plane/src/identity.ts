@@ -14,6 +14,7 @@ export {
 export {
   can,
   canContinue,
+  canEverywhere,
   requirePermission,
   permissions,
   visibility,

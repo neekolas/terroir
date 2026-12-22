@@ -199,6 +199,28 @@ export async function can(
 ) {
   return (await permissions(env, p, workspaceId, projectId)).has(action);
 }
+// Whether the actor may do this in the given workspaces and in every workspace of
+// the projects, including those created later. One snapshot covers everything,
+// so a workspace that is deleted meanwhile cannot cause a refusal.
+export async function canEverywhere(
+  env: Env,
+  p: Principal,
+  action: Capability,
+  { projects, workspaces }: { projects: Set<string>; workspaces: Set<string> },
+) {
+  const grants = await load(env, p, undefined, undefined, true);
+  if (!grants) return false;
+  const created = [...projects].map((project) => ({
+    id: "new:" + project,
+    project_id: project,
+    bootstrap: 0,
+  }));
+  const reached = [...grants.workspaces.values()].filter(
+    (w) => workspaces.has(w.id) || (!w.bootstrap && projects.has(w.project_id)),
+  );
+  for (const w of created) grants.workspaces.set(w.id, w);
+  return [...reached, ...created].every((w) => effective(grants, w.id).has(action));
+}
 // Only for the durable admission persisted at enqueue. Never for an incoming HTTP request.
 export async function canContinue(env: Env, p: Principal, action: Capability, workspaceId: string) {
   return effective(await load(env, p, workspaceId, undefined, false, true), workspaceId).has(
