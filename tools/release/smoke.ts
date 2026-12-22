@@ -4,14 +4,15 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { privateDirectory } from "../bootstrap/private-directory.ts";
-import { previousVersion, releaseVersion } from "./version.ts";
+import { releaseVersion } from "./version.ts";
 
 const version = releaseVersion();
-const output = resolve(process.argv[2]);
+// The remaining arguments are earlier releases to upgrade from.
+const [directory, ...older] = process.argv.slice(2);
+const output = resolve(directory);
 const staging = privateDirectory("terroir-release-");
 const env = { PATH: process.env.PATH, HOME: staging };
-const previous = previousVersion(version);
-const versions = new Set([version, ...(previous ? ["0.0.1", previous] : [])]);
+const versions = new Set([version, ...older]);
 const bin = (from: string) => join(staging, from, "node_modules/.bin/terroir");
 const dist = (from: string) => join(staging, from, "node_modules/@terroir-infra/cli/dist");
 const run = (from: string, ...args: string[]) =>

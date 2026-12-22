@@ -2,21 +2,46 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
-import { isRelease } from "../../packages/domain/src/release.ts";
+import { isNewerRelease, isRelease, nextRelease } from "../../packages/domain/src/release.ts";
 
 const repo = resolve(import.meta.dirname, "../..");
 const read = (path: string) => readFileSync(resolve(repo, path), "utf8");
 
 export function releaseVersion() {
   const version = read("VERSION").trim();
-  assert(isRelease(version), "VERSION must be an incremental 0.0.N or a stamped prerelease");
+  assert(isRelease(version), "VERSION must be MAJOR.MINOR.PATCH or a stamped prerelease");
   return version;
 }
 
-// The last stable release before this one, if any.
-export function previousVersion(version: string) {
-  const patch = parseInt(version.slice(4), 10) - 1;
-  return patch ? "0.0." + patch : "";
+const kinds = ["prerelease", "patch", "minor", "major", "merged"] as const;
+type Kind = (typeof kinds)[number];
+
+// Decide what one workflow run does. The size of a stable release is chosen when
+// it is made. Its version reaches main in a pull request, and merging publishes
+// it. A prerelease counts from the last release and is never committed.
+export function planRelease(kind: Kind, current: string, commit: string, tags: string[]) {
+  const released = tags
+    .map((tag) => tag.slice(1))
+    .filter((version) => isRelease(version) && !version.includes("-"))
+    .sort((a, b) => (isNewerRelease(a, b) ? 1 : -1));
+  const last = released.at(-1);
+  const older = { first: released[0] ?? "", previous: last ?? "" };
+  if (kind === "prerelease") {
+    const version = `${nextRelease("patch", last)}-prerelease-${commit.slice(0, 7)}`;
+    return { action: "publish", version, ...older };
+  }
+  if (kind === "merged") {
+    const sizes = ["patch", "minor", "major"] as const;
+    assert(
+      sizes.some((size) => nextRelease(size, last) === current),
+      `VERSION ${current} does not follow the last release ${last ?? "(none)"}`,
+    );
+    return { action: "publish", version: current, ...older };
+  }
+  // main can already hold this version, before the first release or after a
+  // run that stopped early. Then there is nothing to propose.
+  const version = nextRelease(kind, last);
+  return { action: version === current ? "publish" : "propose", version, ...older };
 }
 
 export function workspaceDirectories(): string[] {
@@ -29,20 +54,24 @@ export function workspaceDirectories(): string[] {
 }
 
 function main() {
-  const [command, commit, ...rest] = process.argv.slice(2);
-  assert(
-    !rest.length &&
-      (command === "prerelease"
-        ? /^[0-9a-f]{40}$/.test(commit ?? "")
-        : ["check", "bump"].includes(command) && !commit),
-    "Use pnpm release:check, pnpm release:bump or version.ts prerelease COMMIT",
-  );
+  const [command, value, commit, ...rest] = process.argv.slice(2);
   const version = releaseVersion();
+  if (command === "plan") {
+    assert(
+      kinds.includes(value as Kind) && /^[0-9a-f]{40}$/.test(commit ?? "") && !rest.length,
+      "Use version.ts plan KIND COMMIT with the released tags on standard input",
+    );
+    const tags = readFileSync(0, "utf8").split("\n").filter(Boolean);
+    for (const [key, item] of Object.entries(planRelease(value as Kind, version, commit, tags)))
+      console.log(`${key}=${item}`);
+    return;
+  }
+  assert(
+    !commit && (command === "set" ? isRelease(value) : command === "check" && !value),
+    "Use pnpm release:check, version.ts plan KIND COMMIT or version.ts set VERSION",
+  );
   assert(command === "check" || !version.includes("-"), "Start from a stable VERSION");
-  const next =
-    command === "prerelease"
-      ? `${version}-prerelease-${commit.slice(0, 7)}`
-      : "0.0." + (Number(version.slice(4)) + 1);
+  const next = command === "set" ? value : version;
   const updates = new Map<string, string>([["VERSION", next + "\n"]]);
   const bump = (path: string, pattern: RegExp) => {
     const src = read(path);
@@ -104,16 +133,14 @@ function main() {
     console.log(`Release pins agree at ${version}.`);
     return;
   }
-  // Validate everything before editing and leave staging to the maintainer.
+  // Validate everything before editing. Packaging reads the index.
   const paths = [...updates.keys()];
   assert(
     !git("status", "--porcelain", "--", ...paths),
     "Commit pending release file changes first",
   );
   for (const [path, content] of updates) writeFileSync(resolve(repo, path), content);
-  // Packaging reads the index. A prerelease version is never committed.
-  if (command === "prerelease") git("add", "--", ...paths);
-  else process.stdout.write(git("diff", "--", ...paths));
+  git("add", "--", ...paths);
 }
 
 if (import.meta.main) main();
