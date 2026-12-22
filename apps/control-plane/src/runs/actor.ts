@@ -16,7 +16,7 @@ import { onRunComplete } from "../automation";
 import { audit } from "../events";
 import { issueManagement, revokeManagement } from "../identity";
 import type { Admission } from "../identity/credentials";
-import { planArtifacts, runner } from "../runner";
+import { planArtifacts, publishedPlan, runner } from "../runner";
 import { resolveVariables } from "../variables";
 import { workspace, run, type Env, type Principal } from "../platform";
 import { moveReason } from "../directory/moves";
@@ -26,9 +26,11 @@ import { LogSockets } from "./log-socket";
 import {
   acceptsCaller,
   automationApprovalCurrent,
+  coversConfiguration,
   indexReference,
   movedAway,
   sha256,
+  surrenderAutomaticApproval,
   terminal,
   transition,
   tryTransition,
@@ -418,12 +420,13 @@ export class RunDO extends DurableObject<Env> {
       const store = workspace(this.env, r.workspaceId);
       const timeoutMinutes = r[phase].timeoutMinutes;
       // A queued run cannot carry automatic approval across schedule
-      // revisions or a change to its trigger destination.
+      // revisions, a change to its trigger destination or a partial apply.
       if (!(await automationApprovalCurrent(this.env, r))) {
         if (phase === "apply") {
           this.fail("Automatic approval changed. Queue a fresh plan for manual approval.");
           return;
         }
+        await surrenderAutomaticApproval(this.env, r);
         const queued = this.activePreparation(job);
         if (!queued) return;
         queued.autoApply = false;
@@ -478,6 +481,7 @@ export class RunDO extends DurableObject<Env> {
       const bound = dispatch[phase].dispatch;
       if (bound.stage !== "bound" || !advanceDispatch(dispatch[phase], "send")) return;
       this.save(dispatch);
+      const saved = r.plan.result?.savedPlan;
       const result = await runner(this.env, runId, phase).execute({
         boundAt: bound.startedAt,
         protectedLogs: policy.protectedLogs,
@@ -495,7 +499,7 @@ export class RunDO extends DurableObject<Env> {
         workingDirectory: r.workingDirectory,
         configKey: r.config.configKey,
         configDigest: r.config.digest!,
-        savedPlan: phase === "apply" ? r.plan.result?.savedPlan : undefined,
+        savedPlan: phase === "apply" && saved ? publishedPlan(r, saved) : undefined,
       });
       // A null result means the runner accepted the job. Reconcile the
       // receipt by alarm, without holding the Workflow RPC open for hours.
@@ -700,6 +704,7 @@ export class RunDO extends DurableObject<Env> {
           ordinal: r.config.ordinal,
           runId: r.id,
           receiptId: receipt.id,
+          complete: coversConfiguration(r),
         });
         // Persist this checkpoint before release. Completion replay must never
         // replace the configuration of a newer writer.
@@ -712,6 +717,7 @@ export class RunDO extends DurableObject<Env> {
     }
     // Recheck after the plan and lease transfer, before automatic confirmation.
     const approvalCurrent = phase !== "plan" || (await automationApprovalCurrent(this.env, r));
+    if (!approvalCurrent) await surrenderAutomaticApproval(this.env, r);
     const fresh = this.current();
     if (fresh.stop) {
       await this.wake();

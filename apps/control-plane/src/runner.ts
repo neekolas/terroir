@@ -9,6 +9,7 @@ import {
   type PhaseCommand,
   type PhaseResult,
   type PhaseSpec,
+  type SavedPlan,
 } from "@terroir-infra/runner-port";
 import { getObject, putObject } from "./artifacts";
 import { stageState } from "./state";
@@ -322,6 +323,21 @@ async function readBody(request: Request, limit: number) {
 export function planArtifacts(workspaceId: string, runId: string, receiptId: string) {
   const prefix = `runs/${workspaceId}/${runId}/${receiptId}/`;
   return { plan: prefix + "plan", "plan-json": prefix + "plan-json", lock: prefix + "lock" };
+}
+
+// The runner reports digests. Objects are named by the receipt alone, so a
+// result cannot select an object of another run or workspace.
+export function publishedPlan(
+  { id, workspaceId, plan }: { id: string; workspaceId: string; plan: { id: string } },
+  saved: SavedPlan,
+): SavedPlan {
+  const keys = planArtifacts(workspaceId, id, plan.id);
+  return {
+    ...saved,
+    planKey: keys.plan,
+    planJsonKey: keys["plan-json"],
+    lockKey: saved.lockKey === null ? null : keys.lock,
+  };
 }
 
 export function registerRunner(app: App) {

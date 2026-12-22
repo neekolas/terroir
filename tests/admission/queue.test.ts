@@ -16,6 +16,7 @@ import {
 } from "../../apps/control-plane/src/runs/configuration-store";
 import {
   authorizeExecutor,
+  livePhase,
   sha256,
   systemRunId,
   type RunRecord,
@@ -521,7 +522,13 @@ test("configuration selection survives reordered uploads and older saved plans",
           if (type === "applied") {
             const { run, apply } = job();
             const commit = () =>
-              q.recordConfiguration({ type, ...ref, runId: run, receiptId: apply });
+              q.recordConfiguration({
+                type,
+                ...ref,
+                runId: run,
+                receiptId: apply,
+                complete: true,
+              });
             await q.admit(run, "apply", apply);
             await q.dispatch(run, "apply", apply, null, "token", 0);
             commit();
@@ -567,6 +574,7 @@ async function loseTransfer(db: DatabaseSync, policy?: "scheduled" | "auto-apply
       ordinal: run.config.ordinal,
       runId: previous.run,
       receiptId: previous.apply,
+      complete: true,
     });
     q.release(previous.run, "apply", previous.apply, false);
     run.id = await systemRunId(run.workspaceId, "scheduled", slot);
@@ -605,7 +613,15 @@ async function loseTransfer(db: DatabaseSync, policy?: "scheduled" | "auto-apply
   let finished = false;
   const receiver = {
     async execute({ runId, phase, token, receiptId, savedPlan: approved }: PhaseSpec) {
-      if (phase === "plan") return { ...result, savedPlan };
+      if (phase === "plan") {
+        // Only the digests of a runner result count. Its object names do not.
+        const other = {
+          planKey: "runs/ws-other/plan",
+          planJsonKey: "logs/other",
+          lockKey: "other",
+        };
+        return { ...result, savedPlan: { ...savedPlan, ...other } };
+      }
       const fence = q.executor(runId, await sha256(token))?.receiptId;
       accepted.push({ receiptId, fence, savedPlan: approved });
       throw new Error("Runner accepted the command but the reply was lost");
@@ -642,6 +658,124 @@ async function loseTransfer(db: DatabaseSync, policy?: "scheduled" | "auto-apply
     },
   };
 }
+
+const changed: PhaseResult = {
+  started: true,
+  exitCode: 0,
+  hasChanges: true,
+  resourceAdditions: 1,
+  resourceChanges: 0,
+  resourceDestructions: 0,
+  resourceReplacements: 0,
+  resourceImports: 0,
+};
+const planned = {
+  ...changed,
+  savedPlan: {
+    planKey: "plan",
+    planJsonKey: "json",
+    lockKey: "lock",
+    planDigest: "plan",
+    lockDigest: "lock",
+    platform: "linux_amd64",
+    imageDigest: "image",
+  },
+} satisfies PhaseResult;
+
+// Owner: execution. A person approves a plan that shows one resource of two.
+// The next scheduled run must not apply the other one without asking.
+test.each([
+  ["a full plan", {}, "applied"],
+  ["targets", { "target-addrs": ["terraform_data.one"] }, "planned"],
+  ["a refresh-only plan", { "refresh-only": true }, "planned"],
+  ["a destroy plan", { "is-destroy": true }, "planned"],
+  ["run variables", { variables: [{ key: "size", value: "1" }] }, "planned"],
+] as const)("after %s, a scheduled run ends as %s", async (_, attrs, expected) => {
+  using db = new DatabaseSync(":memory:");
+  const { ctx, env, run, approver, jobs } = await runHost(db, {
+    RUNNERS: {
+      getByName: () => ({
+        execute: async ({ phase }: PhaseSpec) => (phase === "plan" ? planned : changed),
+      }),
+    },
+    PQ_KEK_PRIV_V1: btoa("\0".repeat(32)),
+  });
+  db.exec(`UPDATE workspaces SET settings=json_set(settings,'$.allowDestroyPlan',json('true'));
+    UPDATE schedules SET scheduled_cron='* * * * *',auto_apply=1;`);
+  const settle = async (actor: RunDO, until: string) => {
+    for (let i = 0; i < 12 && actor.snapshot()?.status !== until; i++) {
+      await actor.alarm();
+      const next = jobs.shift();
+      if (next) await actor.execute(next);
+    }
+    return actor.snapshot()?.status;
+  };
+  const manual = new RunDO(ctx, env);
+  await manual.start(await prepareRun(env, run.workspaceId, run.creator, run.config, attrs));
+  assert.equal(await settle(manual, "planned"), "planned");
+  assert(await manual.confirm(approver));
+  assert.equal(await settle(manual, "applied"), "applied");
+
+  const tick = async (slot: string) => {
+    const runId = await systemRunId(run.workspaceId, "scheduled", slot);
+    db.prepare(`UPDATE schedules SET pending_kind='scheduled',pending_policy='auto-apply',
+      pending_slot=?,pending_run=NULL,pending_revision=revision`).run(slot);
+    const system: Principal = {
+      id: "system-scheduled",
+      name: "Terroir",
+      kind: "organization",
+      owner: false,
+    };
+    const { ctx } = host(new DatabaseSync(":memory:"));
+    const record = await prepareRun(
+      env,
+      run.workspaceId,
+      system,
+      run.config,
+      { "auto-apply": true },
+      runId,
+      { kind: "scheduled" },
+    );
+    const actor = new RunDO(ctx, env);
+    await actor.start(record);
+    return { actor, status: await settle(actor, "applied") };
+  };
+  const { actor, status } = await tick("scheduled:60");
+  assert.equal(status, expected);
+  if (expected === "applied") return;
+  // Nobody may be around to decide. The schedule can still be paused. After an approval, automatic applies resume.
+  assert.equal(db.prepare("SELECT policy_editable AS ok FROM schedules").get()?.ok, 1);
+  assert(await actor.confirm(approver));
+  assert.equal(await settle(actor, "applied"), "applied");
+  assert.equal((await tick("scheduled:120")).status, "applied");
+});
+
+// Owner: execution. The runner asks once more after a slow terraform init.
+// A member removed in that window must not get their code run.
+test("a removed member's dispatched plan cannot start Terraform", async () => {
+  using db = new DatabaseSync(":memory:");
+  const answers: boolean[] = [];
+  let actor!: RunDO;
+  const { ctx, env, run, jobs } = await runHost(db, {
+    RUNS: { getByName: () => actor },
+    RUNNERS: {
+      getByName: () => ({
+        async execute({ workspaceId, runId, phase, receiptId }: PhaseSpec) {
+          const ask = () => livePhase(env, workspaceId, runId, phase, receiptId);
+          answers.push(await ask());
+          db.exec("UPDATE users SET disabled=1 WHERE id='creator'");
+          answers.push(await ask());
+          return planned;
+        },
+      }),
+    },
+  });
+  actor = new RunDO(ctx, env);
+  await actor.start(run);
+  await actor.alarm();
+  await actor.execute(jobs.shift()!);
+  assert.deepEqual(answers, [true, false]);
+});
 
 // Owner: execution. Even the plan tombstone can disappear before recovery.
 test.each(["scheduled", "auto-apply"] as const)(

@@ -7,6 +7,7 @@ import {
   org,
   ref,
   rel,
+  rels,
   sessionKey,
   text,
   useList,
@@ -34,6 +35,20 @@ import {
 } from "./ui";
 import { ProjectForm } from "./workspaces";
 
+// Rights that come from the team itself. No grant on a project or workspace shows them.
+function organizationAccess(team: Resource) {
+  const flags = team.attributes["organization-access"] as Record<string, unknown> | undefined;
+  return ["workspaces", "projects"].flatMap((kind) =>
+    flags?.["manage-" + kind] === true
+      ? ["Manages all " + kind]
+      : flags?.["read-" + kind] === true
+        ? ["Reads all " + kind]
+        : [],
+  );
+}
+function OrganizationAccess({ team }: { team: Resource }) {
+  return organizationAccess(team).map((right) => <Badge key={right} status={right} />);
+}
 function TeamForm({ item }: { item?: Resource }) {
   const { session } = useOrg();
   return (
@@ -217,7 +232,10 @@ function GrantFields({ kind }: { kind: string }) {
         </>
       )}
       {kind === "workspace" && (
-        <CheckBox name="override" label="Override this team’s project permissions" />
+        <>
+          <CheckBox name="override" label="Override this team’s project permissions" />
+          <p>An override requires permission to manage team access on the project.</p>
+        </>
       )}
     </>
   );
@@ -249,6 +267,7 @@ function Grants({ teams }: { teams: Resource[] }) {
   const type = "team-" + kind + "s";
   const path = "/v2/" + type;
   const result = useList(target ? path + "?filter[" + kind + "][id]=" + target : "");
+  const wide = teams.filter((team) => organizationAccess(team).length);
   return (
     <Panel
       title="Team access"
@@ -296,6 +315,14 @@ function Grants({ teams }: { teams: Resource[] }) {
         </>
       }
     >
+      {wide.map((team) => (
+        <div key={team.id} className="line spread">
+          <strong>{team.attributes.name}</strong>
+          <div className="row">
+            <OrganizationAccess team={team} />
+          </div>
+        </div>
+      ))}
       {target ? (
         <Data result={result} empty="No direct grants">
           {(rows) =>
@@ -331,8 +358,11 @@ function Grants({ teams }: { teams: Resource[] }) {
     </Panel>
   );
 }
-function OrganizationMember({ membership }: { membership: Resource }) {
+function OrganizationMember({ membership, teams }: { membership: Resource; teams?: Resource[] }) {
   const { session } = useOrg();
+  const wide = teams?.filter(
+    (team) => rels(membership, "teams").includes(team.id) && organizationAccess(team).length,
+  );
   const userId = rel(membership, "user");
   const { email, status, "org-role": role } = membership.attributes;
   const editable =
@@ -367,10 +397,19 @@ function OrganizationMember({ membership }: { membership: Resource }) {
                 log. Only owners can change organization roles, membership and trust settings.
               </p>
             ) : (
-              <p>
-                This removes organization-wide admin privileges. Access granted through team
-                memberships stays in place.
-              </p>
+              <>
+                <p>
+                  This removes organization-wide admin privileges. Access granted through team
+                  memberships stays in place.
+                </p>
+                {!wide && <p className="warning">Team access could not be checked.</p>}
+                {wide?.map((team) => (
+                  <p key={team.id} className="warning">
+                    Still in <strong>{team.attributes.name}</strong>:{" "}
+                    {organizationAccess(team).join(", ").toLowerCase()}.
+                  </p>
+                ))}
+              </>
             )}
           </Action>
         )}
@@ -421,6 +460,7 @@ export function Permissions({ tab = "" }: { tab?: string }) {
                       {row.attributes.name} <Managed item={row} />
                     </strong>
                     <div className="row">
+                      <OrganizationAccess team={row} />
                       <button aria-pressed={id === row.id} onClick={() => set(row.id)}>
                         Members
                       </button>
@@ -464,7 +504,11 @@ export function Permissions({ tab = "" }: { tab?: string }) {
           }
         >
           <Data result={members}>
-            {(rows) => rows.map((row) => <OrganizationMember key={row.id} membership={row} />)}
+            {(rows) =>
+              rows.map((row) => (
+                <OrganizationMember key={row.id} membership={row} teams={teams.data} />
+              ))
+            }
           </Data>
         </Panel>
       ) : tab === "access" ? (
@@ -540,13 +584,22 @@ export function Tokens() {
   const issuer = sessionKey(session);
   const current = issue?.path === page && issue.issuer === issuer ? issue : undefined;
   const base = org(session);
-  const teams = useList(session.principal.owner ? base + "/teams" : "");
+  const admin = session.principal.orgRole === "admin";
+  const shared = session.principal.owner || admin;
+  const teams = useList(shared ? base + "/teams" : "");
+  // An admin can revoke the owner's tokens and shared tokens, but not create any.
+  const members = useList(admin ? base + "/organization-memberships" : "");
+  const owner = members.data?.find((m) => m.attributes["org-role"] === "owner");
+  const ownerId = rel(owner, "user");
   const [subject, set] = useState(current?.subject ?? "user");
   const single = subject === "org";
+  const personal = !single && !subject.startsWith("team-");
   const path = single
     ? base + "/authentication-token"
     : "/v2/" +
-      (subject === "user" ? "users/" + session.principal.id : "teams/" + subject) +
+      (personal
+        ? "users/" + (subject === "user" ? session.principal.id : subject)
+        : "teams/" + subject) +
       "/authentication-tokens";
   const tokens = useList(single ? "" : path);
   const orgToken = useRead(single ? path : "");
@@ -566,7 +619,7 @@ export function Tokens() {
         title="Tokens"
         tools={
           <>
-            {session.principal.owner && (
+            {shared && (
               <select
                 aria-label="Token owner"
                 value={subject}
@@ -574,6 +627,7 @@ export function Tokens() {
                 onChange={(e) => set(e.target.value)}
               >
                 <option value="user">Personal</option>
+                {ownerId && <option value={ownerId}>Owner · {owner?.attributes.email}</option>}
                 <option value="org">Organization</option>
                 {teams.data?.map((t) => (
                   <option key={t.id} value={t.id}>
@@ -582,52 +636,57 @@ export function Tokens() {
                 ))}
               </select>
             )}
-            <Action
-              primary
-              disabled={!connected || !!current || denied}
-              label={single ? "Replace token" : "New token"}
-              title={single ? "Replace organization token" : "Create token"}
-              confirm={single ? session.organization : undefined}
-              submit={async (form) => {
-                const request = { path: page, issuer, subject };
-                setIssue(request);
-                let value: string | undefined;
-                try {
-                  const { data } = await api(
-                    path,
-                    "POST",
-                    body("authentication-tokens", {
-                      description: text(form, "description"),
-                      "expired-at": new Date(text(form, "expires") + "T00:00:00").toISOString(),
-                      "manage-tokens": form.has("manage"),
-                    }),
-                  );
-                  value = data.attributes.token;
-                } finally {
-                  // A late response must not restore a dismissed or revoked result.
-                  setIssue((active) =>
-                    active === request ? (value ? { ...request, value } : undefined) : active,
-                  );
-                }
-              }}
-            >
-              {single ? (
-                <p>Replacing this token immediately revokes the previous credential.</p>
-              ) : (
-                <Field name="description" label="Description" />
-              )}
-              <Field
-                type="date"
-                name="expires"
-                label="Expires at local midnight"
-                min={localDate(1)}
-                max={subject === "user" ? localDate(90) : undefined}
-                defaultValue={localDate(30)}
-              />
-              {session.principal.owner && subject === "user" && (
-                <CheckBox name="manage" label="Allow management of team and organization tokens" />
-              )}
-            </Action>
+            {(!admin || subject === "user") && (
+              <Action
+                primary
+                disabled={!connected || !!current || denied}
+                label={single ? "Replace token" : "New token"}
+                title={single ? "Replace organization token" : "Create token"}
+                confirm={single ? session.organization : undefined}
+                submit={async (form) => {
+                  const request = { path: page, issuer, subject };
+                  setIssue(request);
+                  let value: string | undefined;
+                  try {
+                    const { data } = await api(
+                      path,
+                      "POST",
+                      body("authentication-tokens", {
+                        description: text(form, "description"),
+                        "expired-at": new Date(text(form, "expires") + "T00:00:00").toISOString(),
+                        "manage-tokens": form.has("manage"),
+                      }),
+                    );
+                    value = data.attributes.token;
+                  } finally {
+                    // A late response must not restore a dismissed or revoked result.
+                    setIssue((active) =>
+                      active === request ? (value ? { ...request, value } : undefined) : active,
+                    );
+                  }
+                }}
+              >
+                {single ? (
+                  <p>Replacing this token immediately revokes the previous credential.</p>
+                ) : (
+                  <Field name="description" label="Description" />
+                )}
+                <Field
+                  type="date"
+                  name="expires"
+                  label="Expires at local midnight"
+                  min={localDate(1)}
+                  max={subject === "user" ? localDate(90) : undefined}
+                  defaultValue={localDate(30)}
+                />
+                {session.principal.owner && subject === "user" && (
+                  <CheckBox
+                    name="manage"
+                    label="Allow management of team and organization tokens"
+                  />
+                )}
+              </Action>
+            )}
           </>
         }
       >
@@ -645,7 +704,7 @@ export function Tokens() {
             <Table headers={["Description", "Created", "Last used", "Expires", "Actions"]}>
               {rows.map((row) => {
                 const description = row.attributes.description ?? row.id;
-                const showId = subject === "user" && description !== row.id;
+                const showId = personal && description !== row.id;
                 return (
                   <tr key={row.id}>
                     <td>

@@ -5,7 +5,13 @@ import { getWorkspace } from "../directory";
 import { canContinue } from "../identity";
 import { workspace, type Env } from "../platform";
 import { variableRevision } from "../variables";
-import { acceptsCaller, ciAdmissionCurrent, type RunRecord, type Pins } from "./model";
+import {
+  acceptsCaller,
+  ciAdmissionCurrent,
+  creatorCurrent,
+  type RunRecord,
+  type Pins,
+} from "./model";
 
 export async function checkPins(env: Env, r: RunRecord, phase: Phase): Promise<Pins | null> {
   if (r.bootstrap && !(await installAllows(env, r, phase))) return null;
@@ -36,11 +42,7 @@ export async function checkPins(env: Env, r: RunRecord, phase: Phase): Promise<P
       )
         return null;
     }
-  } else if (
-    !r.automation &&
-    !(await canContinue(env, r.creator, r.planOnly ? "plan" : "queue", ws.id))
-  )
-    return null;
+  } else if (!r.automation && !(await creatorCurrent(env, r))) return null;
   const store = workspace(env, ws.id);
   if (r.automation && (await store.configurationHeads()).applied?.id !== r.config.id) return null;
   const generation = await store.generation();
