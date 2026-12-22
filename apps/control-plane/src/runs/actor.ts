@@ -25,6 +25,7 @@ import { LogSockets } from "./log-socket";
 import {
   acceptsCaller,
   automationApprovalCurrent,
+  coversConfiguration,
   indexReference,
   sha256,
   terminal,
@@ -390,7 +391,7 @@ export class RunDO extends DurableObject<Env> {
       const store = workspace(this.env, r.workspaceId);
       const timeoutMinutes = r[phase].timeoutMinutes;
       // A queued run cannot carry automatic approval across schedule
-      // revisions or a change to its trigger destination.
+      // revisions, a change to its trigger destination or a partial apply.
       if (!(await automationApprovalCurrent(this.env, r))) {
         if (phase === "apply") {
           this.fail("Automatic approval changed. Queue a fresh plan for manual approval.");
@@ -667,6 +668,7 @@ export class RunDO extends DurableObject<Env> {
           ordinal: r.config.ordinal,
           runId: r.id,
           receiptId: receipt.id,
+          complete: coversConfiguration(r),
         });
         // Persist this checkpoint before release. Completion replay must never
         // replace the configuration of a newer writer.

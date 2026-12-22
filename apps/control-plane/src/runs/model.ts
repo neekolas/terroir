@@ -98,11 +98,11 @@ export function acceptsCaller(r: RunRecord, p: Principal) {
 
 // A job may end while a plan waits for a person. Its short-lived bearer can
 // expire, but its rule revision, project and authorized scope must still match.
+export function creatorCurrent(env: Env, r: RunRecord) {
+  return canContinue(env, r.creator, r.planOnly ? "plan" : "queue", r.workspaceId);
+}
 export async function ciAdmissionCurrent(env: Env, r: RunRecord) {
-  return (
-    r.creator.kind !== "ci" ||
-    canContinue(env, r.creator, r.planOnly ? "plan" : "queue", r.workspaceId)
-  );
+  return r.creator.kind !== "ci" || creatorCurrent(env, r);
 }
 
 export function tryTransition(r: RunRecord, event: RunEvent) {
@@ -158,8 +158,25 @@ export async function systemRunId(
   return "run-" + (await sha256(JSON.stringify([ws, kind, key])));
 }
 
+// Targets, a refresh-only or destroy plan and run variables can all leave out
+// changes that the same configuration makes in an ordinary run.
+export function coversConfiguration({ options, sealedVariables }: RunRecord) {
+  return (
+    !options.targetAddrs?.length &&
+    !options.refreshOnly &&
+    !options.isDestroy &&
+    sealedVariables === undefined
+  );
+}
+
 export async function automationApprovalCurrent(env: Env, r: RunRecord) {
   if (!r.autoApply) return true;
+  if (r.automation) {
+    // Unattended runs repeat an approved configuration. After a partial apply
+    // nobody has approved the rest of it, so the next plan waits for a person.
+    const { applied } = await workspace(env, r.workspaceId).configurationHeads();
+    if (applied?.id !== r.config.id || !applied.complete) return false;
+  }
   if (r.automation === "scheduled") {
     const slot = await env.DB.withSession("first-primary")
       .prepare(scheduleAuthorization)
@@ -187,7 +204,11 @@ export async function livePhase(
   const r = await activeRun(env, workspaceId, runId, phase, receiptId);
   return (
     !!r &&
-    (await ciAdmissionCurrent(env, r)) &&
+    // A plan runs on its creator's authority. An apply runs on its approver's,
+    // which preflightApply checks, plus the rule of the CI job that queued it.
+    (await (phase === "plan" && !r.automation
+      ? creatorCurrent(env, r)
+      : ciAdmissionCurrent(env, r))) &&
     (phase !== "apply" || !r.bootstrap || (await ownerApproval(env, r))) &&
     (phase !== "apply" || (await automationApprovalCurrent(env, r)))
   );

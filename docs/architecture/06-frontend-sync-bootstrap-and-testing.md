@@ -94,7 +94,7 @@ Use domain terms in headings, badges, errors and empty states. Keep internal ser
 | `/github` | Owners manage caller rules and simulate claims. Activity filters the current audit page. Workspace settings show applicable project and workspace rules. |
 | `/oauth/authorize` | [Standalone CLI consent](../../apps/control-plane/src/identity/oauth.ts) with an Access session and a PKCE loopback callback |
 | `/general` | Organization metadata, default execution and bootstrap status |
-| `/tokens` | Personal tokens and owner controls for team and organization tokens |
+| `/tokens` | Personal tokens and owner controls for team and organization tokens. Admins can revoke the owner’s, team and organization tokens |
 | `/audit` | [Audit pages](../../apps/control-plane/src/events.ts) for admins and owners. Filtering applies to the current page. |
 
 The shell accepts `/settings/:section` for the six organization destinations and `/variable-sets` as an alias for `/variables`. Name-based workspace links resolve against the current organization. A project-qualified link also checks the relationship. `/app/:org/workspaces/:name` and `/app/:org/:name/runs/:runId` support external links. `/runs/:runId` resolves the authorized workspace before redirecting. The run detail checks that relationship again.

@@ -165,7 +165,7 @@ If any result is uncertain, leave maintenance enabled. Inspect migration history
 
 Terroir v1 has one owner email per installation. An Access login for another email or an organization admin role cannot approve bootstrap changes or perform owner maintenance. The directory also binds each active email to its signed IdP subject. Changing the subject behind the existing email can prevent sign-in.
 
-There is no supported in-place owner rotation. To hand over to a different owner, keep the current owner's account and Access policy working throughout the move.
+There is no supported in-place owner rotation. Blocking the owner at the identity provider does not end tokens they already hold. An organization admin can [revoke them in the dashboard](../../apps/docs/src/content/docs/workspaces/access.md#add-a-teammate). To hand over to a different owner, keep the current owner's account and Access policy working throughout the move.
 
 1. Verify the current owner can sign in, reach the maintenance API and recover state. Retain independent Cloudflare operator access. If already locked out, restore the original IdP identity and Access policy first.
 2. Set up a separate installation with a unique prefix and hostname, its own seed and the new owner. Have that person complete a fresh browser login and `terraform login`. Check that `GET /api/v2/account/details` reports `data.attributes.owner = true` and prove owner approval and recovery on the destination.
