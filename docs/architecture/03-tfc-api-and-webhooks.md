@@ -167,7 +167,7 @@ A speculative plan requires a plan grant. A protected main push can request queu
 
 ## 7. Testing a change
 
-Start from the [stock client contract](12-terraform-client-contract.md) and its [known upstream mismatches](12-terraform-client-contract.md#known-mismatches-with-upstream-tests). [Testing](../testing.md#upstream-suites) explains how to run the upstream suites. Test the clients that users run.
+Start from the [stock client contract](12-terraform-client-contract.md) and its [known upstream mismatches](12-terraform-client-contract.md#known-mismatches-with-upstream-tests). [Testing](../../.agents/skills/run-upstream-suites/SKILL.md) explains how to run the upstream suites. Test the clients that users run.
 
 - Compare local and remote execution with the same trusted configuration. Check state identity, the presence or absence of a remote run, explicit target inputs and the output of `terraform.workspace`.
 - Exercise saved-plan confirmation after a competing state write. Require stale rejection. Confirm a forced stop produces a failing CLI exit.

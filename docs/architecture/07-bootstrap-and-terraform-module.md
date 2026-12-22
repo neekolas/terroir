@@ -79,7 +79,7 @@ Only legacy roots retain a long-lived Cloudflare infrastructure token. The legac
 
 ## 3. Official `hashicorp/tfe` provider inventory
 
-These are the supported resources. The [compatibility page](../../apps/docs/src/content/docs/reference/compatibility.md) records upstream results. When [testing a change](../testing.md#upstream-suites), exercise the resources with the pinned provider against a disposable organization. Include refresh, a clean second plan, import where supported and deletion. Adapt single-organization fixture provisioning only and report adapted cases separately.
+These are the supported resources. The [compatibility page](../../apps/docs/src/content/docs/reference/compatibility.md) records upstream results. When [testing a change](../../.agents/skills/run-upstream-suites/SKILL.md), exercise the resources with the pinned provider against a disposable organization. Include refresh, a clean second plan, import where supported and deletion. Adapt single-organization fixture provisioning only and report adapted cases separately.
 
 ### 3.1 Resources
 

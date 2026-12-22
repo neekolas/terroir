@@ -117,5 +117,5 @@ For complete lockout, follow [the operator procedure](../../apps/docs/src/conten
 | --- | --- |
 | [Sync properties](../../apps/web/src/sync.test.ts) and [stream properties](../../tests/log-stream.test.ts) | Generate gaps, duplicates, refresh bursts, late completions, denied sessions, torn UTF-8 and empty polls. These tests exercise reducers and decoding. |
 | Local browser and [isolated stack](../../tools/local.ts) | Load deep links, exercise keyboard and small-screen controls, interrupt both transports and change a grant from another tab. Verify that a stale dialog cannot release a replacement lock. Check that a failed apply opens its own diagnostics. |
-| [Hosted checks](../testing.md#hosted-checks) | Verify actual Access policy, browser consent and permission changes with a live socket on a disposable deployment. |
+| [Hosted checks](../../.agents/skills/verify/references/hosted-checks.md) | Verify actual Access policy, browser consent and permission changes with a live socket on a disposable deployment. |
 | [Performance scenario](../testing.md#performance-scenario) | Reconnect half the viewers and compare complete bytes. Record search latency, long tasks, heap and frame gaps alongside correctness. |
