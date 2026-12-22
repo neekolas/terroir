@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { constants, open, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { gunzipSync } from "node:zlib";
@@ -13,9 +13,19 @@ import {
 import { credentials } from "./credentials.ts";
 import { ProtectedLog } from "./protected-log.ts";
 import { digest, relay } from "./relay.ts";
+import {
+  confined,
+  daemonDirectory,
+  daemonFile,
+  handOver,
+  openOutput,
+  readOutput,
+  sweep,
+} from "./sandbox.ts";
 
 const execute = promisify(execFile);
 const privateFile = { flag: "wx", mode: 0o600 };
+const artifactLimit = 32 * 1024 * 1024;
 
 async function materialize(command: PhaseCommand, root: string, archive: Uint8Array) {
   const config = join(root, "config");
@@ -164,6 +174,9 @@ export async function phase(
   result.timing = timing;
   const local = !!process.env.LOCAL_RUNNER_ORIGIN;
   const root = join(local ? process.env.TERROIR_TMP! : "/work", command.runId);
+  // Terraform owns root. The binary, the inputs and the plan that is shown,
+  // uploaded or applied stay here, where only the daemon can write.
+  const kept = root + "-runner";
   const env: Record<string, string> = {
     PATH: "/usr/bin:/bin",
     HOME: root,
@@ -198,15 +211,20 @@ export async function phase(
       throw new Error("Invalid command");
     await mkdir(root, { mode: 0o700 });
     created = true;
+    await daemonDirectory(kept);
     const verifying = performance.now();
-    const terraform = local ? process.env.LOCAL_TERRAFORM_PATH! : join(root, "terraform");
+    const terraform = local ? process.env.LOCAL_TERRAFORM_PATH! : join(kept, "terraform");
     if (!local)
       await execute("/bin/sh", ["/opt/runner/install.sh", command.terraformVersion], {
-        cwd: root,
-        env,
+        cwd: kept,
+        env: { ...env, HOME: kept, TMPDIR: kept },
         signal,
       });
-    const version = await execute(terraform, ["version", "-json"], { cwd: root, env, signal });
+    const version = await execute(...confined(terraform, ["version", "-json"]), {
+      cwd: kept,
+      env,
+      signal,
+    });
     const reported = JSON.parse(version.stdout) as { terraform_version: string; platform: string };
     const platform = reported.platform;
     if (!platform || reported.terraform_version !== command.terraformVersion)
@@ -215,11 +233,11 @@ export async function phase(
     const cwd = await materialize(command, root, await io.download("config", command.configDigest));
     const saved = command.savedPlan;
     const lock = join(cwd, ".terraform.lock.hcl");
-    const file = join(root, "saved.tfplan");
+    const file = join(kept, "saved.tfplan");
     if (command.phase === "apply") {
       if (!saved || saved.imageDigest !== command.imageDigest || saved.platform !== platform)
         throw new Error("Runner pin changed");
-      await writeFile(file, await io.download("plan", saved.planDigest), privateFile);
+      await writeFile(file, await io.download("plan", saved.planDigest), daemonFile);
       if (saved.lockKey !== null) {
         const providerLock = await io.download("lock", saved.lockDigest);
         if (providerLock.length > 0) await writeFile(lock, providerLock, { mode: 0o600 });
@@ -240,12 +258,13 @@ export async function phase(
     env.TF_HTTP_PASSWORD = command.token;
     const inputs = variables(command, env);
     await providerCredentials(command, env);
+    await handOver(root);
     close = await credentials(command, env, secrets);
     const invoke = async (args: string[]) => {
       signal.throwIfAborted();
       const events = args[0] === command.phase ? protectedLog : undefined;
       if (events) args.splice(1, 0, "-json");
-      const child = spawn(terraform, args, {
+      const child = spawn(...confined(terraform, args), {
         cwd,
         env,
         detached: true,
@@ -253,13 +272,16 @@ export async function phase(
       });
       const completed = once(child, "close");
       let timeout: NodeJS.Timeout | undefined;
-      let killed = false;
+      let swept: Promise<void> | undefined;
       const terminate = () => {
-        if (killed) return;
-        killed = true;
+        if (swept) return;
         clearTimeout(timeout);
         kill(child.pid, "SIGKILL");
+        swept = sweep();
+        swept.catch(() => {});
       };
+      // Nothing that Terraform started may outlive it, or hold its pipes open.
+      child.once("exit", terminate);
       const interrupt = () => {
         if (force.aborted) return;
         kill(child.pid, "SIGINT");
@@ -296,6 +318,7 @@ export async function phase(
         signal.removeEventListener("abort", interrupt);
         force.removeEventListener("abort", terminate);
         terminate();
+        await swept;
         await completed;
       }
     };
@@ -323,10 +346,7 @@ export async function phase(
       ])) !== 0
     )
       throw new Error("Initialization failed");
-    const lockBytes = await readFile(lock).catch((error) => {
-      if (error.code !== "ENOENT") throw error;
-      return Buffer.alloc(0);
-    });
+    const lockBytes = (await readOutput(lock, artifactLimit)) ?? Buffer.alloc(0);
     if (saved && digest(lockBytes) !== saved.lockDigest) throw new Error("Lock changed");
 
     timing.init = Math.round(performance.now() - initializing);
@@ -343,20 +363,18 @@ export async function phase(
         if (force.aborted) throw error;
         // A network failure may leave the only copy of a refused checkpoint
         // here. Never promote it, and never follow a link from untrusted code.
-        const backup = await open(
-          join(cwd, "errored.tfstate"),
-          constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-        ).catch(() => null);
+        const backup = await openOutput(join(cwd, "errored.tfstate"), command.maxBodyBytes).catch(
+          () => null,
+        );
         if (backup) {
           try {
             stage = "recovery upload";
-            const stat = await backup.stat();
-            if (stat.isFile() && stat.size > 0 && stat.size <= command.maxBodyBytes) {
-              await io.stage(backup, stat.size, force);
+            if (backup.size > 0) {
+              await io.stage(backup.file, backup.size, force);
               stage = "apply";
             }
           } finally {
-            await backup.close();
+            await backup.file.close();
           }
         }
         throw error;
@@ -364,13 +382,14 @@ export async function phase(
     } else {
       const { isDestroy, refreshOnly, refresh, minimalRefresh, targetAddrs, replaceAddrs } =
         command.options;
+      const output = join(root, "saved.tfplan");
       const args = [
         "plan",
         "-input=false",
         "-no-color",
         "-lock=false",
         "-detailed-exitcode",
-        "-out=" + file,
+        "-out=" + output,
       ];
       if (isDestroy) args.push("-destroy");
       if (refreshOnly) args.push("-refresh-only");
@@ -379,8 +398,8 @@ export async function phase(
       for (const target of targetAddrs ?? []) args.push("-target=" + target);
       for (const target of replaceAddrs ?? []) args.push("-replace=" + target);
       if (inputs.trim()) {
-        const path = join(root, "inputs.tfvars");
-        await writeFile(path, inputs, privateFile);
+        const path = join(kept, "inputs.tfvars");
+        await writeFile(path, inputs, daemonFile);
         args.push("-var-file=" + path);
       }
       result.started = true;
@@ -388,7 +407,12 @@ export async function phase(
       if (code !== 0 && code !== 2) throw new Error("Plan failed");
       result.hasChanges = code === 2;
       stage = "plan publication";
-      const { stdout } = await execute(terraform, ["show", "-json", file], {
+      // Show the bytes that are uploaded, not a file that a provider can change
+      // when this command loads it again.
+      const planBytes = await readOutput(output, artifactLimit);
+      if (!planBytes) throw new Error("Missing saved plan");
+      await writeFile(file, planBytes, daemonFile);
+      const { stdout } = await execute(...confined(terraform, ["show", "-json", file]), {
         cwd,
         env,
         signal,
@@ -396,7 +420,7 @@ export async function phase(
       });
       count(result, stdout);
       stage = "saved plan upload";
-      const plan = await io.upload("plan", await readFile(file));
+      const plan = await io.upload("plan", planBytes);
       stage = "plan JSON upload";
       const json = await io.upload("plan-json", Buffer.from(stdout));
       stage = "provider lock upload";
@@ -424,7 +448,11 @@ export async function phase(
   } finally {
     if (io.logsIncomplete) result.logsIncomplete = true;
     close();
-    if (created) await rm(root, { recursive: true, force: true });
+    if (created) {
+      await sweep();
+      await rm(root, { recursive: true, force: true });
+      await rm(kept, { recursive: true, force: true });
+    }
   }
   return result;
 }

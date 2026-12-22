@@ -13,5 +13,6 @@ done
 gpgv --keyring /opt/runner/hashicorp.gpg "$manifest.sig" "$manifest"
 awk -v zip="$zip" '$2 == zip { print }' "$manifest" | sha256sum --check --strict -
 unzip -q "$zip" terraform
-chmod 500 terraform
+# Owned by the daemon and run by another user.
+chmod 755 terraform
 rm "$zip" "$manifest" "$manifest.sig"

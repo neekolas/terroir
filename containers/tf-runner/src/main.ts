@@ -16,6 +16,8 @@ const {
 } = process.env;
 if (!local && process.env.TERROIR_CONTAINER !== "1")
   throw new Error("Local execution requires a loopback runner configuration");
+if (!local && process.getuid!() !== 0)
+  throw new Error("The runner must start as root to run Terraform as another user");
 if (
   local &&
   (!/^http:\/\/127\.0\.0\.1:\d+$/.test(local) ||

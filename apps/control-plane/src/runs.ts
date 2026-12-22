@@ -3,7 +3,7 @@ import { audit } from "./events";
 import { requirePermission } from "./identity";
 import { fail, json, run, workspace, type App, type Ctx, type Row } from "./platform";
 import { upgradeForRequest } from "./state/gate";
-import { runner } from "./runner";
+import { publishedPlan, runner } from "./runner";
 import { signedUrl, verifySigned } from "./signed";
 import { defaultConfiguration, prepareRun, startRun } from "./runs/admission";
 import { registerConfiguration } from "./runs/configuration";
@@ -276,7 +276,7 @@ export function registerRuns(app: App) {
     app.get(`/api/v2/plans/:id/${representation}`, async (c) => {
       const r = await getRun(c.env, toRunId("plan", c.req.param("id")));
       await requirePermission(c, "state:read", r.workspaceId);
-      if (!r.plan.result?.savedPlan?.planJsonKey || r.expired) fail(404, "Plan unavailable");
+      if (!r.plan.result?.savedPlan || r.expired) fail(404, "Plan unavailable");
       c.header("cache-control", "no-store");
       return c.redirect(
         await signedUrl(
@@ -293,8 +293,8 @@ export function registerRuns(app: App) {
       const r = await getRun(c.env, toRunId("plan", c.req.param("id")));
       await authorize(c.env, p, "state:read", r.workspaceId);
       const result = r.plan.result;
-      const key = result?.savedPlan?.planJsonKey;
-      if (!result || !key || r.expired) fail(404, "Plan unavailable");
+      if (!result?.savedPlan || r.expired) fail(404, "Plan unavailable");
+      const key = publishedPlan(r, result.savedPlan).planJsonKey;
       await audit(c.env, p, "plan.download", r.id, { workspaceId: r.workspaceId });
       let body: Uint8Array<ArrayBuffer> | string;
       if (representation === "json-output-redacted") {
