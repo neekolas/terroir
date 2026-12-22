@@ -84,8 +84,8 @@ The [team directory](../../apps/control-plane/src/identity/teams.ts) distinguish
 ### 4.2 Consent (`/oauth/authorize`)
 
 1. The CLI generates a verifier and opaque state. Require `response_type=code`, `S256`, a 43-character challenge, nonempty state up to 512 characters, unique parameters and the exact callback.
-2. The browser signs in through Access. Consent names the account and distinguishes the Terraform and Terroir CLIs. Only the Terraform owner login can administer team and organization tokens. A ten-minute HMAC binds the user, deadline and original query.
-3. Recheck the assertion, origin and form proof on submission. Return the original state to the callback. Cancellation returns `access_denied`. Approval writes a 60-second code hash conditional on an active user.
+2. The browser signs in through Access. Consent names the installation host and the account, and distinguishes the Terraform and Terroir CLIs. Only the Terraform owner login can administer team and organization tokens. A ten-minute HMAC binds the user, deadline and original query.
+3. Recheck the assertion, origin and form proof on submission. Return the original state and the installation origin as `iss` ([RFC 9207](https://www.rfc-editor.org/rfc/rfc9207)) to the callback. The installer refuses a missing or different `iss` before it redeems the code. Stock Terraform ignores it, so the host on the consent page is its only check. Cancellation returns `access_denied`. Approval writes a 60-second code hash conditional on an active user.
 
 ### 4.3 Token exchange (`POST /oauth/token`)
 

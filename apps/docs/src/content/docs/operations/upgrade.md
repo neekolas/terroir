@@ -41,6 +41,15 @@ npx "@terroir-infra/cli@$target" upgrade ./platform --resume --approve run-REPLA
 
 Wait for publication, unlock, private gateway deployment and service verification. Verify the expected release, sign-in and [cloud grants](/runs/credentials/#3-deploy-verify-and-enable). Revoke the deployment token at Cloudflare. Review and commit the release lock, generated files and modules. Require a [zero-change run](/operations/recovery/#check-the-remote-run) before resuming automation.
 
+### If cloud access stays off
+
+The upgrade turns previously enabled [cloud grants](/runs/credentials/) off while it replaces the gateway, then checks each one and turns it back on. If an AWS or Google Cloud account does not accept the check, the upgrade still finishes. It leaves that grant off and prints a warning with the workspace and phase. Runs of that workspace phase get no cloud credentials until you turn the grant back on.
+
+1. Repair the trust in the cloud account. Compare the issuer, subject and audience with the [cloud identity setup](/runs/credentials/#1-prepare-the-cloud-identity).
+2. As the owner, open **OIDC → Workload identity**. Compare the deployed digest and choose **Verify & enable** for that workspace and phase.
+
+The same page shows every grant that is still off as **Disabled**.
+
 ## Resume after interruption
 
 Confirm the previous process stopped. Keep other writers paused. Use the same target, reviewed directory and owner identity. Keep the local `.terroir` upgrade journal through verification.

@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { stageWorker } from "./deploy.ts";
+import { cfEnvironment, stageWorker } from "./deploy.ts";
 
 const account = "a".repeat(32);
 const image = "registry.cloudflare.com/" + account + "/runner@sha256:" + "a".repeat(64);
@@ -36,6 +36,16 @@ test("cf accepts both prebuilt Workers with vault bindings and no day-zero token
   try {
     mkdirSync(join(root, "apps/web/dist/client"), { recursive: true });
     writeFileSync(join(root, "apps/web/dist/client/index.html"), "<title>test</title>");
+    // cf must not load project code from above the staging directory.
+    const loaded = join(dir, "loaded");
+    const plant = `require("node:fs").writeFileSync(${JSON.stringify(loaded)}, "")`;
+    writeFileSync(
+      join(dir, "cloudflare.config.ts"),
+      plant.replace("require", "process.getBuiltinModule") + ";export default {};",
+    );
+    mkdirSync(join(dir, "node_modules/cf"), { recursive: true });
+    writeFileSync(join(dir, "node_modules/cf/package.json"), '{"name":"cf","bin":"cf.js"}');
+    writeFileSync(join(dir, "node_modules/cf/cf.js"), plant);
     for (const app of ["control-plane", "oidc-gateway"] as const) {
       mkdirSync(join(root, "apps", app, "dist"), { recursive: true });
       writeFileSync(
@@ -84,9 +94,10 @@ test("cf accepts both prebuilt Workers with vault bindings and no day-zero token
         {
           cwd,
           stdio: "pipe",
-          env: { PATH: process.env.PATH, HOME: dir, CI: "true", CLOUDFLARE_ACCOUNT_ID: account },
+          env: cfEnvironment(dir, account),
         },
       );
+      expect(existsSync(loaded)).toBe(false);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

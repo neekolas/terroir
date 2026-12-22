@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { moduleDigest } from "./inputs.ts";
+import { privateDirectory } from "../bootstrap/private-directory.ts";
 import { Halt } from "../bootstrap/probes.ts";
 import { extractConfiguration } from "../../packages/runner-port/src/archive.ts";
 
@@ -30,7 +30,7 @@ export function runtimeRoot(expectedModules?: string): string {
       throw new Error("Module digest differs");
     return runtime;
   }
-  const dir = mkdtempSync(join(tmpdir(), "terroir-release-"));
+  const dir = privateDirectory("terroir-release-");
   process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
   const tar = gunzipSync(readFileSync(archive), { maxOutputLength: 48 * 1024 * 1024 });
   const files = [...extractConfiguration(tar)];

@@ -73,6 +73,7 @@ async function consent(c: Ctx) {
     return error("invalid_request");
   const setup = installer.test(redirect);
   if (setup && !user.owner) fail(403, "Sign in as the organization owner.");
+  const host = escapeHtml(new URL(c.env.APP_ORIGIN).host);
   const label = setup ? "Terroir CLI" : "Terraform CLI";
   if (!fields) {
     const csrf = await nonce(c, user, now() + 600);
@@ -84,7 +85,8 @@ async function consent(c: Ctx) {
 <p>${label} will act as <strong>${escapeHtml(user.name)}</strong> (${user.orgRole}). ${user.owner && !setup ? "This includes permission to manage team and organization tokens. " : ""}The token lasts up to ${setup ? "one hour" : "90 days"}.</p>
 <p>Note the label <strong>${escapeHtml(await loginLabel(challenge, label))}</strong>. Use it to revoke this login later in <b>API tokens${user.owner ? " → Personal" : ""}</b>.</p>
 <p>Permissions from Cloudflare Access groups can expire sooner. Sign in to Terroir again in your browser to refresh them.</p>
-<p>Only continue if you started <code>${setup ? "terroir" : "terraform login"}</code> on this computer. The browser will return to <code>${redirect}</code>.</p>
+<p>This login is for <strong>${host}</strong>. Only continue if you ${setup ? `started <code>terroir</code> on this computer and it named this host` : `ran <code>terraform login ${host}</code> on this computer`}. If you gave the CLI a different host, choose <b>Cancel</b>.</p>
+<p>The browser will return to <code>${redirect}</code>.</p>
 <form method="post"><input type="hidden" name="csrf" value="${csrf}">
 <button name="decision" value="deny">Cancel</button><button name="decision" value="allow">Authorize CLI</button></form></main></html>`,
       {
@@ -113,6 +115,8 @@ async function consent(c: Ctx) {
     fail(403, "Invalid or expired consent");
   const location = new URL(redirect);
   location.searchParams.set("state", state);
+  // RFC 9207. A client can check which server answered.
+  location.searchParams.set("iss", c.env.APP_ORIGIN);
   if (fields.get("decision") === "allow") {
     const code = secret();
     const session = db(c.env);

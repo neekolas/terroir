@@ -28,7 +28,7 @@ export function openBrowser(url: string) {
   ).unref();
 }
 
-async function browserToken(origin: string) {
+export async function browserToken(origin: string) {
   const verifier = randomBytes(32).toString("base64url");
   const challenge = createHash("sha256").update(verifier).digest("base64url");
   const state = randomBytes(32).toString("base64url");
@@ -66,6 +66,20 @@ async function browserToken(origin: string) {
       reject(new Halt("Owner login canceled. Run the command again to sign in."));
       return;
     }
+    // RFC 9207. Another server can forward this login to the real one. Send the
+    // code only to the server that issued it.
+    const issuer = q.getAll("iss");
+    if (issuer.length !== 1 || issuer[0] !== origin) {
+      res.end("Login stopped. Return to your terminal.");
+      reject(
+        new Halt(
+          issuer.length
+            ? "A different server answered this login. Check hostname in terroir.json before signing in again."
+            : "The server did not identify itself in this login. Check hostname in terroir.json. If the installation runs a release without this check, supply TERROIR_OWNER_TOKEN and TERROIR_OWNER_HOST instead.",
+        ),
+      );
+      return;
+    }
     res.end("Return to your terminal to continue the Terroir setup.");
     resolve(code);
   });
@@ -94,7 +108,9 @@ async function browserToken(origin: string) {
       code_challenge: challenge,
       code_challenge_method: "S256",
     });
-    console.error("Sign in through Access as the organization owner.");
+    console.error(
+      "Sign in to " + new URL(origin).host + " through Access as the organization owner.",
+    );
     openBrowser(origin + "/oauth/authorize?" + params);
     const code = await promise;
     const response = await fetch(origin + "/oauth/token", {

@@ -30,7 +30,7 @@ env -i PATH="$PATH" HOME="$platform.private" CHECKPOINT_DISABLE=1 \
   terraform login "$host"
 ```
 
-On **Connect Terraform CLI?**, check the organization, email and `owner` role. Note the public label, such as `Terraform CLI · 12AB-34CD-56EF`, before choosing **Authorize CLI**. Confirm login succeeded.
+On **Connect Terraform CLI?**, check the host, organization, email and `owner` role. Note the public label, such as `Terraform CLI · 12AB-34CD-56EF`, before choosing **Authorize CLI**. Confirm login succeeded.
 
 If you are starting an upgrade, return to the [upgrade preflight](/operations/legacy-upgrade/#preflight) now.
 
