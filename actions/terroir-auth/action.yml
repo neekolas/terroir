@@ -19,6 +19,12 @@ inputs:
   export-tf-token:
     description: Set TF_TOKEN for this hostname in subsequent job steps
     default: "true"
+  allow-outdated-commit:
+    description: Let a job queue or apply a commit that is no longer the newest on main, such as a re-run of an old job
+    default: "false"
+  github-token:
+    description: Job token for reading the newest commit on main
+    default: "${{ github.token }}"
 outputs:
   token:
     description: Masked Terroir bearer token

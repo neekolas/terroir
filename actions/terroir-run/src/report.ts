@@ -1,5 +1,5 @@
 import { appendFileSync } from "node:fs";
-import { request, type Client, type Resource, type Settings } from "../../shared/src/client.ts";
+import { github, type Client, type Resource, type Settings } from "../../shared/src/client.ts";
 import { env, flag, input, output, requireThat } from "../../shared/src/github.ts";
 import type { Outcome } from "./lifecycle.ts";
 
@@ -23,28 +23,10 @@ async function publish(
   const comment = pr && flag("comment-pr") && mode !== "none";
   const check = flag("check-run");
   if (!comment && !check) return;
-  const base = new URL(env("GITHUB_API_URL"));
-  requireThat(base.protocol === "https:", "GitHub API requires HTTPS");
   // Reserve a short, separate budget for publishing a link after a run timeout.
   const signal = AbortSignal.timeout(15_000);
-  const api = async (path: string, method = "GET", body?: unknown) => {
-    const response = await request(
-      "GitHub API",
-      base.href.replace(/\/$/, "") + "/repos/" + repo + "/" + path,
-      {
-        method,
-        signal,
-        headers: {
-          authorization: "Bearer " + input("github-token"),
-          "content-type": "application/json",
-          accept: "application/vnd.github+json",
-        },
-        body: JSON.stringify(body),
-      },
-      10_000,
-    );
-    return response.json();
-  };
+  const api = (path: string, method?: string, body?: unknown) =>
+    github(repo, path, { method, body, signal });
   if (comment) {
     try {
       const path = "issues/" + pr + "/comments";
