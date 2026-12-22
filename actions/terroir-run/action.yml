@@ -19,6 +19,9 @@ inputs:
   auto-approve:
     description: Confirm a protected main apply or destroy after planning
     default: "false"
+  allow-outdated-commit:
+    description: Let a job queue or apply a commit that is no longer the newest on main, such as a re-run of an old job
+    default: "false"
   timeout-seconds:
     description: Seconds for exchange, packaging, upload and run observation (1 to 21000)
     default: "1200"
@@ -48,7 +51,7 @@ inputs:
     description: Requested lifetime in seconds, from 60 through 900
     default: "900"
   github-token:
-    description: Job token for optional comments and checks
+    description: Job token for reading the newest commit on main and for optional comments and checks
     default: "${{ github.token }}"
 outputs:
   run-id:

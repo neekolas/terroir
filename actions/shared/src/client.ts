@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { Diagnostic, env, event, input, integer, mask, requireThat } from "./github.ts";
+import { Diagnostic, env, event, flag, input, integer, mask, requireThat } from "./github.ts";
 
 export type Permission = "read" | "plan" | "queue" | "apply";
 interface Grant {
@@ -37,6 +37,9 @@ export function settings(permission: Permission, cleanup = false) {
     permission,
     origin: "https://" + hostname,
     ttl: cleanup ? 60 : integer("token-ttl", 60, 900, 900),
+    // Read-only jobs may use any commit. Changes need the newest one by default.
+    latestOnly:
+      (permission === "queue" || permission === "apply") && !flag("allow-outdated-commit"),
   };
 }
 export type Settings = ReturnType<typeof settings>;
@@ -96,6 +99,85 @@ export async function request(
   }
 }
 
+type Budget = { deadline: number; signal: AbortSignal };
+function checkDeadline(budget?: Budget) {
+  requireThat(
+    !budget || (!budget.signal.aborted && Date.now() < budget.deadline),
+    "Job deadline expired",
+  );
+}
+// Only a complete GET or a new exchange with a fresh proof is repeatable.
+// Never retry a mutation or reuse the JWT from an interrupted exchange.
+async function recover<T>(operation: () => Promise<T>, budget?: Budget) {
+  for (let attempt = 0; ; attempt++) {
+    checkDeadline(budget);
+    try {
+      return await operation();
+    } catch (error) {
+      if (!(error instanceof Transient)) throw error;
+      const delay = Math.max(500 * 2 ** attempt, retryAfter(error.response));
+      if (!budget || attempt >= 3 || delay >= budget.deadline - Date.now())
+        throw new Diagnostic(error.message);
+      await sleep(delay, undefined, { signal: budget.signal });
+    }
+  }
+}
+
+export async function github(
+  repo: string,
+  path: string,
+  options: { method?: string; body?: unknown; signal?: AbortSignal } = {},
+) {
+  const base = new URL(env("GITHUB_API_URL"));
+  requireThat(base.protocol === "https:", "GitHub API requires HTTPS");
+  const response = await request(
+    "GitHub API",
+    base.href.replace(/\/$/, "") + "/repos/" + repo + "/" + path,
+    {
+      method: options.method ?? "GET",
+      signal: options.signal,
+      headers: {
+        authorization: "Bearer " + input("github-token"),
+        "content-type": "application/json",
+        accept: "application/vnd.github+json",
+      },
+      body: JSON.stringify(options.body),
+    },
+    10_000,
+  );
+  return json(response);
+}
+
+// GitHub starts a job again with its original commit, and a slow job can finish
+// after a newer merge. Neither may bring back an older configuration.
+export async function isLatest({ context, latestOnly }: Settings, budget?: Budget) {
+  if (!latestOnly) return true;
+  let head: unknown;
+  try {
+    const ref = await recover(
+      () => github(context.repo, "git/ref/heads/main", { signal: budget?.signal }),
+      budget,
+    );
+    head = (ref as { object?: { sha?: unknown } }).object?.sha;
+  } catch (error) {
+    if (!(error instanceof Diagnostic)) throw error;
+    throw new Diagnostic(
+      `Could not read the newest commit on main. Check that the job has contents: read. ${error.message}`,
+    );
+  }
+  requireThat(
+    typeof head === "string" && /^[a-f0-9]{40}$/.test(head),
+    "Unexpected response for the newest commit on main",
+  );
+  return head === context.sha;
+}
+export async function requireLatest(config: Settings, budget?: Budget) {
+  requireThat(
+    await isLatest(config, budget),
+    "main has a newer commit than this job. Use the job of the newest commit, or set allow-outdated-commit to true",
+  );
+}
+
 export async function exchange(config: Settings, signal?: AbortSignal) {
   const { origin, workspace, organization, permission, ttl } = config;
   const url = new URL(env("ACTIONS_ID_TOKEN_REQUEST_URL"));
@@ -137,34 +219,10 @@ export type Resource = {
   relationships?: Record<string, { data: { id: string } | null }>;
 };
 
-export async function connect(
-  config: Settings,
-  budget?: { deadline: number; signal: AbortSignal },
-) {
+export async function connect(config: Settings, budget?: Budget) {
   const signal = budget?.signal;
-  function checkDeadline() {
-    requireThat(
-      !budget || (!budget.signal.aborted && Date.now() < budget.deadline),
-      "Job deadline expired",
-    );
-  }
-  // Only a complete GET or a new exchange with a fresh proof is repeatable.
-  // Never retry a mutation or reuse the JWT from an interrupted exchange.
-  async function recover<T>(operation: () => Promise<T>) {
-    for (let attempt = 0; ; attempt++) {
-      checkDeadline();
-      try {
-        return await operation();
-      } catch (error) {
-        if (!(error instanceof Transient)) throw error;
-        const delay = Math.max(500 * 2 ** attempt, retryAfter(error.response));
-        if (!budget || attempt >= 3 || delay >= budget.deadline - Date.now())
-          throw new Diagnostic(error.message);
-        await sleep(delay, undefined, { signal });
-      }
-    }
-  }
-  const issue = () => recover(() => exchange(config, signal));
+  await requireLatest(config, budget);
+  const issue = () => recover(() => exchange(config, signal), budget);
   let grant = await issue();
   const workspaceId = grant.scope.workspace_id;
   const subjectId = grant.subject_id;
@@ -178,7 +236,7 @@ export async function connect(
       );
       grant = fresh;
     }
-    checkDeadline();
+    checkDeadline(budget);
     const headers: Record<string, string> = {
       authorization: "Bearer " + grant.token,
       "content-type": "application/vnd.api+json",
@@ -202,7 +260,7 @@ export async function connect(
     return recover(async () => {
       const response = await api(path);
       return { payload: await json(response), retryAfter: retryAfter(response) };
-    });
+    }, budget);
   }
   async function resource(path: string, body?: unknown) {
     const payload = body ? await json(await api(path, body)) : (await read(path)).payload;
@@ -210,10 +268,10 @@ export async function connect(
     requireThat(typeof data.id === "string" && /^[\w-]+$/.test(data.id), "Invalid resource ID");
     return data;
   }
-  async function approve(id: string) {
-    const path = "runs/" + id + "/actions/apply";
+  async function decide(id: string, action: "apply" | "discard", comment: string) {
+    const path = "runs/" + id + "/actions/" + action;
     try {
-      await api(path, { comment: "Explicitly approved by the protected GitHub Actions job" });
+      await api(path, { comment });
       return { kind: "accepted" } as const;
     } catch (error) {
       // Only this gate proves the request never reached the run handler.
@@ -227,6 +285,6 @@ export async function connect(
       throw error;
     }
   }
-  return { api, read, resource, approve, workspaceId, subjectId };
+  return { api, read, resource, decide, workspaceId, subjectId };
 }
 export type Client = Awaited<ReturnType<typeof connect>>;

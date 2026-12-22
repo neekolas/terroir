@@ -1,7 +1,18 @@
 # Set up publishing once
 
 1. Review what becomes public. All workspace packages under `@terroir-infra` become public, including the CLI, deployment sources, UI, docs, libraries, Terraform modules, migrations and dependency lock. The private root package stays unpublished. The GHCR image includes the runner. Even with a private Git repository, these artifacts expose the repository name and the manifest exposes the commit. GitHub release assets and Actions access follow repository permissions. npm [does not generate provenance for private source repositories](https://docs.npmjs.com/trusted-publishers/).
-2. Protect the GitHub environment `release`. Allow only `main`, require a maintainer review and enable [immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases). The workflow needs GitHub-hosted Linux runners, permission to create tags and releases, and write access to `ghcr.io/neekolas/terroir-runner`. Make the [GHCR package public](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry). If GitHub creates it as private on first push, the anonymous pull check will stop the run before tagging. Review the image, set its visibility and dispatch again.
+2. Protect the GitHub environment `release`. Allow only `main` and require a maintainer review. Only the publishing job uses it, so a release needs one approval. Before the first release, enable [immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) and add a [tag ruleset](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets) for `v*` that restricts updates and deletions with an empty bypass list. Leave creation unrestricted, because the workflow creates the tags. A repository administrator can run these commands.
+
+   ```sh
+   gh api -X PUT repos/neekolas/terroir/immutable-releases
+   gh api -X POST repos/neekolas/terroir/rulesets --input - <<'E'
+   {"name":"Version tags","target":"tag","enforcement":"active","bypass_actors":[],
+    "conditions":{"ref_name":{"include":["refs/tags/v*"],"exclude":[]}},
+    "rules":[{"type":"update"},{"type":"deletion"}]}
+   E
+   ```
+
+   The workflow needs GitHub-hosted Linux runners, permission to create tags and releases, and write access to `ghcr.io/neekolas/terroir-runner`. Make the [GHCR package public](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry). If GitHub creates it as private on first push, the anonymous pull check will stop the run before tagging. Review the image, set its visibility and dispatch again.
 3. Sign in to npm with a **personal account** that can create public packages under `@terroir-infra` and manage their publishing settings. Enable two-factor authentication. Use [npm 11.15 or later](https://docs.npmjs.com/cli/v11/commands/npm-trust/) and run these commands from the repository root.
 
    ```sh
