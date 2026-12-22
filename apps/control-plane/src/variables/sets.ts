@@ -224,6 +224,16 @@ async function authorizeTargets(c: Ctx, parent: string | null, type: Target, ids
   }
 }
 
+// A plan in a workspace can read every secret of its sets. The right to edit a
+// set does not include reading them, so sharing them needs a project admin.
+async function authorizeSecrets(c: Ctx, s: VariableSet, workspaces: string[]) {
+  if (!s.parent_project_id || workspaces.every((id) => s.workspaces.some((w) => w.id === id)))
+    return;
+  if (await can(c.env, c.var.principal, "admin", undefined, s.parent_project_id)) return;
+  if ((await readVariables(c.env, s.id)).variables.some((v) => v.sensitive))
+    fail(403, "Only a project admin can attach a variable set that contains sensitive variables");
+}
+
 function storageError(e: unknown): never {
   if (e instanceof Error && /constraint failed|Variable set project mismatch/i.test(e.message))
     fail(422, "Duplicate name or invalid variable set relationship");
@@ -303,6 +313,7 @@ export async function writeSet(c: Ctx) {
     await authorizeTargets(c, parent, type, [
       ...new Set([...ids, ...(old?.[type] ?? []).map((t) => t.id)]),
     ]);
+    if (old && type === "workspaces") await authorizeSecrets(c, old, ids);
     replace[type] = ids;
   }
   const value = {
@@ -325,6 +336,7 @@ export async function attach(c: Ctx, type: Target) {
     const s = await getSet(c, c.req.param("setId")!, true);
     if (s.global) fail(422, "Global sets cannot have attachments");
     await authorizeTargets(c, s.parent_project_id, type, targetIds);
+    if (type === "workspaces" && c.req.method === "POST") await authorizeSecrets(c, s, targetIds);
     const ids = new Set(s[type].map((t) => t.id));
     for (const id of targetIds) {
       if (c.req.method === "POST") ids.add(id);
