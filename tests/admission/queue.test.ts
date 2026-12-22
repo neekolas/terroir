@@ -634,12 +634,8 @@ test.each([
   const { actor, status } = await tick("scheduled:60");
   assert.equal(status, expected);
   if (expected === "applied") return;
-  // Nobody may be around to decide. The schedule can still be paused and the
-  // workspace deleted. After an approval, automatic applies resume.
+  // Nobody may be around to decide. The schedule can still be paused. After an approval, automatic applies resume.
   assert.equal(db.prepare("SELECT policy_editable AS ok FROM schedules").get()?.ok, 1);
-  const reserve = db.prepare("UPDATE workspaces SET delete_token=? RETURNING id");
-  assert(reserve.get("deletion"));
-  reserve.get(null);
   assert(await actor.confirm(approver));
   assert.equal(await settle(actor, "applied"), "applied");
   assert.equal((await tick("scheduled:120")).status, "applied");

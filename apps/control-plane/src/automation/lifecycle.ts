@@ -106,7 +106,7 @@ export const scheduleAuthorization = `SELECT s.pending_slot FROM schedules s
 
 // A run that lost its automatic approval waits for a person, possibly for days.
 // Hold the slot like any other scheduled plan, so that the schedule stays
-// editable and the workspace deletable. Attach the run if the worker has not.
+// editable. Attach the run if the worker has not.
 export const surrenderApproval = `UPDATE schedules SET pending_policy='scheduled',pending_run=?1
   WHERE workspace_id=?2 AND pending_slot=?3 AND pending_kind='scheduled' AND pending_policy='auto-apply'
     AND (pending_run IS NULL OR pending_run=?1)`;
