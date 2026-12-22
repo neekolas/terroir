@@ -75,7 +75,7 @@ export async function browserToken(origin: string) {
         new Halt(
           issuer.length
             ? "A different server answered this login. Check hostname in terroir.json before signing in again."
-            : "The server did not identify itself in this login. Check hostname in terroir.json. If the installation runs a release without this check, supply TERROIR_OWNER_TOKEN and TERROIR_OWNER_HOST instead.",
+            : "The server did not identify itself in this login. Check hostname in terroir.json. If it is right, the installation may run a release without this check. Then supply TERROIR_OWNER_TOKEN, and set TERROIR_OWNER_HOST to the address you normally open, not to the value in the file.",
         ),
       );
       return;

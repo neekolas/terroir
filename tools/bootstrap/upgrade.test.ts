@@ -107,7 +107,9 @@ test("an upgrade finishes without the cloud access that fails and names it", asy
     expect(finished()).toBe(true);
     expect(enabled()).toEqual(["ws-healthy", "ws-lost", "ws-flaky"]);
     const text = result.warnings?.join("\n");
-    expect(text).toMatch(/ws-refused \(plan\)[^]*ws-hanging \(plan\)[^]*tf\.example\.org\/oidc/);
+    expect(text).toMatch(
+      /ws-refused \(terroir:acme:apps:refused:plan\)[^]*ws-hanging \(terroir:acme:apps:hanging:plan\)[^]*tf\.example\.org\/oidc/,
+    );
     expect(text).not.toMatch(/ws-(healthy|lost|flaky)/);
     // The owner repaired one of them. A repeated command reports what is still off.
     set(grants[1], "enabled");

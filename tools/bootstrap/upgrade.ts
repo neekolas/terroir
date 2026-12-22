@@ -294,12 +294,12 @@ function warnings(options: UpgradeOptions, grants: GatewayGrant[]) {
           "Cloud access is off for " +
           g.workspaceId +
           " (" +
-          g.phase +
+          g.audience +
           "). Its identity check with " +
           [g.aws && "AWS", g.gcp && "Google Cloud"].filter(Boolean).join(" or ") +
           " failed.",
       ),
-      "To turn it back on, repair the trust in that cloud account. Then choose Verify & enable at " +
+      "To turn it back on, repair the trust in that cloud account. If the trust is correct, check the gateway Worker. Then choose Verify & enable at " +
         options.origin +
         "/oidc.",
     ],

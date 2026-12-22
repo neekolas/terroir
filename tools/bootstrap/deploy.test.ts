@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -97,8 +97,26 @@ test("cf accepts both prebuilt Workers with vault bindings and no day-zero token
           env: cfEnvironment(dir, account),
         },
       );
-      expect(existsSync(loaded)).toBe(false);
     }
+    // This command reads project settings. With no API to reach it then fails.
+    mkdirSync(join(dir, "control-plane/migrations"));
+    writeFileSync(join(dir, "control-plane/migrations/0001_test.sql"), "SELECT 1;");
+    const result = spawnSync(
+      join(process.cwd(), "node_modules/.bin/cf"),
+      ["d1", "migrations", "apply", env.D1_DATABASE_ID, "--dir", "./migrations"],
+      {
+        cwd: join(dir, "control-plane"),
+        encoding: "utf8",
+        env: {
+          ...cfEnvironment(dir, account),
+          CLOUDFLARE_API_TOKEN: "synthetic",
+          CLOUDFLARE_API_BASE_URL: "http://127.0.0.1:1",
+          HTTPS_PROXY: "http://127.0.0.1:1",
+        },
+      },
+    );
+    expect(result.stdout + result.stderr).toMatch(/fetch failed/);
+    expect(existsSync(loaded)).toBe(false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
