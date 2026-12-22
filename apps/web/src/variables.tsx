@@ -64,7 +64,12 @@ function VariableFields({ item }: { item?: Resource }) {
           defaultValue={a?.sensitive ? "" : String(a?.value ?? "")}
         />
       </label>
-      {a?.sensitive && <p>Leave the value blank to keep the existing secret.</p>}
+      {a?.sensitive && (
+        <p>
+          Leave the value blank to keep the existing secret. To change its key, category or HCL
+          setting, enter the value again.
+        </p>
+      )}
       {category === "terraform" && (
         <CheckBox label="Parse Terraform value as HCL" name="hcl" checked={a?.hcl} />
       )}
@@ -279,6 +284,7 @@ function Assignments({ item, kind }: { item: Resource; kind: "workspaces" | "pro
           />
           <p>
             All variables, including secrets, become available to Terraform at this destination.
+            Attaching a set that contains secrets requires project admin access.
           </p>
         </Action>
       }
