@@ -53,15 +53,29 @@ For offboarding, the owner can choose **Permissions → Members → Remove**. Th
 3. Choose `custom`. Set **Runs** to `read`, **State** and **Variables** to `none` and leave **Lock workspaces** off. The `read-outputs` state setting would include sensitive outputs.
 4. Review logs for sensitive content, then add members to `reviewers`. Check their other grants before relying on this restriction.
 
-The access list shows grants at the selected target. Rights add up across project grants, workspace grants, organization privileges and teams. **Override this team’s project permissions** drops only this team's inherited project grant on this workspace. **Revoke** removes one grant.
+The access list shows grants at the selected target. Rights add up across project grants, workspace grants, organization privileges and teams. **Override this team’s project permissions** drops only this team's inherited project grant on this workspace. The team can then no longer change project variable sets that reach this workspace, unless it has variable write access here. Values it saved earlier stay in place, so review **Effective variables** after you add an override. **Revoke** removes one grant.
+
+Saving a grant with **Override this team’s project permissions** needs permission to manage team access on the project as well as `admin` on the workspace. A workspace admin alone cannot use it to limit the admins of the project, but can remove an override or the whole grant.
 
 | Preset | What it allows |
 | --- | --- |
 | `read` | View runs, outputs, raw state and readable variables |
 | `plan` (workspace) | Also run speculative plans, whose code can read secrets |
-| `write` | Also queue and apply runs, write state and variables, and lock workspaces |
+| `write` | Also queue and apply runs, write variables, lock workspaces and save state from local execution |
 | `maintain` (project) | Also change settings and create workspaces |
 | `admin` | Manage access and administer the target |
+
+A project grant can only give permissions that you have yourself, on the project and on each of its workspaces. For example, a team with the custom permission **Team access: manage** cannot make itself or another team project admin. A team that only has the organization permission to manage projects cannot create project grants, because every grant includes access to workspaces. The owner and organization admins can give any grant.
+
+### Who can write state directly
+
+Runs save state themselves. In a workspace with remote execution, only organization admins and the owner can write it any other way. This covers `terraform import`, `terraform state mv`, `terraform state rm`, `terraform state push` and moving existing state into the workspace. Others can use [`import`, `moved` and `removed` blocks](https://developer.hashicorp.com/terraform/language/import) in a reviewed run.
+
+With local execution, `terraform apply` saves state from your machine. This needs the `write` preset, or a custom grant with **Runs** set to `apply`, **State** set to `write` and **Lock workspaces** on. Without the state permission or the apply permission, `terraform apply` can change resources and then fail to save its state.
+
+When a write is refused, Terraform leaves the workspace locked. Check that no local apply was running, then [unlock it](/operations/recovery/).
+
+Whoever can change the execution mode decides which of these rules applies. Anyone with settings access to the workspace, its project or the organization can.
 
 Configure [GitHub callers](/runs/github/) separately from team membership.
 
@@ -69,6 +83,8 @@ Configure [GitHub callers](/runs/github/) separately from team membership.
 
 The organization starts with **Default Project** and remote execution. Create a project in **Permissions → Projects** or use the default. In **Workspaces → New workspace**, choose the project and set the working directory relative to the uploaded root, such as `api/dev`. Execution can inherit from the project, then the organization. Ordinary workspaces allow speculative and destroy plans by default. Automatic applies and output sharing start off.
 
-To move a workspace you manage in the UI, open **Settings → Edit settings**, change **Project** and select **Save changes**. The form requires workspace settings access and move rights in both projects. Workspace admin alone is insufficient. If the workspace changed during editing, reload and compare the current settings before saving again.
+To move a workspace you manage in the UI, open **Settings → Edit settings**, change **Project** and select **Save changes**. You need `admin` on both projects. Workspace admin alone is insufficient, and so is the `move` permission of a custom project grant. A team whose access to the workspace is limited by an override cannot move it. If the workspace changed during editing, reload and compare the current settings before saving again.
 
-The workspace keeps its ID. Recheck inherited execution, team grants, [variables and output sharing](/workspaces/variables/), project restrictions on GitHub callers and [cloud credentials](/runs/credentials/). Moving drops direct attachments to sets owned by the old project. A producer sharing with its project now shares with the new project.
+A move cancels the pending runs of the workspace: queued runs, running plans and plans that wait for approval. A saved plan can take up to an hour to show as canceled, but it can no longer be applied. While an apply is running, or after an interrupted apply that is not confirmed as stopped, the move is refused. Settle the apply and move the workspace then. If `platform-bootstrap` makes the move, start its apply when the workspace is idle, because a refused move fails the bootstrap apply.
+
+The workspace keeps its ID, schedule, run triggers and direct team grants, and these stay active in the new project. Recheck them together with inherited execution, [variables and output sharing](/workspaces/variables/) and [cloud credentials](/runs/credentials/). [GitHub callers](/runs/github/) of the workspace are deleted, so the owner must add them again for the new project. If Terraform manages a caller, the next bootstrap run proposes to create it again. Moving drops direct attachments to sets owned by the old project. A producer sharing with its project now shares with the new project.

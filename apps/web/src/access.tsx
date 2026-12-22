@@ -217,7 +217,10 @@ function GrantFields({ kind }: { kind: string }) {
         </>
       )}
       {kind === "workspace" && (
-        <CheckBox name="override" label="Override this team’s project permissions" />
+        <>
+          <CheckBox name="override" label="Override this team’s project permissions" />
+          <p>An override requires permission to manage team access on the project.</p>
+        </>
       )}
     </>
   );

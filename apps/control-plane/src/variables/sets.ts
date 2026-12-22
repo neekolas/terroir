@@ -3,6 +3,7 @@ import { audit } from "../events";
 import { can, requirePermission } from "../identity";
 import { fail, id, json, type Ctx, type Row } from "../platform";
 import { boolAttr, data, object, page, resource, stringAttr } from "./json";
+import { requireReach } from "./reach";
 import { readVariables, variableResource, variableSet } from "./values";
 
 type Target = "projects" | "workspaces";
@@ -224,6 +225,16 @@ async function authorizeTargets(c: Ctx, parent: string | null, type: Target, ids
   }
 }
 
+// A plan in a workspace can read every secret of its sets. The right to edit a
+// set does not include reading them, so sharing them needs a project admin.
+async function authorizeSecrets(c: Ctx, s: VariableSet, workspaces: string[]) {
+  if (!s.parent_project_id || workspaces.every((id) => s.workspaces.some((w) => w.id === id)))
+    return;
+  if (await can(c.env, c.var.principal, "admin", undefined, s.parent_project_id)) return;
+  if ((await readVariables(c.env, s.id)).variables.some((v) => v.sensitive))
+    fail(403, "Only a project admin can attach a variable set that contains sensitive variables");
+}
+
 function storageError(e: unknown): never {
   if (e instanceof Error && /constraint failed|Variable set project mismatch/i.test(e.message))
     fail(422, "Duplicate name or invalid variable set relationship");
@@ -303,8 +314,16 @@ export async function writeSet(c: Ctx) {
     await authorizeTargets(c, parent, type, [
       ...new Set([...ids, ...(old?.[type] ?? []).map((t) => t.id)]),
     ]);
+    if (old && type === "workspaces") await authorizeSecrets(c, old, ids);
     replace[type] = ids;
   }
+  const assigned = (type: Target) => replace[type]?.map((id) => ({ id })) ?? old?.[type] ?? [];
+  const next = {
+    parent_project_id: parent,
+    projects: assigned("projects"),
+    workspaces: assigned("workspaces"),
+  };
+  await requireReach(c, old ? [old, next] : [next], "variables");
   const value = {
     managed: old?.managed ?? 0,
     id: setId ?? id("varset"),
@@ -325,11 +344,14 @@ export async function attach(c: Ctx, type: Target) {
     const s = await getSet(c, c.req.param("setId")!, true);
     if (s.global) fail(422, "Global sets cannot have attachments");
     await authorizeTargets(c, s.parent_project_id, type, targetIds);
+    if (type === "workspaces" && c.req.method === "POST") await authorizeSecrets(c, s, targetIds);
     const ids = new Set(s[type].map((t) => t.id));
     for (const id of targetIds) {
       if (c.req.method === "POST") ids.add(id);
       else ids.delete(id);
     }
+    const next = { ...s, [type]: [...ids].map((id) => ({ id })) };
+    await requireReach(c, [s, next], "variables");
     if (await save(c, { ...s, revision: crypto.randomUUID() }, s.revision, { [type]: [...ids] }))
       return c.body(null, 204);
   }
@@ -339,6 +361,7 @@ export async function attach(c: Ctx, type: Target) {
 export async function deleteSet(c: Ctx) {
   const s = await getSet(c, c.req.param("setId")!, true);
   requireEditable(c, s.managed);
+  await requireReach(c, [s], "variables");
   const result = await c.var.db
     .prepare("DELETE FROM variable_sets WHERE id=? AND revision=?")
     .bind(s.id, s.revision)

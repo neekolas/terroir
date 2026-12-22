@@ -1,9 +1,9 @@
 // One-time maintainer setup. Never run this from a release job.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { privateDirectory } from "../bootstrap/private-directory.ts";
 import { workspaceDirectories } from "./version.ts";
 
 const registry = "https://registry.npmjs.org/";
@@ -122,7 +122,7 @@ for (const name of selected) {
     console.log("Would reserve " + name);
     continue;
   }
-  const cwd = mkdtempSync(join(tmpdir(), "terroir-reserve-"));
+  const cwd = privateDirectory("terroir-reserve-");
   try {
     writeFileSync(
       join(cwd, "package.json"),

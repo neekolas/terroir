@@ -1,7 +1,9 @@
 import { can } from "../identity";
 import { ApiError, fail, workspace, type Env, type Principal } from "../platform";
 import { auxiliaryKey, rawKey, saveJson, type Ticket, type Evidence } from "./snapshot";
+import { getWorkspace } from "../directory";
 import { sameActor } from "./admission";
+import { canWriteState } from "./resources";
 import { withUpload, type Upload, type Source } from "./stream";
 
 const INLINE_DECODED = 8 * 1024 * 1024;
@@ -80,6 +82,18 @@ export async function commit(env: Env, ticket: Ticket, source: Source) {
   });
 }
 
+// Rights and the execution mode can change while the bytes arrive.
+export async function stillAuthorized(
+  env: Env,
+  { actor, workspaceId: ws, maintenance, force }: Ticket,
+) {
+  if ((maintenance || force) && !(await can(env, actor, "admin", ws))) return false;
+  // A restore only republishes a version that Terroir already holds.
+  if (maintenance) return can(env, actor, "state:write", ws);
+  const info = await getWorkspace(env, ws);
+  return !!info && canWriteState(env, info, actor);
+}
+
 export async function commitPrepared(env: Env, ticket: Ticket, file: Upload, evidence: Evidence) {
   const { actor, workspaceId: ws, id, receiptId } = ticket;
   const stub = workspace(env, ws);
@@ -89,8 +103,7 @@ export async function commitPrepared(env: Env, ticket: Ticket, file: Upload, evi
     if (evidence.outputsCount) await file.saveProjection(id);
     const authorized = receiptId
       ? await stub.livePhase(actor.id, "apply", receiptId)
-      : (await can(env, actor, "state:write", ws)) &&
-        (!(ticket.maintenance || ticket.force) || (await can(env, actor, "admin", ws)));
+      : await stillAuthorized(env, ticket);
     const result = await stub.finishWrite(id, evidence.sha256, authorized);
     if (result) {
       if (result.failure) fail(409, result.failure);

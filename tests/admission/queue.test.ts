@@ -5,9 +5,21 @@ import { test, vi } from "vitest";
 import type { PhaseResult, PhaseSpec, SavedPlan } from "../../packages/runner-port/src/index";
 import { planArtifacts } from "../../apps/control-plane/src/runner";
 import { RunDO } from "../../apps/control-plane/src/runs/actor";
-import { defaultConfiguration, prepareRun } from "../../apps/control-plane/src/runs/admission";
-import { writeConfiguration } from "../../apps/control-plane/src/runs/configuration-store";
-import { sha256, systemRunId } from "../../apps/control-plane/src/runs/model";
+import {
+  defaultConfiguration,
+  prepareRun,
+  startRun,
+} from "../../apps/control-plane/src/runs/admission";
+import {
+  acceptConfiguration,
+  writeConfiguration,
+} from "../../apps/control-plane/src/runs/configuration-store";
+import {
+  authorizeExecutor,
+  sha256,
+  systemRunId,
+  type RunRecord,
+} from "../../apps/control-plane/src/runs/model";
 import { indexReference, references } from "../../apps/control-plane/src/runs/references";
 import type { Phase } from "../../apps/control-plane/src/state/admission";
 import { WorkspaceDO } from "../../apps/control-plane/src/state/actor";
@@ -258,6 +270,71 @@ test("only the FIFO head can mutate, and canceled or superseded receipts stay cl
   );
 });
 
+// Owner: execution. One caller with plan access must not take every runner,
+// and a full workspace must still answer a repeated create request.
+test("a workspace runs 25 speculative plans at once and refuses more than 200 runs", async () => {
+  using db = new DatabaseSync(":memory:");
+  const { q, env, run } = await runHost(db);
+  const plan = (item: Job) => q.admit(item.run, "plan", item.plan, true).then((r) => r.state);
+  const jobs = Array.from({ length: 26 }, job);
+  for (const [i, item] of jobs.entries())
+    assert.equal(await plan(item), i < 25 ? "granted" : "waiting");
+  const last = jobs[25];
+  // A granted plan that dispatch sends back keeps its place.
+  assert.equal(
+    (await q.dispatch(jobs[0].run, "plan", jobs[0].plan, "prior", "token", 0)).state,
+    "deferred",
+  );
+  assert.equal(await plan(last), "waiting");
+  assert.equal(await plan(jobs[0]), "granted");
+  // Speculative plans never take the writer's turn.
+  const writer = job();
+  assert.equal((await q.admit(writer.run, "plan", writer.plan)).state, "granted");
+  const dispatched = await q.dispatch(jobs[1].run, "plan", jobs[1].plan, null, "token", 0);
+  assert.equal(dispatched.state, "dispatched");
+  // A canceled plan still has a runner until its stop is confirmed.
+  q.close(jobs[1].run, "plan", jobs[1].plan);
+  assert.equal(await plan(last), "waiting");
+  q.release(jobs[1].run, "plan", jobs[1].plan, false, true);
+  // A newcomer that asks first cannot overtake the waiting plan.
+  const late = job();
+  assert.equal(await plan(late), "waiting");
+  assert.equal(await plan(last), "granted");
+  assert.equal(await plan(late), "waiting");
+
+  const started = new Map<string, unknown>();
+  const addressed = new Set<string>();
+  const runs = {
+    getByName: (name: string) => ({
+      snapshot: async () => started.get(name) ?? null,
+      async start(record: RunRecord) {
+        addressed.add(name);
+        if (started.has(name)) return false;
+        started.set(name, record);
+        const speculative = record.planOnly || record.savePlan;
+        await q.admit(record.id, "plan", record.plan.id, speculative);
+        return true;
+      },
+    }),
+  };
+  const full = { ...env, RUNS: runs } as unknown as Env;
+  const start = (runId: string, attrs = {}) =>
+    startRun(full, "ws-test", run.creator, run.config, attrs, runId).then((r) => r.id);
+  const save = { "save-plan": true };
+  const first = id("run");
+  assert.equal(await start(first, save), first);
+  while (!q.refusesRun("run-new", true)) await plan(job());
+  addressed.clear();
+  await assert.rejects(start(id("run"), save), { status: 429 });
+  // The refused run left nothing behind.
+  assert.equal(addressed.size, 0);
+  assert.equal(await start(first, save), first);
+  // Planners cannot block a change.
+  await start(id("run"));
+  q.close(last.run, "plan", last.plan);
+  await start(id("run"), save);
+});
+
 async function runHost(db: DatabaseSync, bindings: Record<string, unknown> = {}) {
   const { open, env: directory } = workspaceHost(db);
   const q = open();
@@ -383,6 +460,29 @@ test("a lost append reply cannot duplicate a run across history pages", async ()
     total: 201,
     ids: ["run-later", run.id, ...earlier.reverse()],
   });
+});
+
+// Owner: execution. Clients repeat a 429 by themselves, and the repeated upload
+// succeeds without a run. A backlog would also stop everyone else's uploads.
+test("an upload to a full workspace reports its refused run and blocks no later upload", async () => {
+  using db = new DatabaseSync(":memory:");
+  const { q, env, run } = await runHost(db, {
+    ...artifactBindings(),
+    RUNS: { getByName: () => ({}) },
+  });
+  while (!q.refusesRun("run-new", false)) {
+    const { run: waiting, plan } = job();
+    await q.admit(waiting, "plan", plan);
+  }
+  const upload = async (n: number, autoQueue: boolean) => {
+    const cv = "cv-" + String(n).padStart(16, "0") + "-" + run.workspaceId;
+    const configKey = "config/" + run.workspaceId + "/" + cv + ".tar.gz";
+    const reserved = { ...run.config, digest: undefined, id: cv, configKey, autoQueue };
+    await writeConfiguration(env, reserved);
+    await acceptConfiguration(env, reserved, "digest", async () => run.creator);
+  };
+  for (let n = 0; n < 16; n++) await assert.rejects(upload(n, true), { status: 409 });
+  await upload(16, false);
 });
 
 // Owner: execution. Upload and apply replies can arrive in a different order
@@ -635,6 +735,112 @@ test("a deferred apply keeps its approval across restart and resumes under the s
   assert.equal(replay.snapshot()?.status, "applied");
   assert.equal(replay.snapshot()?.apply.result?.resourceAdditions, 1);
   assert.equal(q.deploymentBlocker(), null);
+});
+
+// Owner: execution. A move must reach work that the queue no longer lists, and
+// it must never interrupt an apply that can already have changed something.
+test("a run stops when its workspace moves, unless its apply has started", async () => {
+  const move = (db: DatabaseSync) =>
+    db.exec(`INSERT INTO projects(id,name) VALUES('other','Other');
+      UPDATE workspaces SET project_id='other',revision=revision+1`);
+  const settle = async (actor: RunDO) => {
+    for (let i = 0; i < 4 && !actor.snapshot()?.published; i++) await actor.alarm();
+    const r = actor.snapshot();
+    assert.equal(r?.status, "canceled");
+    assert.match(r?.decisions?.at(-1)?.reason ?? "", /moved/);
+  };
+  {
+    // The move happens between the queue grant and the start of the plan. The
+    // requester is an organization admin, so their rights do not change with it.
+    using db = new DatabaseSync(":memory:");
+    const executed: unknown[] = [];
+    const { ctx, env, run, q, jobs } = await runHost(db, {
+      RUNNERS: { getByName: () => ({ execute: async (spec: unknown) => executed.push(spec) }) },
+    });
+    const actor = new RunDO(ctx, env);
+    await actor.start(run);
+    await actor.alarm();
+    move(db);
+    await actor.execute(jobs.shift()!);
+    await settle(actor);
+    assert.deepEqual(executed, []);
+    assert.equal(q.busy(), false);
+  }
+  {
+    // The cancellation can meet a run that the new project already queued.
+    using db = new DatabaseSync(":memory:");
+    const { ctx, env, run, approver } = await runHost(db);
+    move(db);
+    const actor = new RunDO(ctx, env);
+    await actor.start({ ...run, projectId: "other" });
+    await actor.cancelMoved(approver, true);
+    assert.equal(actor.snapshot()?.stop, undefined);
+  }
+  {
+    // A running plan loses its access with the move, before it has stopped.
+    using db = new DatabaseSync(":memory:");
+    let token = "";
+    const { ctx, env, run, jobs, q } = await runHost(db, {
+      RUNNERS: {
+        getByName: () => ({
+          async execute(spec: PhaseSpec) {
+            token = spec.token;
+          },
+          inspect: async () => null,
+        }),
+      },
+    });
+    const id = "run-" + "a".repeat(16);
+    const actor = new RunDO(ctx, env);
+    Object.assign(env, { RUNS: { getByName: () => actor } });
+    await actor.start({ ...run, id });
+    await actor.alarm();
+    await actor.execute(jobs.shift()!);
+    assert.equal((await authorizeExecutor(env, token))?.runId, id);
+    assert.equal(q.applying(), false);
+    move(db);
+    assert.equal(await authorizeExecutor(env, token), null);
+  }
+  {
+    using db = new DatabaseSync(":memory:");
+    const { ctx, env, q, accepted } = await loseTransfer(db);
+    const actor = new RunDO(ctx, env);
+    await actor.alarm();
+    assert.equal(actor.snapshot()?.status, "planned");
+    move(db);
+    await actor.alarm();
+    await settle(actor);
+    assert.deepEqual(accepted, []);
+    assert.equal(q.busy(), false);
+  }
+  {
+    using db = new DatabaseSync(":memory:");
+    const { ctx, env, q, approver, jobs, finish } = await loseTransfer(db);
+    const actor = new RunDO(ctx, env);
+    await actor.alarm();
+    assert.equal(q.applying(), false);
+    assert(await actor.confirm(approver));
+    await actor.alarm();
+    await actor.execute(jobs.shift()!);
+    assert.equal(q.applying(), true);
+    await actor.cancelMoved(approver);
+    assert.equal(actor.snapshot()?.stop, undefined);
+    finish();
+    await actor.alarm();
+    await actor.alarm();
+    assert.equal(actor.snapshot()?.status, "applied");
+    assert.equal(q.applying(), false);
+    // An apply that may still be running keeps the workspace in its project.
+    const { run, apply } = job();
+    await q.admit(run, "apply", apply);
+    await q.dispatch(run, "apply", apply, null, "token", 0);
+    q.close(run, "apply", apply);
+    assert.equal(q.applying(), true);
+    q.release(run, "apply", apply, true);
+    assert.equal(q.applying(), true);
+    q.markStopped(apply);
+    assert.equal(q.applying(), false);
+  }
 });
 
 // Owner: state. A stalled upload must neither block a newer checkpoint from

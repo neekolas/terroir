@@ -31,6 +31,8 @@ import {
 import { readBounded, decode, commit, INLINE_LIMIT, jsonUpload, replay } from "./state/uploads";
 import {
   access,
+  canWriteState,
+  refuseStateWrite,
   findVersion,
   outputRows,
   outputPage,
@@ -94,7 +96,10 @@ async function create(c: Ctx, ws: string) {
   const actor = c.var.principal;
   const store = workspace(c.env, ws);
   const expectedGeneration = await store.lockGeneration();
-  await access(c.env, ws, actor, "state:write");
+  const info = await access(c.env, ws, actor, "state:write");
+  // Terraform keeps its lock when it cannot save state. Leave the lock in place,
+  // because a local apply may already have changed resources.
+  if (!(await canWriteState(c.env, info, actor))) refuseStateWrite(info);
   if (!expectedGeneration) fail(409, "An exclusive workspace lock is required");
   const data = asRow(parse(await readBounded(c.req.raw, INLINE_LIMIT)).data);
   const attrs = asRow(data.attributes);
@@ -151,8 +156,13 @@ async function create(c: Ctx, ws: string) {
 async function signedUpload(c: Ctx, id: string, aux: boolean) {
   const actor = await verifySigned(c);
   const ws = stateWorkspace(id);
-  await access(c.env, ws, actor, "state:write");
+  const info = await access(c.env, ws, actor, "state:write");
   const stub = workspace(c.env, ws);
+  if (!(await canWriteState(c.env, info, actor))) {
+    // A pending upload would keep the workspace from being unlocked.
+    await stub.cancelUpload(id, actor);
+    refuseStateWrite(info);
+  }
   const ticket = await stub.ticket(id);
   if (ticket) {
     if (ticket.expires <= Date.now()) fail(409, "Upload expired");

@@ -14,7 +14,7 @@ The [runs API](../../apps/control-plane/src/runs.ts) accepts an explicit configu
 
 | Request | Authority | Workspace behavior |
 | --- | --- | --- |
-| Speculative or `plan-only` | `plan` and workspace policy for client requests | Reads a pinned snapshot outside the writer queue. Success ends in `planned_and_finished`. |
+| Speculative or `plan-only` | `plan` and workspace policy for client requests | Reads a pinned snapshot outside the writer queue. Up to 25 plans outside the queue run at once per workspace. Others wait. Success ends in `planned_and_finished`. |
 | Ordinary run | `queue`, plus `apply` for automatic approval | Joins FIFO. If apply is needed, transfer the plan's position to the apply receipt and close the old receipt. The workspace reserves the writer through review and returns the same decision deadline on replay. |
 | `save-plan` | `queue`, then `apply` to confirm | Plans outside FIFO, releases its slot and parks as `planned_and_saved`. Confirmation joins FIFO and must pass the checks again. |
 | Bootstrap after installation | `queue` on merge, then an organization owner acting as a user | No speculative runs, automation or auto-apply. Publish the run link and end the GitHub job. The owner decides in Terroir. |

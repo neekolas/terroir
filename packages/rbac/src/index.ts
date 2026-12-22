@@ -78,8 +78,9 @@ export function grantPermissions(grant: Attributes, projectOnly: boolean): Capab
   const access = grant.access;
   if (access === "admin") return admin;
   const result: Capability[] = ["read"];
+  // Stock clients can still send workspace-access.move. A move changes who can
+  // reach the workspace and which secrets it receives, so only admin allows it.
   const inherited = grant["workspace-access"] as Attributes | undefined;
-  if (inherited?.move === true) result.push("move-workspaces");
   if (projectOnly) {
     const rights = grant["project-access"] as Attributes | undefined;
     if (access === "maintain" || rights?.settings === "update" || rights?.settings === "delete")
@@ -119,9 +120,9 @@ export function resolve(teams: Team[], workspace?: string, project?: string): Se
   function add(grant?: Attributes, fromProject = false) {
     if (!grant) return;
     for (const action of grantPermissions(grant, !workspace)) {
-      // Moving a workspace changes its inherited permissions. A grant attached
-      // only to that workspace cannot authorize leaving its project.
-      if (action === "move-workspaces" && workspace && !fromProject) continue;
+      // Moving a workspace changes its inherited permissions. Only an admin
+      // grant on the project, not on one workspace, can authorize it.
+      if (action === "move-workspaces" && !fromProject) continue;
       permitted.add(action);
     }
   }
@@ -133,8 +134,9 @@ export function resolve(teams: Team[], workspace?: string, project?: string): Se
     const local = workspace ? team.workspaces.get(workspace) : undefined;
     if (project && local?.["override-project"] !== true) {
       add(team.projects.get(project), true);
-      // An organization-wide manager of both resources also manages the source project.
-      if (workspace && flags?.["manage-projects"] === true && flags["manage-workspaces"] === true)
+      // Managing projects alone gives no rights on their workspaces. Only a
+      // manager of both resources has admin on every project involved in a move.
+      if (flags?.["manage-projects"] === true && flags["manage-workspaces"] === true)
         permitted.add("move-workspaces");
     }
     add(local);

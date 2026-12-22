@@ -97,7 +97,8 @@ function login(db: DatabaseSync, redirect = "http://localhost:10000/login") {
   const env = {
     OWNER_EMAIL: "owner@example.test",
     DB: { withSession: () => session },
-    AUDIT: { getByName: () => ({ begin() {}, finish() {} }) },
+    AUDIT: { getByName: () => ({ begin() {}, finish() {}, deny() {} }) },
+    TOKEN_LIMIT: { limit: async () => ({ success: true }) },
     ORG_HUB: { getByName: () => ({ notify() {} }) },
   } as unknown as Env;
   db.prepare(authorizeCode).run(

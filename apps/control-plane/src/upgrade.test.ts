@@ -185,6 +185,7 @@ test("only the pinned owner run can manage an empty installation and verificatio
       DB: { withSession: () => sql },
       AUDIT: { getByName: () => ({ begin() {}, finish() {}, record() {} }) },
       ORG_HUB: { getByName: () => ({ async notify() {} }) },
+      RUN_LIMIT: { limit: async () => ({ success: true }) },
       WORKSPACES: {
         getByName: () => ({
           stateInfo: () => ({ head, locked: false, markerPending }),

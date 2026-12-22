@@ -1,7 +1,7 @@
 import { dashboard, requireEditable } from "../ownership";
 import { workspacePreset } from "@terroir-infra/rbac";
 import { fail, id, json, type App, type Ctx, type Row } from "../platform";
-import { requirePermission } from "./authorization";
+import { canGrantProject, permissions, requirePermission } from "./authorization";
 import { list, object, payload, string } from "./common";
 
 type Target = "project" | "workspace";
@@ -168,6 +168,36 @@ async function handle(c: Ctx, target: Target) {
   }
   const teamId = current?.team_id ?? related(data, "team");
   const props = attributes(object(data.attributes), target, current);
+  // Only a workspace admin can manage grants on a single workspace, and an admin
+  // already holds every right such a grant can give. Project grants can be
+  // managed with less, so they must not exceed the caller's own rights.
+  if (
+    target === "project" &&
+    !(await canGrantProject(
+      c.env,
+      c.var.principal,
+      destination,
+      props,
+      current && object(JSON.parse(current.attributes)),
+    ))
+  )
+    fail(
+      403,
+      "This grant includes permissions that you do not have on the project or on one of its workspaces.",
+    );
+  // An override takes the team's project rights away on this workspace. Without
+  // this check a workspace admin could shut out the admins of the project.
+  if (target === "workspace" && "override-project" in props && props["override-project"]) {
+    const project = await session
+      .prepare("SELECT project_id FROM workspaces WHERE id=?")
+      .bind(destination)
+      .first<string>("project_id");
+    const allowed = await permissions(c.env, c.var.principal, undefined, project ?? undefined);
+    if (!project || !allowed.has("manage-access")) {
+      c.set("requiredPermission", "manage-access");
+      fail(403, "Overriding project permissions requires team access management on the project.");
+    }
+  }
   const serialized = JSON.stringify({ ...props, "iac-managed": !dashboard(c) });
   const statement = current
     ? session

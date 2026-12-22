@@ -54,7 +54,13 @@ function tagFilters(params: URLSearchParams) {
   const required = [...indexed.values(), ...csv(params, "search[tags]").map((key) => ({ key }))];
   const excluded = csv(params, "search[exclude-tags]").map((key) => ({ key, exclude: true }));
   if (required.some((t) => !t.key)) fail(422, "Each tag filter needs a key.");
-  return [...required, ...excluded];
+  const filters = new Map(
+    [...required, ...excluded].map((filter) => [JSON.stringify(filter), filter]),
+  );
+  // The query checks every filter against every visible row. A workspace has
+  // at most 25 direct and 25 inherited tags, so no useful filter is longer.
+  if (filters.size > 50) fail(422, "Use at most 50 tag filters.");
+  return [...filters.values()];
 }
 
 type Access = Awaited<ReturnType<typeof visibility>>;

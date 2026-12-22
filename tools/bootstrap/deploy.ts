@@ -1,13 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parseManifest } from "../../apps/oidc-gateway/src/manifest.ts";
 import { installRuntime, runtimeRoot } from "../release/package-runtime.ts";
 import { gatewayConfig } from "./deploy-gateway-config.ts";
 import { controlConfig } from "./deploy-config.ts";
 import { copyRunner } from "./deploy-runner.ts";
+import { privateDirectory } from "./private-directory.ts";
 import { Halt, request, workers, type Bindings } from "./probes.ts";
 import type { Release } from "./runtime.ts";
 import { digest, ensure } from "./upgrade-api.ts";
@@ -17,6 +17,17 @@ const control = "control-plane";
 type Mode = "initial" | "core" | "gateway";
 type App = typeof control | typeof gateway;
 const cf = () => join(dirname(createRequire(import.meta.url).resolve("cf/package.json")), "bin/cf");
+
+// Run this copy of cf without looking for a project copy or a
+// cloudflare.config.ts above the staging directory.
+export const cfEnvironment = (home: string, account: string) => ({
+  PATH: process.env.PATH,
+  HOME: home,
+  CI: "true",
+  CF_DELEGATION: "1",
+  CLOUDFLARE_COMPLIANCE_REGION: "public",
+  CLOUDFLARE_ACCOUNT_ID: account,
+});
 
 // Supply no Cloudflare or vault credentials to build tools. The checkout
 // path builds its own bundles. Published releases contain these already.
@@ -162,7 +173,7 @@ export async function deploy(
   );
   if (mode === "gateway") ensure(manifest, "Missing approved gateway manifest.");
   const root = runtimeRoot();
-  const dir = mkdtempSync(join(tmpdir(), "terroir-deploy-"));
+  const dir = privateDirectory("terroir-deploy-");
   let step = "checking deployed Workers";
   try {
     await check(env, token, mode === "initial");
@@ -194,10 +205,7 @@ export async function deploy(
         cwd,
         stdio: "ignore",
         env: {
-          PATH: process.env.PATH,
-          HOME: dir,
-          CI: "true",
-          CLOUDFLARE_ACCOUNT_ID: env.CLOUDFLARE_ACCOUNT_ID,
+          ...cfEnvironment(dir, env.CLOUDFLARE_ACCOUNT_ID),
           CLOUDFLARE_API_TOKEN: token,
         },
       });

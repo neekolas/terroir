@@ -56,6 +56,10 @@ test("installed actions leave manual plans for review and never retry a lost app
   let disruption: "poll" | "refresh" | "maintenance" | "recheck" | "done" = "poll";
   let cleanup = false;
   let cancellations = 0;
+  let head = "";
+  let moved = ""; // The head of main once a plan exists.
+  let uploaded = ""; // The head of main once the configuration is uploaded.
+  let discards = 0;
   let origin = "";
   const bodies: Record<string, string> = {};
   const headers: Record<string, string | undefined> = {};
@@ -73,6 +77,7 @@ test("installed actions leave manual plans for review and never retry a lost app
     git("-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "-qm", "fixture");
     write("main.tf", "uncommitted");
     const sha = git("rev-parse", "HEAD");
+    head = sha;
     execFileSync(
       "openssl",
       [
@@ -109,6 +114,13 @@ test("installed actions leave manual plans for review and never retry a lost app
       )
         return reply({ value: "signed.jwt." + now });
       if (
+        path === "/github/repos/owner/repo/git/ref/heads/main" &&
+        req.headers.authorization === "Bearer job"
+      ) {
+        if (!head) return res.writeHead(404).end();
+        return reply({ ref: "refs/heads/main", object: { type: "commit", sha: head } });
+      }
+      if (
         path === exchange &&
         !req.headers.authorization &&
         JSON.parse(bodies[path]).jwt === "signed.jwt." + now
@@ -131,11 +143,13 @@ test("installed actions leave manual plans for review and never retry a lost app
       }
       if (path === upload && req.method === "PUT") {
         archive = bytes;
+        head = uploaded || head;
         return res.end();
       }
       if (path === "plans/plan-a" && JSON.parse(bodies[exchange]).permission === "apply") {
         // Leave 20 seconds on the original grant just before confirmation.
         now = start + 880_000;
+        head = moved || head;
         write("clock", String(now));
       }
       if (path === "runs/run-a/actions/apply" && req.method === "POST") {
@@ -146,6 +160,11 @@ test("installed actions leave manual plans for review and never retry a lost app
         if (disruption !== "done") return res.writeHead(409).end();
         approvals.push(req.headers.authorization);
         return res.destroy(); // Accepted, but no response headers reached the job.
+      }
+      if (path === "runs/run-a/actions/discard" && req.method === "POST") {
+        // The first request meets maintenance and never reaches the run.
+        if (discards++) return res.writeHead(202).end();
+        return res.writeHead(503, { "X-Terroir-Admission": "paused" }).end();
       }
       if (path === "runs/run-a/actions/cancel" && req.method === "POST") {
         cancellations++;
@@ -164,7 +183,13 @@ test("installed actions leave manual plans for review and never retry a lost app
             attributes: {
               "plan-only": planOnly,
               actions: { "is-confirmable": !planOnly, "is-cancelable": cleanup },
-              status: cleanup ? "planning" : planOnly ? "planned_and_finished" : "planned",
+              status: cleanup
+                ? "planning"
+                : planOnly
+                  ? "planned_and_finished"
+                  : discards > 1
+                    ? "discarded"
+                    : "planned",
             },
             relationships: { plan: { data: { id: "plan-a" } } },
           },
@@ -214,6 +239,7 @@ test("installed actions leave manual plans for review and never retry a lost app
       GITHUB_WORKSPACE: cwd,
       GITHUB_ACTOR: "actor",
       GITHUB_RUN_ID: "1",
+      GITHUB_API_URL: origin + "/github",
       GITHUB_SHA: sha,
       GITHUB_OUTPUT: resolve(cwd, "out"),
       GITHUB_STEP_SUMMARY: resolve(cwd, "summary"),
@@ -221,6 +247,7 @@ test("installed actions leave manual plans for review and never retry a lost app
       INPUT_HOSTNAME: host,
       INPUT_ORGANIZATION: "org",
       INPUT_WORKSPACE: "app",
+      "INPUT_GITHUB-TOKEN": "job",
       "INPUT_EXPORT-TF-TOKEN": "false",
     };
     const run = async (action: string, entry = "main") => {
@@ -297,9 +324,61 @@ test("installed actions leave manual plans for review and never retry a lost app
       "main.tf",
     ]);
     expect(tar("-xOzf", "main.tf")).toBe("terraform {}");
+
+    // GitHub starts a job again with its original commit. After a newer merge
+    // that commit must not reach the workspace unless the caller allows it.
+    const newer = "b".repeat(40);
+    head = newer;
+    delete bodies[exchange];
+    for (const [action, auto] of [
+      ["auth", "false"],
+      ["run", "false"],
+      ["run", "true"],
+    ]) {
+      env.INPUT_PERMISSION = "queue";
+      env["INPUT_AUTO-APPROVE"] = auto;
+      await expect(run(action)).rejects.toMatchObject({
+        stdout: expect.stringContaining("main has a newer commit"),
+      });
+      expect(bodies[exchange]).toBeUndefined();
+    }
+    // An unknown head is no permission to continue.
+    head = "";
+    await expect(run("run")).rejects.toMatchObject({
+      stdout: expect.stringContaining("Could not read the newest commit"),
+    });
+    expect(bodies[exchange]).toBeUndefined();
+    head = newer;
+    env["INPUT_AUTO-APPROVE"] = "false";
+    env["INPUT_ALLOW-OUTDATED-COMMIT"] = "true";
+    await run("auth");
+    await run("run");
+    expect(JSON.parse(bodies[exchange]).permission).toBe("queue");
+    env["INPUT_ALLOW-OUTDATED-COMMIT"] = "false";
+
+    // A merge during the upload. No run may be created.
+    head = sha;
+    uploaded = newer;
+    delete bodies.runs;
+    await expect(run("run")).rejects.toMatchObject({
+      stdout: expect.stringContaining("main has a newer commit"),
+    });
+    expect(bodies.runs).toBeUndefined();
+    uploaded = "";
+
+    // A merge while the plan runs. The plan must neither apply nor stay in the
+    // way of the newer job.
+    head = sha;
+    moved = newer;
+    env["INPUT_AUTO-APPROVE"] = "true";
+    write("out", "");
+    await expect(run("run")).rejects.toMatchObject({ code: 1 });
+    expect(discards).toBe(2);
+    expect(approvals).toHaveLength(1);
+    expect(text("out")).toMatch(/^status(?:=|<<.+\n)discarded$/m);
   } finally {
     server.close();
     server.closeAllConnections();
     rmSync(cwd, { recursive: true, force: true });
   }
-}, 15000);
+}, 30000);

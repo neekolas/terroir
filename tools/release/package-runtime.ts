@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { moduleDigest } from "./inputs.ts";
+import { privateDirectory, privateParent } from "../bootstrap/private-directory.ts";
 import { Halt } from "../bootstrap/probes.ts";
 import { extractConfiguration } from "../../packages/runner-port/src/archive.ts";
 
@@ -30,7 +31,15 @@ export function runtimeRoot(expectedModules?: string): string {
       throw new Error("Module digest differs");
     return runtime;
   }
-  const dir = mkdtempSync(join(tmpdir(), "terroir-release-"));
+  // Reading templates needs no private parent. Commands that start tools
+  // check for one themselves, so init and status also work in a sandbox.
+  let parent;
+  try {
+    parent = privateParent();
+  } catch {
+    parent = tmpdir();
+  }
+  const dir = privateDirectory("terroir-release-", parent);
   process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
   const tar = gunzipSync(readFileSync(archive), { maxOutputLength: 48 * 1024 * 1024 });
   const files = [...extractConfiguration(tar)];
@@ -50,6 +59,7 @@ export function runtimeRoot(expectedModules?: string): string {
 // recovery, help and Terraform template generation independent of pnpm.
 export function installRuntime(): void {
   if (!runtimeArchive() || installed) return;
+  privateParent();
   try {
     execFileSync("pnpm", ["install", "--frozen-lockfile", "--ignore-scripts"], {
       cwd: runtimeRoot(),

@@ -49,6 +49,8 @@ export interface Receipt {
 export interface RunRecord extends RunState {
   id: string;
   workspaceId: string;
+  // The project that queued the run. Runs from earlier releases lack it.
+  projectId?: string;
   config: Configuration;
   createdAt: string;
   creator: Principal;
@@ -105,6 +107,17 @@ export async function ciAdmissionCurrent(env: Env, r: RunRecord) {
   );
 }
 
+// A run belongs to the project where it was queued. After a move it could
+// receive inputs that nobody approved for its configuration.
+export async function movedAway(env: Env, r: RunRecord) {
+  if (r.projectId === undefined) return false;
+  const project = await env.DB.withSession("first-primary")
+    .prepare("SELECT project_id FROM workspaces WHERE id=?")
+    .bind(r.workspaceId)
+    .first<string>("project_id");
+  return !!project && project !== r.projectId;
+}
+
 export function tryTransition(r: RunRecord, event: RunEvent) {
   const next = nextRun(r, event);
   if (!next) return false;
@@ -133,10 +146,29 @@ export async function getRun(env: Env, runId: string) {
   return (await run(env, runId).snapshot()) ?? fail(404, "Run not found");
 }
 
+// The name in an unverified token selects an actor, and addressing an actor
+// creates its storage. Confirm the workspace once per isolate. An outage of the
+// directory must not stop a running apply from saving its state.
+const known = new Set<string>();
+async function workspaceExists(env: Env, workspaceId: string) {
+  if (known.has(workspaceId)) return true;
+  try {
+    const row = await env.DB.withSession("first-primary")
+      .prepare("SELECT 1 FROM workspaces WHERE id=?")
+      .bind(workspaceId)
+      .first();
+    if (row) known.add(workspaceId);
+    return !!row;
+  } catch {
+    return true;
+  }
+}
+
 export async function authorizeExecutor(env: Env, token: string) {
   const parts = /^tfc_exec_(ws-[a-zA-Z0-9-]+)\.(run-[a-zA-Z0-9]{16,64})\.[a-f0-9]{64}$/.exec(token);
   if (!parts) return null;
   const [, workspaceId, runId] = parts;
+  if (!(await workspaceExists(env, workspaceId))) return null;
   const grant = await workspace(env, workspaceId).executor(runId, await sha256(token));
   if (!grant) return null;
   const active = await activeRun(env, workspaceId, runId, grant.phase, grant.receiptId);
@@ -242,7 +274,9 @@ async function activeRun(
     r[phase].id === receiptId &&
     (r[phase].dispatch.stage === "bound" || r[phase].dispatch.stage === "sent") &&
     !r[phase].result &&
-    (await workspace(env, workspaceId).livePhase(runId, phase, receiptId))
+    (await workspace(env, workspaceId).livePhase(runId, phase, receiptId)) &&
+    // A plan loses access with the move. An apply must still save its state.
+    (phase === "apply" || !(await movedAway(env, r)))
     ? r
     : null;
 }

@@ -89,7 +89,7 @@ These are the supported resources. The [compatibility page](../../apps/docs/src/
 | `tfe_project` | Create, read, rename and delete. Keep the project ID stable on rename. Reject names that differ only by case from another project. |
 | `tfe_workspace` | API and CLI creation, project assignment, tags, pinned Terraform version, working directory, speculation, automatic apply and destroy policy. Reject a native VCS binding. |
 | `tfe_workspace_settings` | Remote or local execution, output sharing, consumer IDs and assessments. Bootstrap cannot publish outputs to other workspaces. |
-| `tfe_variable` | Environment and Terraform categories, HCL, sensitive values and `value_wo`. Preserve existing secrets when an update omits the value. |
+| `tfe_variable` | Environment and Terraform categories, HCL, sensitive values and `value_wo`. Preserve existing secrets when an update omits the value. The provider omits an unchanged value when only `hcl` changes, so on a sensitive variable that change needs `-replace` or a new value. |
 | `tfe_variable_set`, `tfe_project_variable_set`, `tfe_workspace_variable_set` | Global, project and workspace attachments. Check conflicts and priority sets against the [resolver](../../apps/control-plane/src/variables/resolve.ts). |
 | `tfe_run_trigger` | Reject cycles. Fire once per edge and changed, committed upstream version. |
 | `tfe_team`, `tfe_team_project_access`, `tfe_team_access` | Team lifecycle, project presets, workspace overrides and custom permissions. |

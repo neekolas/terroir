@@ -23,6 +23,7 @@ import {
 } from "./directory/input";
 import { allowedProjects, listing, pageOf } from "./directory/list";
 import { bindings, flatTag, organization, present } from "./directory/resources";
+import { cancelPending, requireNoApply } from "./directory/moves";
 import {
   deleteWorkspace,
   entry,
@@ -207,14 +208,24 @@ function registerProjects(app: App) {
     const items = resources(await data(c), "workspaces");
     if (!items.length || items.length > 100) fail(422, "Choose 1–100 workspaces.");
     const revisions = new Map<string, number>();
+    const moving: string[] = [];
     for (const item of items) {
       const row = await entry(c, "workspaces", resourceId(item.id));
       await requirePermission(c, "move-workspaces", row.id, row.project_id);
       if (row.name === bootstrapName) fail(403, "The bootstrap workspace cannot be moved.");
       requireEditable(c, JSON.parse(row.settings).managed);
       revisions.set(row.id, row.revision);
+      if (row.project_id !== dest.id) moving.push(row.id);
     }
-    await move(c, revisions, dest.id);
+    await requireNoApply(c.env, moving);
+    let moved: string[] = [];
+    try {
+      await move(c, revisions, dest.id);
+      moved = moving;
+    } finally {
+      // Include workspaces that an earlier attempt with a lost reply moved.
+      await cancelPending(c.env, [...revisions.keys()], c.var.principal, moved);
+    }
     return c.body(null, 204);
   });
 }
@@ -254,7 +265,16 @@ async function updateWorkspace(c: Ctx) {
       updated.projectRemoteState !== previous.projectRemoteState)
   )
     fail(403, "Permission denied.");
-  return present(c, await save(c, row.id, next, updated, row, target));
+  if (!moving) return present(c, await save(c, row.id, next, updated, row, target));
+  await requireNoApply(c.env, [row.id]);
+  let moved: string[] = [];
+  try {
+    const saved = await save(c, row.id, next, updated, row, target);
+    moved = [row.id];
+    return await present(c, saved);
+  } finally {
+    await cancelPending(c.env, [row.id], c.var.principal, moved);
+  }
 }
 
 async function remove(c: Ctx, safe: boolean) {

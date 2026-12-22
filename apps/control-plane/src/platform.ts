@@ -55,6 +55,8 @@ export interface Env {
   RUNNERS: DurableObjectNamespace<RunnerDO>;
   ORG_HUB: DurableObjectNamespace<OrgHubDO>;
   AUDIT: DurableObjectNamespace<AuditSinkDO>;
+  TOKEN_LIMIT: RateLimit;
+  RUN_LIMIT: RateLimit;
   RUN_WORKFLOW: Workflow<Parameters<RunWorkflow["run"]>[0]["payload"]>;
 }
 export type AppEnv = {
