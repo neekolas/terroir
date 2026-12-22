@@ -51,7 +51,7 @@ function scan() {
       continue;
     }
     const field = (name: string) => new RegExp(`^${name}:\\t(\\w+)`, "m").exec(status)?.[1];
-    const ended = /^[ZX]$/.test(field("State") ?? "") && Number(field("Threads")) <= 1;
+    const ended = /^[ZX]$/.test(field("State") ?? "") && field("Threads") === "1";
     if (field("Uid") === String(uid) && !ended) confined.push(Number(pid));
   }
   return { pids: pids.join(), confined, missed };
