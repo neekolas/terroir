@@ -13,6 +13,8 @@ export interface Release {
   // The main commit that was built.
   commit: string;
   version: string;
+  // The last stable version when the run started, or empty.
+  previous: string;
   // The Git tree of that commit with the version set.
   tree: string;
   runId: string;
@@ -97,8 +99,9 @@ export function createTag(release: Release, npm: { versions: string[]; next?: st
   );
   // The CLI is published last, so with it npm already has every package.
   if (!npm.versions.includes(version)) {
-    const last = stableVersions(npm.versions).at(-1);
-    assert(!last || isNewerRelease(version, last), `npm already has the newer version ${last}`);
+    // A newer release can hold commits that this one lacks.
+    const last = stableVersions(npm.versions).at(-1) ?? "";
+    assert.equal(last, release.previous, "npm has another stable version since this run started");
     if (!isStable(release) && isRelease(npm.next)) {
       const path = `repos/${release.repository}/compare/${commit}...v${npm.next}`;
       const status = run("gh", ["api", path, "--jq", ".status"]).trim();
@@ -113,7 +116,7 @@ export function createTag(release: Release, npm: { versions: string[]; next?: st
 }
 
 export async function createRelease(release: Release, directory: string) {
-  const { repository, commit, version } = release;
+  const { repository, commit, version, previous } = release;
   const tag = "v" + version;
   const sha = await requireTag(release);
   const releases: { tag_name: string; draft: boolean }[] = api(release, "releases?per_page=100");
@@ -122,6 +125,7 @@ export async function createRelease(release: Release, directory: string) {
     return;
   }
   const flags = isStable(release) ? [] : ["--prerelease"];
+  if (isStable(release) && previous) flags.push(`--notes-start-tag=v${previous}`);
   if (sha !== commit)
     flags.push(
       "--notes",
@@ -146,10 +150,9 @@ export async function createRelease(release: Release, directory: string) {
 // stay out of the release, so main then gets its own version commit.
 export async function moveMain(release: Release) {
   const { commit, version, checkout } = release;
-  const readTip = (): string => api(release, "git/ref/heads/main").object.sha;
   const tagged = await requireTag(release);
   for (let attempt = 1; ; attempt++) {
-    const tip = readTip();
+    const tip: string = api(release, "git/ref/heads/main").object.sha;
     run("git", ["fetch", "--quiet", "--depth=1", "--no-tags", "origin", tip], undefined, checkout);
     const current = commitFiles(tip, checkout).read("VERSION").trim();
     if (current === version || isNewerRelease(current, version)) {
@@ -162,7 +165,7 @@ export async function moveMain(release: Release) {
       console.log(`Moved main to version ${version}`);
       return;
     } catch (error) {
-      if (attempt === 5 || readTip() === tip) throw error;
+      if (attempt === 5) throw error;
     }
   }
 }
@@ -174,12 +177,13 @@ if (import.meta.main) {
     repository: env.GITHUB_REPOSITORY!,
     commit: env.GITHUB_SHA!,
     version: env.VERSION!,
+    previous: env.PREVIOUS!,
     tree: env.TREE!,
     runId: env.GITHUB_RUN_ID!,
     canMoveMain: env.CAN_MOVE_MAIN === "true",
     checkout: process.cwd(),
   };
-  assert(isRelease(release.version));
+  assert(isRelease(release.version) && (!release.previous || isRelease(release.previous)));
   for (const id of [release.commit, release.tree]) assert.match(id, /^[0-9a-f]{40}$/);
   if (command === "tag") createTag(release, await publishedVersions());
   else if (command === "release" && directory) await createRelease(release, directory);

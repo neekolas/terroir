@@ -37,7 +37,13 @@ const answer = () => {
     const parents = body.parents.flatMap((sha) => ["-p", sha]);
     return { sha: git(["commit-tree", body.tree, ...parents, "-m", body.message]) };
   }
-  if (path === "git/refs") return git(["update-ref", body.ref, body.sha, ""]);
+  if (path === "git/refs") {
+    // GitHub refuses this token a ref whose workflow files no branch has.
+    const workflows = (ref) => git(["rev-parse", ref + ":.github/workflows"]);
+    const branches = git(["for-each-ref", "--format=%(refname)", "refs/heads"]).split("\\n");
+    if (!branches.some((ref) => workflows(ref) === workflows(body.sha))) throw new Error("403");
+    return git(["update-ref", body.ref, body.sha, ""]);
+  }
   if (path === "git/refs/heads/main") {
     if (state.race) git(["update-ref", "refs/heads/main", state.race]);
     delete state.race;
@@ -134,13 +140,20 @@ beforeEach(() => {
   execFileSync("git", ["init", "-q", "--bare", "-b", "main", join(root, "origin.git")]);
   execFileSync("git", ["init", "-q", "-b", "main", work]);
   git("remote", "add", "origin", join(root, "origin.git"));
-  const base = commit({ ...pins("0.0.1"), "code.ts": "one" });
+  const base = commit({
+    ...pins("0.0.1"),
+    "code.ts": "one",
+    ".github/workflows/test.yml": "one",
+  });
+  // The first job of the workflow does this.
+  git("push", "-q", "origin", "HEAD:release-candidate");
   // The expected tree is written by hand, not by the code under test.
   commit(pins("0.0.2"), false);
   release = {
     repository: "o/r",
     commit: base,
     version: "0.0.2",
+    previous: "0.0.1",
     tree: git("rev-parse", "HEAD^{tree}"),
     runId: "7",
     canMoveMain: true,
@@ -175,11 +188,12 @@ test("a stable release tags the version commit, and a rerun after any stop chang
   expect(state().releases).toHaveLength(1);
   const { args } = state().releases[0];
   expect(args.join(" ")).toContain(`name the commit ${release.commit}`);
+  expect(args).toContain("--notes-start-tag=v0.0.1");
   expect(args).not.toContain("--prerelease");
 });
 
 test("commits merged after the build stay out of the release but not out of main", async () => {
-  const newer = commit({ "code.ts": "two" });
+  const newer = commit({ "code.ts": "two", ".github/workflows/test.yml": "two" });
   createTag(release, before);
   expect(origin("show", "v0.0.2:code.ts")).toBe("one");
 
@@ -204,7 +218,7 @@ test("main never goes back to a lower version", async () => {
 });
 
 test("a version that main already has is tagged without a version commit", async () => {
-  const first = { ...release, version: "0.0.1" };
+  const first = { ...release, version: "0.0.1", previous: "" };
   createTag(first, { versions: ["0.0.0-stage"] });
   await moveMain(first);
   expect(origin("rev-parse", "v0.0.1", "main")).toBe(`${release.commit}\n${release.commit}`);
@@ -212,18 +226,32 @@ test("a version that main already has is tagged without a version commit", async
 
 test("a run that is too old, outdated or incomplete stops before it makes a tag", () => {
   expect(() => createTag({ ...release, canMoveMain: false }, before)).toThrow("Set RELEASE_APP");
-  expect(() => createTag(release, { versions: ["0.0.3"] })).toThrow("newer version 0.0.3");
   expect(() => createTag({ ...release, tree: release.commit }, before)).toThrow("differs");
   setState({ created: hours(25) });
   expect(() => createTag(release, before)).toThrow("older than 24 hours");
   expect(origin("tag")).toBe("");
 });
 
-test("a tag on other content stops the release", () => {
+test("a stopped run cannot publish a higher version over a release made since", () => {
+  const minor = { ...release, version: "0.1.0" };
+  commit(pins("0.1.0"), false);
+  minor.tree = git("rev-parse", "HEAD^{tree}");
+  expect(() => createTag(minor, after)).toThrow("since this run started");
+  expect(origin("tag")).toBe("");
+  createTag(minor, before);
+  expect(() => createTag(minor, after)).toThrow("since this run started");
+  const prerelease = { ...release, version: "0.0.2-prerelease-0123456" };
+  expect(() => createTag(prerelease, after)).toThrow("since this run started");
+});
+
+test("a tag on other content or another commit stops the release", () => {
   origin("tag", "v0.0.2", release.commit);
   expect(() => createTag(release, before)).toThrow("does not point");
   const other = commit({ ...pins("0.0.2"), "code.ts": "other" });
   origin("tag", "-f", "v0.0.2", other);
+  expect(() => createTag(release, before)).toThrow("does not point");
+  const moved = git("commit-tree", release.tree, "-p", other, "-m", "Same files");
+  git("push", "-qf", "origin", moved + ":refs/tags/v0.0.2");
   expect(() => createTag(release, before)).toThrow("does not point");
 });
 

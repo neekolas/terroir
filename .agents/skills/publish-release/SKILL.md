@@ -30,14 +30,14 @@ A prerelease commits nothing. Its installation can upgrade to the stable release
 
 ## What the workflow does
 
-1. **Build.** It sets the version in [VERSION](../../../VERSION), all workspace package manifests, the Terraform release pin and the operator examples. Then it checks the bootstrap code and both Action bundles, builds the UI, Workers and Linux runner, and pins the runner image by digest. The CLI embeds a schema 2 manifest with the version, commit, runner reference and SHA-256 hashes of the executable, runtime bundle and modules. The release manifest adds the SHA-256 of each package archive.
+1. **Build.** It points the branch `release-candidate` at the commit. GitHub only lets the workflow tag a commit whose workflow files are on some branch, and `main` can change before the approval. The branch needs no cleanup. Then the workflow sets the version in [VERSION](../../../VERSION), all workspace package manifests, the Terraform release pin and the operator examples. It checks the bootstrap code and both Action bundles, builds the UI, Workers and Linux runner, and pins the runner image by digest. The CLI embeds a schema 2 manifest with the version, commit, runner reference and SHA-256 hashes of the executable, runtime bundle and modules. The release manifest adds the SHA-256 of each package archive.
 2. **Verify.** A separate job with read-only access tests a copy of these files, because it runs code from earlier releases. It initializes an installation with synthetic values, rejects a modified bundle and previews template changes from the first and previous stable releases. The previous Actions run against the current HTTP fixtures. No job uses a Cloudflare installation, so qualify live installations, upgrades and Actions separately before claiming support.
 3. **Publish.** This job waits for one approval on the GitHub environment `release`. The run summary shows the version, npm tag, commit and changes to the approver. The job creates the version tag, publishes each archive to npm in dependency order with the CLI last, and publishes the GitHub release with `terroir.json`.
 4. **Set the version on `main`.** For a stable release, the last step commits the version to `main`.
 
 **Treat the GitHub release as the completion record.** The tag and some packages can exist briefly before it.
 
-Commits merged to `main` after the run started don't stop the release and are not part of it. Approve within 24 hours of starting the run, or start a new one. The job also stops if npm has a newer stable version by then, or if `next` is a prerelease from a later commit.
+Commits merged to `main` after the run started don't stop the release and are not part of it. Approve within 24 hours of starting the run, or start a new one. The job also stops if another stable version reached npm since the run started, or if `next` is a prerelease from a later commit.
 
 A stable tag names a commit that only sets the version, on top of the `main` commit that was built. npm provenance and `terroir.json` name that `main` commit. If `main` has not moved, it receives the tagged commit. Otherwise it receives its own version commit on top of the newer commits. If `main` already has the version, no version commit is made and the tag names the `main` commit.
 

@@ -15,8 +15,25 @@ concurrency:
 permissions: {}
 
 jobs:
-  assemble:
+  # GitHub lets the workflow tag a commit only if some branch has the same workflow
+  # files. This branch keeps them available when main changes during the approval wait.
+  candidate:
     if: github.ref == 'refs/heads/main' && github.repository == 'neekolas/terroir'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Point the branch release-candidate at this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          refs="repos/$GITHUB_REPOSITORY/git/refs"
+          gh api -X PATCH "$refs/heads/release-candidate" -f "sha=$GITHUB_SHA" -F force=true ||
+            gh api "$refs" -f ref=refs/heads/release-candidate -f "sha=$GITHUB_SHA"
+
+  assemble:
+    needs: candidate
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -57,8 +74,14 @@ jobs:
           fi
           # A stable tag can name a version commit whose parent is the main commit.
           if [[ -n "$PREVIOUS" ]]; then
-            git merge-base --is-ancestor "refs/tags/v$PREVIOUS" HEAD ||
-              git merge-base --is-ancestor "refs/tags/v$PREVIOUS^" HEAD
+            tag="refs/tags/v$PREVIOUS"
+            if ! git merge-base --is-ancestor "$tag" HEAD; then
+              if git diff --quiet "$tag^" "$tag" -- VERSION; then
+                echo "::error::The previous release is not part of this commit"
+                exit 1
+              fi
+              git merge-base --is-ancestor "$tag^" HEAD
+            fi
           fi
           node tools/release/version.ts set "$VERSION"
           echo "tree=$(git write-tree)" >> "$GITHUB_OUTPUT"
@@ -186,6 +209,7 @@ jobs:
       id-token: write
     env:
       VERSION: ${{ needs.assemble.outputs.version }}
+      PREVIOUS: ${{ needs.assemble.outputs.previous }}
       TREE: ${{ needs.assemble.outputs.tree }}
       TERROIR_RUNNER_IMAGE: ${{ needs.assemble.outputs.image }}
     steps:
