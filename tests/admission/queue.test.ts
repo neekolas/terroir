@@ -10,7 +10,10 @@ import {
   prepareRun,
   startRun,
 } from "../../apps/control-plane/src/runs/admission";
-import { writeConfiguration } from "../../apps/control-plane/src/runs/configuration-store";
+import {
+  acceptConfiguration,
+  writeConfiguration,
+} from "../../apps/control-plane/src/runs/configuration-store";
 import { sha256, systemRunId, type RunRecord } from "../../apps/control-plane/src/runs/model";
 import { indexReference, references } from "../../apps/control-plane/src/runs/references";
 import type { Phase } from "../../apps/control-plane/src/state/admission";
@@ -452,6 +455,29 @@ test("a lost append reply cannot duplicate a run across history pages", async ()
     total: 201,
     ids: ["run-later", run.id, ...earlier.reverse()],
   });
+});
+
+// Owner: execution. Clients repeat a 429 by themselves, and the repeated upload
+// succeeds without a run. A backlog would also stop everyone else's uploads.
+test("an upload to a full workspace reports its refused run and blocks no later upload", async () => {
+  using db = new DatabaseSync(":memory:");
+  const { q, env, run } = await runHost(db, {
+    ...artifactBindings(),
+    RUNS: { getByName: () => ({}) },
+  });
+  while (!q.refusesRun("run-new", false)) {
+    const { run: waiting, plan } = job();
+    await q.admit(waiting, "plan", plan);
+  }
+  const upload = async (n: number, autoQueue: boolean) => {
+    const cv = "cv-" + String(n).padStart(16, "0") + "-" + run.workspaceId;
+    const configKey = "config/" + run.workspaceId + "/" + cv + ".tar.gz";
+    const reserved = { ...run.config, digest: undefined, id: cv, configKey, autoQueue };
+    await writeConfiguration(env, reserved);
+    await acceptConfiguration(env, reserved, "digest", async () => run.creator);
+  };
+  for (let n = 0; n < 16; n++) await assert.rejects(upload(n, true), { status: 409 });
+  await upload(16, false);
 });
 
 // Owner: execution. Upload and apply replies can arrive in a different order
