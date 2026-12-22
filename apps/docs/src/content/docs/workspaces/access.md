@@ -53,7 +53,7 @@ For offboarding, the owner can choose **Permissions → Members → Remove**. Th
 3. Choose `custom`. Set **Runs** to `read`, **State** and **Variables** to `none` and leave **Lock workspaces** off. The `read-outputs` state setting would include sensitive outputs.
 4. Review logs for sensitive content, then add members to `reviewers`. Check their other grants before relying on this restriction.
 
-The access list shows grants at the selected target. Rights add up across project grants, workspace grants, organization privileges and teams. **Override this team’s project permissions** drops only this team's inherited project grant on this workspace. **Revoke** removes one grant.
+The access list shows grants at the selected target. Rights add up across project grants, workspace grants, organization privileges and teams. **Override this team’s project permissions** drops only this team's inherited project grant on this workspace. The team can then no longer change project variable sets that reach this workspace, unless it has variable write access here. Values it saved earlier stay in place, so review **Effective variables** after you add an override. **Revoke** removes one grant.
 
 | Preset | What it allows |
 | --- | --- |
