@@ -73,6 +73,6 @@ Expect exit code `0`. This checks the fixture against the saved state. It skips 
 
 ## Verify the repair
 
-Preserve the verified copy. Repair a separate copy in a fresh local backend with the matching configuration. Reconcile actual resources and compare lineage, serial and current version again under lock. Use a normal locked import or state push only after resolving differences. Never overwrite immutable source objects.
+Preserve the verified copy. Repair a separate copy in a fresh local backend with the matching configuration. Reconcile actual resources and compare lineage, serial and current version again under lock. Use a normal locked import or state push only after resolving differences. With remote execution this needs an organization admin. Never overwrite immutable source objects.
 
 For either recovery path, confirm the published head and audit record. Require a zero-change plan before reopening writes. For `platform-bootstrap`, [sign in as the owner and verify the existing workspace](/operations/recovery/#verify-an-existing-bootstrap-workspace). Revoke emergency credentials and record the actor, reason and verified version without including state or secrets.

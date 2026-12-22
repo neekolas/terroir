@@ -84,8 +84,8 @@ The [team directory](../../apps/control-plane/src/identity/teams.ts) distinguish
 ### 4.2 Consent (`/oauth/authorize`)
 
 1. The CLI generates a verifier and opaque state. Require `response_type=code`, `S256`, a 43-character challenge, nonempty state up to 512 characters, unique parameters and the exact callback.
-2. The browser signs in through Access. Consent names the account and distinguishes the Terraform and Terroir CLIs. Only the Terraform owner login can administer team and organization tokens. A ten-minute HMAC binds the user, deadline and original query.
-3. Recheck the assertion, origin and form proof on submission. Return the original state to the callback. Cancellation returns `access_denied`. Approval writes a 60-second code hash conditional on an active user.
+2. The browser signs in through Access. Consent names the installation host and the account, and distinguishes the Terraform and Terroir CLIs. Only the Terraform owner login can administer team and organization tokens. A ten-minute HMAC binds the user, deadline and original query.
+3. Recheck the assertion, origin and form proof on submission. Return the original state and the installation origin as `iss` ([RFC 9207](https://www.rfc-editor.org/rfc/rfc9207)) to the callback. The installer refuses a missing or different `iss` before it redeems the code. Stock Terraform ignores it, so the host on the consent page is its only check. Cancellation returns `access_denied`. Approval writes a 60-second code hash conditional on an active user.
 
 ### 4.3 Token exchange (`POST /oauth/token`)
 
@@ -166,10 +166,12 @@ Elsewhere, an organization admin can manage projects, workspaces and teams and r
 | --- | --- | --- |
 | `read` | Project or workspace | Workspace metadata, runs, variable reads, outputs and **raw state reads** |
 | `plan` | Workspace | Read plus speculative planning |
-| `write` | Project or workspace | Read, plan, queue, apply, variable writes, state writes and locking |
+| `write` | Project or workspace | Read, plan, queue, apply, variable writes, locking and state writes from local execution |
 | `maintain` | Project | Write on inherited workspaces plus settings, project updates and workspace creation |
 | `admin` | Project or workspace | Administrative capabilities at the target, including access management. Moving a workspace requires this grant on both projects. |
 | `custom` | Project or workspace | Set runs, variables, state and locking separately. Project grants can also control creation, deletion, settings, team access and variable sets. The API stores `workspace-access.move` for stock clients, but it gives no right. |
+
+**State writes.** `state-versions=write` covers saving state from local execution, together with `runs=apply`, and restoring a version or adopting a staged one, together with admin. In a workspace with remote execution, runs save state and only organization admins can upload it directly. This includes `terraform import`, `terraform state mv`, `rm` and `push`, and moving existing state into the workspace. A refused upload keeps the caller's lock, because a local apply may already have changed resources. Someone who may change the execution mode and apply runs can still save state after switching the workspace to local execution. They can already run any code in it.
 
 For example, a reviewer who should see runs without raw state needs a custom grant with `runs=read`, `state-versions=none` and `variables=none`. Use `read-outputs` only when the reviewer may see sensitive output details too. An API read of a sensitive variable hides its value. A plan or raw state can still expose secrets.
 

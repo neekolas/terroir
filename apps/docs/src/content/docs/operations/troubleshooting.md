@@ -15,6 +15,9 @@ Check **State versions** and any associated run before retrying. A timeout or HT
 | The deployment preview changed | Recheck the target, files and cloud resources. A new digest needs separate review. |
 | Status reports `deployed` | Keep the updated project. Run `install` interactively as owner. This continues setup without repeating a recorded deployment. |
 | The owner login cannot return | Use the same computer for browser and CLI, with an available local port from 10000 through 10010. For remote agents, use [owner handoff](/start/agents/). |
+| The login reports a different server | Compare `hostname` in `terroir.json` with your installation. The CLI accepts a login only from that server. Don't approve the login again until they match. |
+| The login reports that the server did not identify itself | Compare `hostname` in `terroir.json` with the address you normally open. If they differ, stop. If they match, the installation may run a release without this check. Run `terraform login` for the address you normally open, which also works during an upgrade. Supply the new token as `TERROIR_OWNER_TOKEN` and set `TERROIR_OWNER_HOST` to that address without `https://`. Never copy it from the file. Revoke the token afterwards. |
+| The CLI stops because other users can write to the temporary and home directories | For a deployment the CLI works in the temporary directory if only you can write there, otherwise in `~/.terroir`. Set `TMPDIR` to a directory that only you can write. Its parent directories must also be closed to other users, so a directory in a shared `/tmp` does not qualify. |
 | A first run failed | Inspect that run and reconcile any incomplete write. Only when the service allows a retry, the owner can specify `install ./platform --retry RUN_ID --reason "why"`. Review the new plan. |
 | The verification plan shows changes | Discard it, inspect the cause and compare the committed configuration with the deployment. Never approve changes as a verification shortcut. |
 
@@ -38,6 +41,7 @@ Expect `discovery 200 application/json` and `ping 204`. A redirect or HTML respo
 
 | Symptom | First check |
 | --- | --- |
+| The consent page names another host | Choose **Cancel**. The page shows the exact `terraform login` command it belongs to. Continue only if you ran that command. |
 | Login hangs after consent | Run the CLI and browser on the same computer. The callback uses `localhost` on one port from 10000 through 10010. For **Invalid or expired consent**, start a fresh login. |
 | HTTP 401 on the Terraform API | Check the shell’s `HOME`, `TF_CLI_CONFIG_FILE` and host-specific `TF_TOKEN_*` overrides without printing secrets. Run `terraform login` for the correct host. |
 | Workspace missing or HTTP 404 | Verify the organization and workspace names. Terroir also hides workspaces without read access. Sign in again in the browser to refresh group membership. |

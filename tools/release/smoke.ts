@@ -1,14 +1,14 @@
 // Exercise packed releases outside the repository with no real credentials.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { privateDirectory } from "../bootstrap/private-directory.ts";
 import { previousVersion, releaseVersion } from "./version.ts";
 
 const version = releaseVersion();
 const output = resolve(process.argv[2]);
-const staging = mkdtempSync(join(tmpdir(), "terroir-release-"));
+const staging = privateDirectory("terroir-release-");
 const env = { PATH: process.env.PATH, HOME: staging };
 const previous = previousVersion(version);
 const versions = new Set([version, ...(previous ? ["0.0.1", previous] : [])]);

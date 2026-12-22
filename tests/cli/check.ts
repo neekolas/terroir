@@ -153,6 +153,7 @@ async function login() {
       label = html.match(/\bTerraform CLI · (?:[0-9A-F]{4}-){2}[0-9A-F]{4}\b/)?.[0];
       const csrf = html.match(/name="csrf"\s+value="([^"]+)"/)?.[1];
       assert(csrf, "Missing OAuth consent form");
+      assert(html.includes(`terraform login ${host}<`), "Consent must name its own host");
       const response = await local(path, {
         method: "POST",
         headers,
@@ -160,6 +161,7 @@ async function login() {
       });
       const location = response.headers.get("location");
       assert(location?.startsWith(redirect + "?"), "Unexpected OAuth callback");
+      assert.equal(new URL(location!).searchParams.get("iss"), origin, "Missing OAuth issuer");
       const callback = await fetch(location!.replace("localhost", "127.0.0.1"), {
         redirect: "error",
         signal: AbortSignal.timeout(5000),

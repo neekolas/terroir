@@ -1,9 +1,9 @@
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { stageWorker } from "./deploy.ts";
+import { cfEnvironment, stageWorker } from "./deploy.ts";
 
 const account = "a".repeat(32);
 const image = "registry.cloudflare.com/" + account + "/runner@sha256:" + "a".repeat(64);
@@ -36,6 +36,16 @@ test("cf accepts both prebuilt Workers with vault bindings and no day-zero token
   try {
     mkdirSync(join(root, "apps/web/dist/client"), { recursive: true });
     writeFileSync(join(root, "apps/web/dist/client/index.html"), "<title>test</title>");
+    // cf must not load project code from above the staging directory.
+    const loaded = join(dir, "loaded");
+    const plant = `require("node:fs").writeFileSync(${JSON.stringify(loaded)}, "")`;
+    writeFileSync(
+      join(dir, "cloudflare.config.ts"),
+      plant.replace("require", "process.getBuiltinModule") + ";export default {};",
+    );
+    mkdirSync(join(dir, "node_modules/cf"), { recursive: true });
+    writeFileSync(join(dir, "node_modules/cf/package.json"), '{"name":"cf","bin":"cf.js"}');
+    writeFileSync(join(dir, "node_modules/cf/cf.js"), plant);
     for (const app of ["control-plane", "oidc-gateway"] as const) {
       mkdirSync(join(root, "apps", app, "dist"), { recursive: true });
       writeFileSync(
@@ -84,10 +94,29 @@ test("cf accepts both prebuilt Workers with vault bindings and no day-zero token
         {
           cwd,
           stdio: "pipe",
-          env: { PATH: process.env.PATH, HOME: dir, CI: "true", CLOUDFLARE_ACCOUNT_ID: account },
+          env: cfEnvironment(dir, account),
         },
       );
     }
+    // This command reads project settings. With no API to reach it then fails.
+    mkdirSync(join(dir, "control-plane/migrations"));
+    writeFileSync(join(dir, "control-plane/migrations/0001_test.sql"), "SELECT 1;");
+    const result = spawnSync(
+      join(process.cwd(), "node_modules/.bin/cf"),
+      ["d1", "migrations", "apply", env.D1_DATABASE_ID, "--dir", "./migrations"],
+      {
+        cwd: join(dir, "control-plane"),
+        encoding: "utf8",
+        env: {
+          ...cfEnvironment(dir, account),
+          CLOUDFLARE_API_TOKEN: "synthetic",
+          CLOUDFLARE_API_BASE_URL: "http://127.0.0.1:1",
+          HTTPS_PROXY: "http://127.0.0.1:1",
+        },
+      },
+    );
+    expect(result.stdout + result.stderr).toMatch(/fetch failed/);
+    expect(existsSync(loaded)).toBe(false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
