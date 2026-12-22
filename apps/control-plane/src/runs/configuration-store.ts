@@ -86,6 +86,10 @@ async function publish(env: Env, { cv, requester }: Publication) {
       // A rejected admission must never turn into an automatic retry after a
       // permission change. Transport errors replay the same deterministic run.
       if (error instanceof ApiError && error.status < 500) await acknowledge(env, cv);
+      // Clients repeat a 429 by themselves. The repeated upload would succeed
+      // without a run and hide the refusal.
+      if (error instanceof ApiError && error.status === 429)
+        fail(409, "Configuration uploaded, but its run was refused. " + error.message);
       throw error;
     }
   }

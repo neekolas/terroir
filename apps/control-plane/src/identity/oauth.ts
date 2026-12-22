@@ -1,5 +1,6 @@
 import { base64url } from "jose";
-import { beginCredential, finishMutation } from "../events";
+import { beginCredential, finishMutation, recordDenial } from "../events";
+import { limitAddress } from "../limits";
 import { linkSigningSecret, fail, type App, type Ctx, type Principal } from "../platform";
 import { body, digest, equal, hash, now, secret } from "./common";
 import { activeUser, authenticate, db, newToken } from "./credentials";
@@ -16,8 +17,8 @@ const callback = /^http:\/\/localhost:100(?:0[0-9]|10)\/login$/;
 const error = (code: string) => Response.json({ error: code }, { status: 400, headers });
 
 function unique(params: URLSearchParams) {
-  for (const key of params.keys()) if (params.getAll(key).length !== 1) return false;
-  return true;
+  const keys = [...params.keys()];
+  return new Set(keys).size === keys.length;
 }
 async function form(c: Ctx) {
   if (c.req.header("Content-Type")?.split(";")[0] !== "application/x-www-form-urlencoded")
@@ -131,6 +132,7 @@ async function consent(c: Ctx) {
 }
 
 async function exchange(c: Ctx) {
+  await limitAddress(c);
   const params = await form(c);
   const auth = c.req.header("Authorization");
   const clientId = params.get("client_id");
@@ -161,10 +163,18 @@ async function exchange(c: Ctx) {
     .prepare("SELECT * FROM oauth_authorization_codes WHERE hash=? AND expires>unixepoch()")
     .bind(codeHash)
     .first<{ user_id: string; challenge: string; redirect_uri: string }>();
-  const user = grant && (await activeUser(c.env, grant.user_id));
+  const anonymous: Principal = { id: client, kind: "user", name: "Terraform CLI", owner: false };
+  // Reserve an audit intent only for a code that this server issued.
+  if (!grant) {
+    await recordDenial(c.env, anonymous, "auth.cli_login_failed", client, {
+      status: 400,
+      reason: "invalid_grant",
+    });
+    return error("invalid_grant");
+  }
+  const user = await activeUser(c.env, grant.user_id);
   const setup = installer.test(redirect);
   const valid =
-    grant &&
     user &&
     (!setup || user.owner) &&
     grant.redirect_uri === redirect &&
@@ -182,7 +192,7 @@ async function exchange(c: Ctx) {
     : null;
   const intent = await beginCredential(
     c.env,
-    valid ? user : { id: client, kind: "user", name: "Terraform CLI", owner: false },
+    valid ? user : anonymous,
     "auth.cli_login_requested",
     issued?.tokenId ?? client,
   );
