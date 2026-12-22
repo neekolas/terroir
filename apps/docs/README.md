@@ -16,13 +16,13 @@ Open the loopback URL Astro prints. Search is available in the built site. Use C
 ## Edit a guide
 
 1. Run `pnpm run docs:dev` for live edits. Use `pnpm run docs` to test search after editing.
-2. Edit Markdown or MDX in [the collection](src/content/docs). Register new pages in [navigation.ts](src/navigation.ts). The documentation index, sidebar and page order share that index.
+2. Edit Markdown or MDX in [the collection](src/content/docs). Register new pages in [navigation.ts](src/navigation.ts). The sidebar and page order share that index.
 3. Keep examples aligned with the source. The local walkthrough and the organization guides embed excerpts from the [project README](../../README.md), [installer templates](../../tools/bootstrap/scaffold-template.ts) and [working examples](../../infra/examples). The [run explorer](src/interactive/run.ts) and [GitHub example](src/components/RuleTester.astro) call the same decision functions as the service.
 4. Run `pnpm --filter @terroir-infra/docs check` and `pnpm run docs:build`. Check links, copied examples, keyboard access and the narrow layout in both themes. Use `pnpm run docs:preview` to serve the latest build.
 
 ## Publish the website
 
-[Publish website](../../.github/workflows/pages.yml) builds the [homepage](src/pages/index.astro) and the [manual](src/content/docs/docs.mdx) from `main`. Run it from GitHub Actions or use `gh workflow run pages.yml --ref main`. Only `apps/docs/dist/` goes to [GitHub Pages](https://neekolas.github.io/terroir/). The workflow runs on request and ships no packages.
+[Publish website](../../.github/workflows/pages.yml) builds the [homepage](src/pages/index.astro) and the [manual](src/content/docs/start/install.md) from `main`. Run it from GitHub Actions or use `gh workflow run pages.yml --ref main`. Only `apps/docs/dist/` goes to [GitHub Pages](https://neekolas.github.io/terroir/). The workflow runs on request and ships no packages.
 
 Set the Pages source to GitHub Actions and the repository variable `TERROIR_DOCS_SITE` to `https://neekolas.github.io/terroir`. To preview the project path locally, run `TERROIR_DOCS_SITE=https://neekolas.github.io/terroir pnpm run docs` and open `/terroir/` on the preview server.
 

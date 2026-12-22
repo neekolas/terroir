@@ -1,10 +1,10 @@
-// The home page, sidebar, section labels and page sequence share one index.
+// The sidebar, section labels and page sequence share one index.
 export const sections = [
   {
     label: "Get started",
     items: [
-      { slug: "start/local", label: "Try it locally" },
       { slug: "start/install", label: "Install on Cloudflare" },
+      { slug: "start/local", label: "Try it locally" },
       { slug: "start/organization", label: "A small organization" },
       { slug: "start/agents", label: "Install with an agent" },
       { slug: "start/source", label: "Install from source" },

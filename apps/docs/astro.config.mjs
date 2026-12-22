@@ -18,6 +18,7 @@ function projectLinks() {
 export default defineConfig({
   site: site?.origin,
   base: base || "/",
+  redirects: { "/docs": `${base}/start/install/` },
   markdown: {
     processor: unified({ remarkPlugins: [projectLinks] }),
   },
