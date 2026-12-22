@@ -190,6 +190,15 @@ export async function startRun(
     record.upgradeId = upgrade.id;
   }
   const actor = run(env, runId);
+  // Terroir's own runs are bounded by their schedules and triggers. Ask the
+  // workspace, because addressing the new run would already store it.
+  if (
+    !automation &&
+    !upgrade &&
+    !installation &&
+    (await workspace(env, ws).refusesRun(runId, record.planOnly || record.savePlan))
+  )
+    fail(429, "This workspace has too many unfinished runs. Wait for some to finish.");
   if (!(await actor.start(record))) {
     const old = await actor.snapshot();
     if (

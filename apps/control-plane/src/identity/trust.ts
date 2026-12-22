@@ -7,7 +7,8 @@ import {
   type Scope,
   type Target,
 } from "@terroir-infra/oidc";
-import { audit, beginCredential, finishMutation } from "../events";
+import { beginCredential, finishMutation, recordDenial } from "../events";
+import { limitAddress } from "../limits";
 import { fail, id, type App, type Ctx, type Row, type Principal } from "../platform";
 import { requirePermission } from "./authorization";
 import { createPolicy, updatePolicy } from "./lifecycle";
@@ -180,11 +181,12 @@ async function simulate(c: Ctx) {
   );
 }
 async function exchange(c: Ctx) {
+  await limitAddress(c);
   const started = Date.now();
   const env = c.env;
   const anonymous: Principal = { id: "github", name: "GitHub Actions", kind: "ci", owner: false };
   async function deny(status: 400 | 401 | 403, reason: string, details?: Row) {
-    await audit(env, anonymous, "ci.oidc_exchange_denied", "github", {
+    await recordDenial(env, anonymous, "ci.oidc_exchange_denied", "github", {
       ...details,
       reason,
       latencyMs: Date.now() - started,
@@ -206,19 +208,22 @@ async function exchange(c: Ctx) {
     )
   )
     return deny(401, "invalid_token");
+  // Check every field before the lookup. Afterwards the reply must not depend
+  // on whether the workspace exists.
+  const permission = scope(input.permission);
+  const lifetime = ttl(input.ttl_seconds);
   const session = db(env);
   const target = await session
     .prepare("SELECT id,project_id,bootstrap FROM workspaces WHERE name=?")
     .bind(input.workspace)
     .first<Target>();
   if (!target) return deny(403, "trust_rule_denied");
-  const permission = scope(input.permission);
   const evaluated = evaluateGitHubOidcTrust(
     await rulesFor(env, target),
     target,
     claims,
     permission,
-    ttl(input.ttl_seconds),
+    lifetime,
   );
   // Only associate verified workflow claims with a known workspace. Keep
   // diagnostics in the audit log and the caller's denial deliberately generic.

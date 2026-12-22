@@ -5,9 +5,16 @@ import { test, vi } from "vitest";
 import type { PhaseResult, PhaseSpec, SavedPlan } from "../../packages/runner-port/src/index";
 import { planArtifacts } from "../../apps/control-plane/src/runner";
 import { RunDO } from "../../apps/control-plane/src/runs/actor";
-import { defaultConfiguration, prepareRun } from "../../apps/control-plane/src/runs/admission";
-import { writeConfiguration } from "../../apps/control-plane/src/runs/configuration-store";
-import { sha256, systemRunId } from "../../apps/control-plane/src/runs/model";
+import {
+  defaultConfiguration,
+  prepareRun,
+  startRun,
+} from "../../apps/control-plane/src/runs/admission";
+import {
+  acceptConfiguration,
+  writeConfiguration,
+} from "../../apps/control-plane/src/runs/configuration-store";
+import { sha256, systemRunId, type RunRecord } from "../../apps/control-plane/src/runs/model";
 import { indexReference, references } from "../../apps/control-plane/src/runs/references";
 import type { Phase } from "../../apps/control-plane/src/state/admission";
 import { WorkspaceDO } from "../../apps/control-plane/src/state/actor";
@@ -258,6 +265,71 @@ test("only the FIFO head can mutate, and canceled or superseded receipts stay cl
   );
 });
 
+// Owner: execution. One caller with plan access must not take every runner,
+// and a full workspace must still answer a repeated create request.
+test("a workspace runs 25 speculative plans at once and refuses more than 200 runs", async () => {
+  using db = new DatabaseSync(":memory:");
+  const { q, env, run } = await runHost(db);
+  const plan = (item: Job) => q.admit(item.run, "plan", item.plan, true).then((r) => r.state);
+  const jobs = Array.from({ length: 26 }, job);
+  for (const [i, item] of jobs.entries())
+    assert.equal(await plan(item), i < 25 ? "granted" : "waiting");
+  const last = jobs[25];
+  // A granted plan that dispatch sends back keeps its place.
+  assert.equal(
+    (await q.dispatch(jobs[0].run, "plan", jobs[0].plan, "prior", "token", 0)).state,
+    "deferred",
+  );
+  assert.equal(await plan(last), "waiting");
+  assert.equal(await plan(jobs[0]), "granted");
+  // Speculative plans never take the writer's turn.
+  const writer = job();
+  assert.equal((await q.admit(writer.run, "plan", writer.plan)).state, "granted");
+  const dispatched = await q.dispatch(jobs[1].run, "plan", jobs[1].plan, null, "token", 0);
+  assert.equal(dispatched.state, "dispatched");
+  // A canceled plan still has a runner until its stop is confirmed.
+  q.close(jobs[1].run, "plan", jobs[1].plan);
+  assert.equal(await plan(last), "waiting");
+  q.release(jobs[1].run, "plan", jobs[1].plan, false, true);
+  // A newcomer that asks first cannot overtake the waiting plan.
+  const late = job();
+  assert.equal(await plan(late), "waiting");
+  assert.equal(await plan(last), "granted");
+  assert.equal(await plan(late), "waiting");
+
+  const started = new Map<string, unknown>();
+  const addressed = new Set<string>();
+  const runs = {
+    getByName: (name: string) => ({
+      snapshot: async () => started.get(name) ?? null,
+      async start(record: RunRecord) {
+        addressed.add(name);
+        if (started.has(name)) return false;
+        started.set(name, record);
+        const speculative = record.planOnly || record.savePlan;
+        await q.admit(record.id, "plan", record.plan.id, speculative);
+        return true;
+      },
+    }),
+  };
+  const full = { ...env, RUNS: runs } as unknown as Env;
+  const start = (runId: string, attrs = {}) =>
+    startRun(full, "ws-test", run.creator, run.config, attrs, runId).then((r) => r.id);
+  const save = { "save-plan": true };
+  const first = id("run");
+  assert.equal(await start(first, save), first);
+  while (!q.refusesRun("run-new", true)) await plan(job());
+  addressed.clear();
+  await assert.rejects(start(id("run"), save), { status: 429 });
+  // The refused run left nothing behind.
+  assert.equal(addressed.size, 0);
+  assert.equal(await start(first, save), first);
+  // Planners cannot block a change.
+  await start(id("run"));
+  q.close(last.run, "plan", last.plan);
+  await start(id("run"), save);
+});
+
 async function runHost(db: DatabaseSync, bindings: Record<string, unknown> = {}) {
   const { open, env: directory } = workspaceHost(db);
   const q = open();
@@ -383,6 +455,29 @@ test("a lost append reply cannot duplicate a run across history pages", async ()
     total: 201,
     ids: ["run-later", run.id, ...earlier.reverse()],
   });
+});
+
+// Owner: execution. Clients repeat a 429 by themselves, and the repeated upload
+// succeeds without a run. A backlog would also stop everyone else's uploads.
+test("an upload to a full workspace reports its refused run and blocks no later upload", async () => {
+  using db = new DatabaseSync(":memory:");
+  const { q, env, run } = await runHost(db, {
+    ...artifactBindings(),
+    RUNS: { getByName: () => ({}) },
+  });
+  while (!q.refusesRun("run-new", false)) {
+    const { run: waiting, plan } = job();
+    await q.admit(waiting, "plan", plan);
+  }
+  const upload = async (n: number, autoQueue: boolean) => {
+    const cv = "cv-" + String(n).padStart(16, "0") + "-" + run.workspaceId;
+    const configKey = "config/" + run.workspaceId + "/" + cv + ".tar.gz";
+    const reserved = { ...run.config, digest: undefined, id: cv, configKey, autoQueue };
+    await writeConfiguration(env, reserved);
+    await acceptConfiguration(env, reserved, "digest", async () => run.creator);
+  };
+  for (let n = 0; n < 16; n++) await assert.rejects(upload(n, true), { status: 409 });
+  await upload(16, false);
 });
 
 // Owner: execution. Upload and apply replies can arrive in a different order
