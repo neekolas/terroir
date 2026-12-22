@@ -12,7 +12,8 @@ vi.mock("cloudflare:workers", () => ({
   WorkflowEntrypoint: class {},
 }));
 
-// Each request comes from the token of the named team, or from the owner.
+// Each request comes from the token of the named team, from "member", or from
+// the owner.
 function host(db: DatabaseSync) {
   db.exec(directorySchema);
   db.exec(`INSERT INTO projects(id,name) VALUES('a','A'),('b','B');
@@ -84,7 +85,13 @@ function host(db: DatabaseSync) {
       team
         ? team === "management"
           ? { kind: team, id: "run", name: team, owner: false, scope: "apply", tokenId: team }
-          : { kind: "team", id: team, name: team, owner: false, tokenId: team }
+          : {
+              kind: team === "member" ? "user" : "team",
+              id: team,
+              name: team,
+              owner: false,
+              tokenId: team,
+            }
         : { kind: "user", id: "u", name: "Owner", owner: true, tokenId: "owner" },
     );
     await next();
@@ -119,6 +126,13 @@ function host(db: DatabaseSync) {
           `INSERT INTO team_grants(id,team_id,${target.startsWith("ws-") ? "workspace_id" : "project_id"},attributes)
             VALUES(?,?,?,?)`,
         ).run(id + ":" + target, id, target, JSON.stringify(attributes));
+    },
+    // A person without an organization role who belongs to these teams.
+    member(...teams: string[]) {
+      db.exec(`INSERT INTO users(id,email,subject) VALUES('member','member@example.test','member');
+        INSERT INTO api_tokens(id,hash,kind,subject) VALUES('member','member','user','member');`);
+      for (const team of teams)
+        db.prepare("INSERT INTO team_memberships(user_id,team_id) VALUES('member',?)").run(team);
     },
     // An approved bootstrap apply manages the organization for its owner.
     bootstrap(id: string) {
@@ -290,4 +304,45 @@ test("a project grant never gives a right that its author lacks", async () => {
   h.team("t5", {});
   h.bootstrap("management");
   expect(await create("management", "t5", admin)).toBe(201);
+});
+
+test("nobody lifts their own limits through a project grant to one of their teams", async () => {
+  using db = new DatabaseSync(":memory:");
+  const h = host(db);
+  h.team("managers", {}, { "manage-projects": true });
+  h.team("readers", { a: { access: "read" } }, { "manage-projects": true });
+  h.team("limited", { a: admin, "ws-1": { access: "read", "override-project": true } });
+  h.team("second", {});
+  h.team("third", { a: { access: "read" } });
+  h.member("limited", "second", "third");
+  const create = (author: string, team: string, attributes: object) =>
+    h.request(
+      "POST",
+      "/api/v2/team-projects",
+      {
+        data: {
+          attributes,
+          relationships: {
+            team: { data: { type: "teams", id: team } },
+            project: { data: { type: "projects", id: "a" } },
+          },
+        },
+      },
+      author,
+    );
+  const raise = (author: string, team: string) =>
+    h.request("PATCH", `/api/v2/team-projects/${team}:a`, { data: { attributes: admin } }, author);
+  const grants = () => db.prepare("SELECT * FROM team_grants ORDER BY id").all();
+  const before = grants();
+
+  // The organization permission to manage projects does not give project admin.
+  expect(await create("managers", "managers", admin)).toBe(403);
+  expect(await raise("readers", "readers")).toBe(403);
+  // An override limits a person through every team they belong to.
+  expect(await create("member", "second", admin)).toBe(403);
+  expect(await raise("member", "third")).toBe(403);
+  expect(grants()).toEqual(before);
+  // Without the override the same person may give the same grant.
+  db.exec("DELETE FROM team_grants WHERE id='limited:ws-1'");
+  expect(await create("member", "second", admin)).toBe(201);
 });
