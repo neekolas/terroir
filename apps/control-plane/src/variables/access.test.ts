@@ -112,3 +112,64 @@ test("a team cannot change a workspace that limits it through the project's vari
   expect((await call("limited", "POST", path, workspace)).status).toBe(204);
   expect((await call("limited", "PATCH", own, rename)).status).toBe(200);
 });
+
+test("every workspace that a variable set reaches counts, before and after a change", async () => {
+  const sets = { access: "custom", "project-access": { "variable-sets": "write" } };
+  const { call, db } = teamApi(registerVariables, {
+    admins: { project: { access: "admin" } },
+    editors: { project: sets, own: { access: "write" }, prod: { access: "write" } },
+    limited: {
+      project: { access: "admin" },
+      prod: { access: "read", "override-project": true },
+    },
+    managers: {},
+  });
+  const manage = (flags: object) =>
+    db
+      .prepare("UPDATE teams SET attributes=? WHERE id='managers'")
+      .run(JSON.stringify({ "organization-access": flags }));
+  manage({ "manage-projects": true });
+  // Sets never reach this workspace through its project.
+  db.exec(`INSERT INTO workspaces(id,name,project_id,settings)
+    SELECT 'ws-boot','platform-bootstrap',project_id,settings FROM workspaces WHERE id='ws-own'`);
+  const project = [{ type: "projects", id: "prj-p" }];
+  const workspaces = (...names: string[]) =>
+    names.map((name) => ({ type: "workspaces", id: "ws-" + name }));
+  const set = (relationships: object) => ({ type: "varsets", attributes: {}, relationships });
+  const create = (caller: string, name: string, relationships: object) =>
+    call(caller, "POST", "/organizations/acme/varsets", {
+      type: "varsets",
+      attributes: { name },
+      relationships: { parent: { data: project[0] }, ...relationships },
+    });
+  const input = variable({ key: "region", category: "terraform", value: "eu" });
+  const add = async (caller: string, path: string, key: string) => {
+    const attributes = { ...input.attributes, key };
+    return (await call(caller, "POST", path + "/relationships/vars", variable(attributes))).status;
+  };
+  const patch = async (caller: string, path: string, relationships: object) =>
+    (await call(caller, "PATCH", path, set(relationships))).status;
+
+  // A direct attachment counts, and so do both sides of a replacement.
+  const path = "/varsets/" + (await create("admins", "direct", {})).data.id;
+  expect(await patch("limited", path, { workspaces: { data: workspaces("prod") } })).toBe(403);
+  expect(await patch("admins", path, { workspaces: { data: workspaces("prod") } })).toBe(200);
+  expect(await add("limited", path, "a")).toBe(403);
+  expect(await patch("limited", path, { workspaces: { data: [] } })).toBe(403);
+  expect(await add("editors", path, "a")).toBe(201);
+
+  // A project attachment also reaches workspaces that are created later.
+  const shared = "/varsets/" + (await create("admins", "shared", {})).data.id;
+  const attached = { projects: { data: project } };
+  expect(await patch("limited", shared, attached)).toBe(403);
+  expect(await patch("admins", shared, attached)).toBe(200);
+  expect(await patch("limited", shared, { projects: { data: [] } })).toBe(403);
+  expect(await add("editors", shared, "a")).toBe(403);
+  db.exec("DELETE FROM workspaces WHERE id IN ('ws-own','ws-prod')");
+  expect(await add("editors", shared, "a")).toBe(403);
+  expect(await add("managers", shared, "a")).toBe(403);
+  expect((await create("managers", "planted", attached)).status).toBe(403);
+  expect(await add("admins", shared, "a")).toBe(201);
+  manage({ "manage-projects": true, "manage-workspaces": true });
+  expect(await add("managers", shared, "b")).toBe(201);
+});
