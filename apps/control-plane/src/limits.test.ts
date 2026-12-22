@@ -5,8 +5,10 @@ import { SignJWT } from "jose";
 import { afterEach, expect, test, vi } from "vitest";
 import { directorySchema } from "../../../tests/d1";
 import { AuditSinkDO } from "./events";
+import { newToken } from "./identity/credentials";
 import { registerOAuth } from "./identity/oauth";
 import { registerTrust } from "./identity/trust";
+import worker from "./index";
 import { network } from "./limits";
 import { ApiError, type AppEnv, type Env } from "./platform";
 import { authorizeExecutor } from "./runs/model";
@@ -57,13 +59,17 @@ function sink(db: DatabaseSync) {
 }
 
 function directory(db: DatabaseSync, audit: AuditSinkDO, allowed = () => true) {
+  const query = (sql: string, ...args: SQLInputValue[]) => ({
+    first: async () => db.prepare(sql).get(...args) ?? null,
+    all: async () => ({ results: db.prepare(sql).all(...args) }),
+    run: async () => ({ results: db.prepare(sql).all(...args) }),
+  });
   const session = {
     prepare: (sql: string) => ({
-      bind: (...args: SQLInputValue[]) => ({
-        first: async () => db.prepare(sql).get(...args) ?? null,
-        all: async () => ({ results: db.prepare(sql).all(...args) }),
-      }),
+      ...query(sql),
+      bind: (...args: SQLInputValue[]) => query(sql, ...args),
     }),
+    batch: (queries: { all(): unknown }[]) => Promise.all(queries.map((q) => q.all())),
   };
   return {
     APP_ORIGIN: origin,
@@ -198,4 +204,35 @@ test("addresses in one IPv6 network share a limit", () => {
   expect(network("2001:db8::1")).toBe(network("2001:db8:0:0:9::"));
   expect(network("2001:db8:1:2::1")).not.toBe(network("2001:db8:1:3::1"));
   expect(network("192.0.2.1")).not.toBe(network("192.0.2.2"));
+});
+
+test("no site can frame the dashboard, and a list accepts at most 50 different tag filters", async () => {
+  using db = new DatabaseSync(":memory:");
+  db.exec(directorySchema);
+  db.exec("INSERT INTO users(id,email,subject) VALUES('u','owner@example.test','owner')");
+  const env = {
+    ...directory(db, null as unknown as AuditSinkDO),
+    OWNER_EMAIL: "owner@example.test",
+    ASSETS: { fetch: async () => new Response("<title>Terroir</title>") },
+  } as unknown as Env;
+  const token = await newToken(env.DB.withSession(), "user", "u", null, null);
+  await token.insert.run();
+  const get = (path: string) => {
+    const headers = { Authorization: "Bearer " + token.token };
+    const request = new Request(origin + path, { headers });
+    return worker.fetch(request as never, env, {} as ExecutionContext) as Promise<Response>;
+  };
+  const page = await get("/workspaces");
+  expect(await page.text()).toContain("Terroir");
+  expect(page.headers.get("X-Frame-Options")).toBe("DENY");
+  expect(page.headers.get("Content-Security-Policy")).toContain("frame-ancestors 'none'");
+
+  const list = async (keys: string[]) => {
+    const query = new URLSearchParams({ "search[exclude-tags]": keys.join(",") });
+    return (await get("/api/v2/organizations/acme/workspaces?" + query)).status;
+  };
+  const keys = Array.from({ length: 51 }, (_, i) => "t" + i);
+  expect(await list(keys)).toBe(422);
+  expect(await list(keys.slice(1))).toBe(200);
+  expect(await list(Array(500).fill("same"))).toBe(200);
 });

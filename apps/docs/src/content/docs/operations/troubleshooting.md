@@ -65,7 +65,7 @@ For an import, reduce oversized outputs in the source workspace and produce a fr
 
 Check **Runs** for an earlier plan [awaiting approval](/runs/approvals/). Check the workspace for a lock and **State versions** for **Publication pending**. A normal plan holds its place during review. A saved plan releases it and can become stale. Review a fresh plan if inputs or authorization changed.
 
-A workspace runs up to 25 speculative or saved plans at once, and further plans wait. With 200 unfinished runs it refuses new ones with HTTP 429. Cancel runs you no longer need, or wait for some to finish.
+A workspace runs up to 25 speculative or saved plans at once, and further plans wait. It refuses new runs with HTTP 429 at 200 unfinished ordinary runs, and new plans at 200 unfinished speculative or saved plans. Cancel runs you no longer need, or wait for some to finish.
 
 If the console says **Disconnected**, choose **Reload log**. For repeated **Reconnecting**, refresh your Access session and check the browser network panel for HTTP 101 on `/ws/org` and the active log’s `/ws/runs/` connection.
 

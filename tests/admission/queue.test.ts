@@ -11,7 +11,7 @@ import {
   startRun,
 } from "../../apps/control-plane/src/runs/admission";
 import { writeConfiguration } from "../../apps/control-plane/src/runs/configuration-store";
-import { sha256, systemRunId } from "../../apps/control-plane/src/runs/model";
+import { sha256, systemRunId, type RunRecord } from "../../apps/control-plane/src/runs/model";
 import { indexReference, references } from "../../apps/control-plane/src/runs/references";
 import type { Phase } from "../../apps/control-plane/src/state/admission";
 import { WorkspaceDO } from "../../apps/control-plane/src/state/actor";
@@ -282,26 +282,49 @@ test("a workspace runs 25 speculative plans at once and refuses more than 200 ru
   // Speculative plans never take the writer's turn.
   const writer = job();
   assert.equal((await q.admit(writer.run, "plan", writer.plan)).state, "granted");
+  const dispatched = await q.dispatch(jobs[1].run, "plan", jobs[1].plan, null, "token", 0);
+  assert.equal(dispatched.state, "dispatched");
+  // A canceled plan still has a runner until its stop is confirmed.
   q.close(jobs[1].run, "plan", jobs[1].plan);
+  assert.equal(await plan(last), "waiting");
+  q.release(jobs[1].run, "plan", jobs[1].plan, false, true);
+  // A newcomer that asks first cannot overtake the waiting plan.
+  const late = job();
+  assert.equal(await plan(late), "waiting");
   assert.equal(await plan(last), "granted");
+  assert.equal(await plan(late), "waiting");
 
   const started = new Map<string, unknown>();
+  const addressed = new Set<string>();
   const runs = {
     getByName: (name: string) => ({
       snapshot: async () => started.get(name) ?? null,
-      start: async (record: unknown) => !started.has(name) && !!started.set(name, record),
+      async start(record: RunRecord) {
+        addressed.add(name);
+        if (started.has(name)) return false;
+        started.set(name, record);
+        const speculative = record.planOnly || record.savePlan;
+        await q.admit(record.id, "plan", record.plan.id, speculative);
+        return true;
+      },
     }),
   };
   const full = { ...env, RUNS: runs } as unknown as Env;
-  const start = (runId: string) =>
-    startRun(full, "ws-test", run.creator, run.config, {}, runId).then((r) => r.id);
+  const start = (runId: string, attrs = {}) =>
+    startRun(full, "ws-test", run.creator, run.config, attrs, runId).then((r) => r.id);
+  const save = { "save-plan": true };
   const first = id("run");
-  assert.equal(await start(first), first);
-  while (q.unfinishedRuns() < 200) await plan(job());
-  await assert.rejects(start(id("run")), { status: 429 });
-  assert.equal(await start(first), first);
-  q.close(last.run, "plan", last.plan);
+  assert.equal(await start(first, save), first);
+  while (!q.refusesRun("run-new", true)) await plan(job());
+  addressed.clear();
+  await assert.rejects(start(id("run"), save), { status: 429 });
+  // The refused run left nothing behind.
+  assert.equal(addressed.size, 0);
+  assert.equal(await start(first, save), first);
+  // Planners cannot block a change.
   await start(id("run"));
+  q.close(last.run, "plan", last.plan);
+  await start(id("run"), save);
 });
 
 async function runHost(db: DatabaseSync, bindings: Record<string, unknown> = {}) {

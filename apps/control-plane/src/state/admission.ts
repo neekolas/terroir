@@ -21,6 +21,7 @@ type DispatchDecision =
   | { state: "rejected" }
   | { state: "dispatched"; boundAt: number };
 type Slot = {
+  position: number;
   runId: string;
   phase: Phase;
   receiptId: string;
@@ -59,8 +60,10 @@ type Retry = {
 const DAY = 86_400_000;
 // Generous limits that keep one workspace from using all runners. Plans over
 // the first limit wait. New runs over the second are refused.
-export const PARALLEL_PLANS = 25;
-export const UNFINISHED_RUNS = 200;
+const PARALLEL_PLANS = 25;
+const UNFINISHED_RUNS = 200;
+// One hour to plan, and time for a graceful and then a forced stop.
+const PLAN_LIFETIME = 70 * 60_000;
 // Leave time for a decision committed just before expiry to reach the queue.
 const DECISION_GRACE = 300_000;
 // Receipts are created by RunDO before either phase can start. Keep
@@ -247,28 +250,47 @@ export class Admission extends Records {
   busy() {
     return !!(this.holder || this.blocked || this.recovery() || this.active);
   }
-  unfinishedRuns() {
+  // Count plans and ordinary runs apart, so that a caller who may only plan
+  // cannot keep others from queueing a change. A run that already has a slot
+  // is a repeated request and must reach the original.
+  refusesRun(runId: string, speculative: boolean) {
     this.sweep();
-    return this.sql
+    const { runs } = this.sql
       .exec<{ runs: number }>(
         `SELECT COUNT(*) AS runs FROM admission INDEXED BY admission_queue
-         WHERE state IN ('waiting','reserved','granted','dispatched')`,
+         WHERE state IN ('waiting','reserved','granted','dispatched') AND speculative=?`,
+        +speculative,
       )
-      .toArray()[0].runs;
+      .toArray()[0];
+    return (
+      runs >= UNFINISHED_RUNS &&
+      !this.sql.exec("SELECT 1 FROM admission WHERE runId=? LIMIT 1", runId).toArray().length
+    );
   }
-  // A plan keeps its place once granted, even if dispatch returns it to
-  // waiting. Its start deadline is already running.
+  // Serve plans in order. A plan keeps its place once granted, even if dispatch
+  // returns it to waiting, because its start deadline is already running.
   private planSlotFree(item: Slot) {
     if (item.grantedAt !== null) return true;
+    const now = Date.now();
     const { plans } = this.sql
       .exec<{ plans: number }>(
         `SELECT COUNT(*) AS plans FROM admission INDEXED BY admission_queue
-         WHERE state IN ('waiting','reserved','granted','dispatched')
-         AND speculative=1 AND grantedAt IS NOT NULL AND expires>?`,
-        Date.now(),
+         WHERE state IN ('waiting','reserved','granted','dispatched') AND speculative=1
+         AND expires>? AND (grantedAt IS NOT NULL OR position<?)`,
+        now,
+        item.position,
       )
       .toArray()[0];
-    return plans < PARALLEL_PLANS;
+    // A canceled plan uses its runner until the stop is confirmed. Closing
+    // extends its expiry, so bound this by the longest time a plan can run.
+    const { stopping } = this.sql
+      .exec<{ stopping: number }>(
+        `SELECT COUNT(*) AS stopping FROM admission INDEXED BY admission_executing
+         WHERE state IN ('dispatched','closing') AND state='closing' AND speculative=1 AND boundAt>?`,
+        now - PLAN_LIFETIME,
+      )
+      .toArray()[0];
+    return plans + stopping < PARALLEL_PLANS;
   }
   // Include speculative plans. Bound the walk at the first read so concurrent
   // arrivals cannot keep a poll open. Observation must not renew a lease.

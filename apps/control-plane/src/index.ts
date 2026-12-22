@@ -35,7 +35,12 @@ const app = new Hono<AppEnv>({
 app.onError((e, c) => {
   if (e instanceof ApiError) {
     const response = errorResponse(e.status, e.message, e.title);
-    if (e.status === 429) response.headers.set("Retry-After", "30");
+    if (e.status === 429) {
+      response.headers.set("Retry-After", "30");
+      // go-tfe reads only this header and tries up to 30 more times. It must
+      // be a number of seconds. Without it all tries end within seconds.
+      response.headers.set("X-RateLimit-Reset", "10");
+    }
     return response;
   }
   if (e instanceof SyntaxError) return errorResponse(400, "Invalid request body");
