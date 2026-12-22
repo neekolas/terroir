@@ -179,7 +179,7 @@ For example, a reviewer who should see runs without raw state needs a custom gra
 
 1. Load every effective team for the subject. A team token selects only its team.
 2. Add organization flags such as `read-workspaces` or `manage-projects` for the relevant resource type.
-3. For each team, add its project grant unless its workspace grant sets `override-project=true`. Add the workspace grant. Union the results across teams. An override suppresses only that team’s inherited project grant.
+3. For each team, add its project grant unless its workspace grant sets `override-project=true`. Add the workspace grant. Union the results across teams. An override suppresses only that team’s inherited project grant. Rights on the project alone cannot change a variable set that reaches the workspace.
 4. Moving a workspace requires authority from the source project and permission on the destination. Re-evaluate membership and cloud grants after the move.
 
 For example, replacing one team’s project write grant with a custom read-only workspace grant still permits apply if a second team supplies write. Inspect both direct and inherited memberships before reducing access.

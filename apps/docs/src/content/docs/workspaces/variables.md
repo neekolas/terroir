@@ -31,7 +31,7 @@ Terroir resolves each category and key separately. The first matching row wins.
 
 Ties within an attachment level go to the first set by name, then ID, in byte order. **Effective variables** shows saved inputs before per-run overrides. If the variable configuration changes after planning, create a new plan.
 
-Choose the set owner at creation. Only the organization owner manages organization sets. A project-owned set stays in its project. Attaching a set requires write access to the set. On the target, you need project admin for a project attachment or variable write access for a workspace attachment. If a project-owned set contains sensitive variables, attaching it to another workspace also requires project admin, because plans in that workspace can read them. Before you add a secret to a set, check its attachments. Every workspace already attached receives it.
+Choose the set owner at creation. Only the organization owner manages organization sets. A project-owned set stays in its project. Attaching a set requires write access to the set. On the target, you need project admin for a project attachment or variable write access for a workspace attachment. If a project-owned set contains sensitive variables, attaching it to another workspace also requires project admin, because plans in that workspace can read them. Changing a project-owned set in any way, including its values, also requires variable write access in every workspace it reaches. This applies to project admins too, where an override limits their team. Before you add a secret to a set, check its attachments. Every workspace already attached receives it.
 
 **Apply to all workspaces** includes `platform-bootstrap`. Keep application inputs scoped to their projects.
 

@@ -3,6 +3,7 @@ import { audit } from "../events";
 import { can, requirePermission } from "../identity";
 import { fail, id, json, type Ctx, type Row } from "../platform";
 import { boolAttr, data, object, page, resource, stringAttr } from "./json";
+import { requireReach } from "./reach";
 import { readVariables, variableResource, variableSet } from "./values";
 
 type Target = "projects" | "workspaces";
@@ -316,6 +317,13 @@ export async function writeSet(c: Ctx) {
     if (old && type === "workspaces") await authorizeSecrets(c, old, ids);
     replace[type] = ids;
   }
+  const assigned = (type: Target) => replace[type]?.map((id) => ({ id })) ?? old?.[type] ?? [];
+  const next = {
+    parent_project_id: parent,
+    projects: assigned("projects"),
+    workspaces: assigned("workspaces"),
+  };
+  await requireReach(c, old ? [old, next] : [next], "variables");
   const value = {
     managed: old?.managed ?? 0,
     id: setId ?? id("varset"),
@@ -342,6 +350,8 @@ export async function attach(c: Ctx, type: Target) {
       if (c.req.method === "POST") ids.add(id);
       else ids.delete(id);
     }
+    const next = { ...s, [type]: [...ids].map((id) => ({ id })) };
+    await requireReach(c, [s, next], "variables");
     if (await save(c, { ...s, revision: crypto.randomUUID() }, s.revision, { [type]: [...ids] }))
       return c.body(null, 204);
   }
@@ -351,6 +361,7 @@ export async function attach(c: Ctx, type: Target) {
 export async function deleteSet(c: Ctx) {
   const s = await getSet(c, c.req.param("setId")!, true);
   requireEditable(c, s.managed);
+  await requireReach(c, [s], "variables");
   const result = await c.var.db
     .prepare("DELETE FROM variable_sets WHERE id=? AND revision=?")
     .bind(s.id, s.revision)
