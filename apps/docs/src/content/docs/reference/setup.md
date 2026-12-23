@@ -9,7 +9,7 @@ Choose a Cloudflare account with Workers, Workflows, Containers, D1, R2, Secrets
 
 ## Authorize deployment
 
-[Create a temporary API token](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/) with a short expiry and restrict it to the installation account and zone. Use the following permissions as a starting point for the release candidate. The exact minimum still needs [hosted validation](/reference/compatibility/).
+[Create a temporary API token](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/) with a short expiry and restrict it to the installation account and zone. Use the following permissions. They were enough for a [hosted installation](/reference/compatibility/#what-ran-on-cloudflare). Whether fewer would do was not tested.
 
 | Scope | Read | Edit |
 | --- | --- | --- |
