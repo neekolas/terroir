@@ -61,7 +61,13 @@ export interface Env {
 }
 export type AppEnv = {
   Bindings: Env;
-  Variables: { principal: Principal; db: D1DatabaseSession; requiredPermission?: Permission };
+  Variables: {
+    principal: Principal;
+    db: D1DatabaseSession;
+    requiredPermission?: Permission;
+    // The new value of a setting, for the audit log. Never a secret.
+    change?: string;
+  };
 };
 export type App = Hono<AppEnv>;
 export type Ctx = Context<AppEnv>;

@@ -69,7 +69,7 @@ The [authentication adapter](../../apps/control-plane/src/identity/credentials.t
 | Absent or invited | First valid Access sign-in | Active, with normalized email and bound subject. Access can admit a new member without an invitation. |
 | Active | Sign in with a different subject for the same email, or a different email for a bound subject | Reject the mismatched identity |
 | Active | Owner changes delegated role in the browser | `member` or `admin`. Only `OWNER_EMAIL` identifies the owner. |
-| Active or invited | Authorized removal | Disable, clear direct memberships and stored groups, reset role and delete user tokens and pending codes together. The owner cannot be removed. |
+| Active or invited | Authorized removal | Disable, clear direct memberships and stored groups, reset role and delete user tokens, pending codes and the [agent policy](13-agents.md) together. The owner cannot be removed. |
 | Disabled | Access sign-in | Deny until explicitly re-invited |
 | Disabled | Re-invite | Allocate a new member ID, retain any previous subject binding and start as a member. Keep the signed-time floor, clear old group data and accept a current assertion for the new identity. Old tokens and queued identities stay revoked. |
 

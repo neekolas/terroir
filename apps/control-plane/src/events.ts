@@ -155,12 +155,12 @@ export async function finishMutation(
   env: Env,
   eventId: string,
   result: number | CredentialOutcome,
-  permission?: string,
+  { requiredPermission, change }: { requiredPermission?: string; change?: string } = {},
 ) {
   // The intent is durable even if acknowledgement is lost. Never replace a
   // successful, one-time credential response with a retryable audit error.
   try {
-    await sink(env).finish(eventId, result, permission);
+    await sink(env).finish(eventId, result, requiredPermission, change);
     const status = typeof result === "number" ? result : result.status;
     if (status >= 200 && status < 300) await hub(env).notify();
   } catch {
@@ -315,7 +315,12 @@ export class AuditSinkDO extends DurableObject<Env> {
       JSON.stringify(event),
     );
   }
-  finish(eventId: string, result: number | CredentialOutcome | "unknown", permission?: string) {
+  finish(
+    eventId: string,
+    result: number | CredentialOutcome | "unknown",
+    permission?: string,
+    change?: string,
+  ) {
     this.ctx.storage.transactionSync(() => {
       const [row] = this.ctx.storage.sql
         .exec<{ body: string }>("DELETE FROM intents WHERE event_id=? RETURNING body", eventId)
@@ -329,6 +334,7 @@ export class AuditSinkDO extends DurableObject<Env> {
       } else {
         event.details.status = result;
         if (permission) event.details.permission = permission;
+        if (change) event.details.change = change;
       }
       this.append(event);
     });

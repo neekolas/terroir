@@ -57,6 +57,7 @@ flowchart TB
 | ADR-9 · Boundaries | [Workspace layout](01-monorepo-and-boundaries.md) separates six portable TypeScript packages from Cloudflare and Node adapters. Use the frozen lock and isolated local lanes. |
 | ADR-10 · Repository automation | [GitHub Actions](08-github-actions-and-inbound-oidc.md) exchange a signed proof for scoped authority. Repository administrators decide which authors and code can run. Protect merged bootstrap code as a reader of its state. |
 | ADR-11 · Installation | [The CLI](07-bootstrap-and-terraform-module.md) owns the hosting stack. Terraform manages the organization from its first remote run. Deployment credentials stay outside Terraform. |
+| ADR-12 · Agents | [Each person limits their own agents](13-agents.md) by project and workspace. An agent never gets more than its person has. |
 
 ## 3. Operator and engineering guides
 

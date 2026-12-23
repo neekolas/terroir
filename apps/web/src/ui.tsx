@@ -1,4 +1,11 @@
-import { useLayoutEffect, useRef, useState, type ReactNode, type InputHTMLAttributes } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type InputHTMLAttributes,
+} from "react";
 import { Link } from "@tanstack/react-router";
 import { Check, Copy, Search, X, Inbox, RefreshCw } from "lucide-react";
 import { api, message, refresh, type Resource } from "./api";
@@ -239,6 +246,62 @@ export function CheckBox({
       <input type="checkbox" name={name} defaultChecked={checked} required={required} />
       {label}
     </label>
+  );
+}
+// Saves a control at once. It keeps the new value until `source`, the data
+// that the stored value comes from, has been read again.
+export function useSaved<T>(source: unknown, stored: T, save: (value: T) => Promise<unknown>) {
+  const [chosen, choose] = useState<{ value: T; saved?: boolean }>();
+  const [error, setError] = useState("");
+  useEffect(() => choose((now) => (now?.saved ? undefined : now)), [source]);
+  async function change(value: T) {
+    if (chosen) return;
+    choose({ value });
+    setError("");
+    try {
+      await save(value);
+      choose({ value, saved: true });
+    } catch (e) {
+      choose(undefined);
+      setError(message(e));
+    }
+    refresh();
+  }
+  return { value: chosen ? chosen.value : stored, busy: !!chosen, error, change };
+}
+// Disabling a busy control would take the keyboard focus away from it.
+export function Switch({
+  label,
+  source,
+  on,
+  disabled,
+  save,
+}: {
+  label: string;
+  source: unknown;
+  on: boolean;
+  disabled?: boolean;
+  save: (on: boolean) => Promise<unknown>;
+}) {
+  const { value, busy, error, change } = useSaved(source, on, save);
+  return (
+    <>
+      {error && (
+        <p className="bad" role="alert">
+          {error}
+        </p>
+      )}
+      <button
+        type="button"
+        role="switch"
+        className="switch"
+        aria-label={label}
+        aria-checked={value}
+        aria-disabled={busy}
+        disabled={disabled}
+        onClick={() => change(!value)}
+      />
+    </>
   );
 }
 export function Select({

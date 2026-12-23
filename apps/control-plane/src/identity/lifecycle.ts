@@ -21,6 +21,8 @@ export const removeMember = [
   "DELETE FROM team_memberships WHERE user_id=?",
   "DELETE FROM api_tokens WHERE kind='user' AND subject=?",
   "DELETE FROM oauth_authorization_codes WHERE user_id=?",
+  "DELETE FROM agent_access WHERE user_id=?",
+  "DELETE FROM agent_rules WHERE user_id=?",
 ] as const;
 
 export const createPolicy = `INSERT INTO github_oidc_trust_rules(project_id,workspace_id,policy,revision,id)

@@ -167,7 +167,7 @@ app.use("*", async (c, next) => {
       : null;
   await next();
   if (c.res.status === 101) return;
-  if (intent) await finishMutation(c.env, intent, c.res.status, c.var.requiredPermission);
+  if (intent) await finishMutation(c.env, intent, c.res.status, c.var);
   if (route === "/api/v2/runs/:id/actions/:action" && c.res.status === 403) {
     const [, runId, action] =
       /^\/api\/v2\/runs\/(run-[a-zA-Z0-9]+)\/actions\/([a-z-]+)$/.exec(c.req.path) ?? [];

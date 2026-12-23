@@ -95,9 +95,10 @@ Use domain terms in headings, badges, errors and empty states. Keep internal ser
 | `/oauth/authorize` | [Standalone CLI consent](../../apps/control-plane/src/identity/oauth.ts) with an Access session and a PKCE loopback callback |
 | `/general` | Organization metadata, default execution and bootstrap status |
 | `/tokens` | Personal tokens and owner controls for team and organization tokens. Admins can revoke the owner’s, team and organization tokens |
+| `/agents` | [What a person’s agents may do](../../apps/web/src/agents.tsx). Admins also allow agents for the organization and can turn a person’s agents off. |
 | `/audit` | [Audit pages](../../apps/control-plane/src/events.ts) for admins and owners. Filtering applies to the current page. |
 
-The shell accepts `/settings/:section` for the six organization destinations and `/variable-sets` as an alias for `/variables`. Name-based workspace links resolve against the current organization. A project-qualified link also checks the relationship. `/app/:org/workspaces/:name` and `/app/:org/:name/runs/:runId` support external links. `/runs/:runId` resolves the authorized workspace before redirecting. The run detail checks that relationship again.
+The shell accepts `/settings/:section` for the seven organization destinations and `/variable-sets` as an alias for `/variables`. Name-based workspace links resolve against the current organization. A project-qualified link also checks the relationship. `/app/:org/workspaces/:name` and `/app/:org/:name/runs/:runId` support external links. `/runs/:runId` resolves the authorized workspace before redirecting. The run detail checks that relationship again.
 
 Open the command palette with **⌘K**, **Ctrl+K** or the search button. Arrow keys move selection, Enter chooses the result and Escape closes the dialog. A full run ID uses the direct run route even outside recent history. Suggestions use the latest visible run per workspace and up to ten recent runs in the active workspace. Search for a workspace name with **queue**, **lock**, **unlock** or **check drift** to open the same confirmation used on its page. The server checks every action again.
 

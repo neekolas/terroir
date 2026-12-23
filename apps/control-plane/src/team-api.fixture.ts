@@ -7,7 +7,7 @@ import { directorySchema } from "../../../tests/d1";
 // Mount production handlers, permissions and SQL for one project with the
 // workspaces "prod" and "own". Each caller is a team with the given grants,
 // except "organization", the organization token, and "admin-user", a user with
-// the organization admin role.
+// the organization admin role. "browser:<user>" is that user signed in through Access.
 export function teamApi(
   register: (app: App) => void,
   teams: Record<string, { project?: object; prod?: object; own?: object }>,
@@ -44,6 +44,7 @@ export function teamApi(
       const stmt = db.prepare(sql);
       const bind = (...args: SQLInputValue[]) => ({
         first: () => stmt.get(...args) ?? null,
+        run: () => stmt.run(...args),
         all: () => ({
           results: stmt.all(...args),
           meta: db.prepare("SELECT changes() changes").get(),
@@ -81,7 +82,15 @@ export function teamApi(
   app.use("*", async (c, next) => {
     const caller = c.req.header("X-Caller");
     c.set("db", env.DB.withSession("first-primary"));
-    if (caller) {
+    if (caller?.startsWith("browser:"))
+      c.set("principal", {
+        kind: "user",
+        id: caller.slice(8),
+        name: caller,
+        owner: false,
+        scope: "access:" + (Date.now() / 1000 + 3600),
+      });
+    else if (caller) {
       const organization = caller === "organization";
       const kind = organization ? "organization" : caller === "admin-user" ? "user" : "team";
       const id = organization ? env.ORG_NAME : caller;
@@ -103,15 +112,21 @@ export function teamApi(
   register(app);
   const call = async (caller: string, method: string, path: string, data?: unknown) => {
     const signed = path.startsWith("https:");
+    const internal = path.startsWith("/api/internal/");
     const response = await app.request(
-      signed ? path : "/api/v2" + path,
+      signed || internal ? path : "/api/v2" + path,
       signed
         ? { method, body: String(data) }
-        : { method, headers: { "X-Caller": caller }, body: JSON.stringify({ data }) },
+        : {
+            method,
+            headers: { "X-Caller": caller },
+            body: method === "GET" ? undefined : JSON.stringify(internal ? data : { data }),
+          },
       env,
     );
     const text = await response.text();
-    return { status: response.status, data: text ? JSON.parse(text).data : undefined };
+    const parsed = text ? JSON.parse(text) : {};
+    return { status: response.status, data: internal ? parsed : parsed.data };
   };
   return { call, db, env };
 }

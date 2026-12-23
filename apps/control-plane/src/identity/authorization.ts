@@ -161,6 +161,11 @@ export async function permissions(
 }
 export async function visibility(env: Env, p: Principal) {
   const grants = await load(env, p, undefined, undefined, true);
+  // What the actor may do in a workspace that is added to the project later.
+  function permissionsWhenAdded(projectId: string) {
+    grants?.workspaces.set("new:", { id: "new:", project_id: projectId, bootstrap: 0 });
+    return effective(grants, "new:");
+  }
   const workspaceIds = new Set<string>();
   const projectIds = new Set<string>();
   const projectPermissions = new Map<string, Set<Capability>>();
@@ -194,6 +199,7 @@ export async function visibility(env: Env, p: Principal) {
     projectPermissions,
     workspacePermissions,
     workspaceProjects,
+    permissionsWhenAdded,
     managesAllWorkspaces,
   };
 }
