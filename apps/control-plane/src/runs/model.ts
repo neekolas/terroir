@@ -59,6 +59,7 @@ export interface RunRecord extends RunState {
   createdAt: string;
   creator: Principal;
   admissionGeneration: number;
+  pendingCreateEvent?: true;
   pendingPlanEvent?: true;
   decisions?: {
     actor: Principal;

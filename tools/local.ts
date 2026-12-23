@@ -137,6 +137,8 @@ const relay = https({ cert: readFileSync(cert), key: readFileSync(privateKey) },
     },
   );
   upstream.on("error", () => res.destroy());
+  // An agent ends an event stream by closing its connection.
+  res.on("close", () => upstream.destroy());
   req.pipe(upstream);
 });
 relay.on("upgrade", (req, socket, head) => {

@@ -76,7 +76,7 @@ stateDiagram-v2
 | Confirm | Recheck permission, pins, stop decision, deadline and optional comment policy. Bootstrap requires an owner and explicit consent for service token changes | One approver decision captures any token delegation. The apply checks pins at dispatch and again after initialization before starting Terraform |
 | Finish | Record the phase result, settle its workspace claim, publish decisions and notify automation | Terminal status, timestamps and retryable publication work. Replaying a completion cannot authorize another apply |
 
-A successful plan awaiting review durably sets `pendingPlanEvent`. [Decision publication](../../apps/control-plane/src/runs/actor.ts) retries the same event ID and original finish time even if approval already advanced the run. A missed audit reply cannot produce another approval. At planning, handoff and dispatch check the current admission, including the GitHub subject and rule where applicable. The automatic trigger decision can be downgraded to manual before approval. A changed destination after automatic approval prevents dispatch.
+A new run durably sets `pendingCreateEvent`, and a successful plan awaiting review sets `pendingPlanEvent`. [Decision publication](../../apps/control-plane/src/runs/actor.ts) retries the same event ID and original finish time even if approval already advanced the run. A missed audit reply cannot produce another approval. At planning, handoff and dispatch check the current admission, including the GitHub subject and rule where applicable. The automatic trigger decision can be downgraded to manual before approval. A changed destination after automatic approval prevents dispatch.
 
 ### Phase dispatch
 

@@ -146,7 +146,7 @@ export class RunDO extends DurableObject<Env> {
   }
   async start(record: RunRecord) {
     if (this.snapshot()) return false;
-    this.save(record);
+    this.save({ ...record, pendingCreateEvent: true });
     await this.wake(30_000);
     // Establish FIFO order before acknowledging creation. The alarm repeats
     // this idempotent admission if the acknowledgement is lost.
@@ -249,6 +249,18 @@ export class RunDO extends DurableObject<Env> {
     // executor drains. Keep both decisions and their distinct actors.
     for (;;) {
       const r = this.current();
+      if (r.pendingCreateEvent) {
+        await audit(this.env, r.creator, "run.created", r.id, {
+          eventId: r.id,
+          receiptId: r.plan.id,
+          workspaceId: r.workspaceId,
+          planOnly: r.planOnly,
+        });
+        const fresh = this.current();
+        delete fresh.pendingCreateEvent;
+        this.save(fresh);
+        continue;
+      }
       if (r.pendingPlanEvent) {
         // Confirmation can race a lost audit reply. Keep the original plan
         // timestamp and deduplicate by run even after the apply is underway.
@@ -561,8 +573,17 @@ export class RunDO extends DurableObject<Env> {
       }
       // A failing notification must not keep an expired plan in the queue.
       const due = waiting(r) && Date.now() >= (r.decisionDeadline ?? 0);
-      if (!due && (r.pendingPlanEvent || r.decisions?.some((d) => !d.published))) {
-        await this.publishDecisions();
+      if (
+        !due &&
+        (r.pendingCreateEvent || r.pendingPlanEvent || r.decisions?.some((d) => !d.published))
+      ) {
+        // A missing entry for the start does not hold up the run. Everything
+        // after it is published only once that entry exists.
+        const early = !r.pendingPlanEvent && !r.decisions?.length;
+        await this.publishDecisions().catch((e) => {
+          if (!early) throw e;
+          console.warn("Run start not published yet", (e as Error).name);
+        });
         r = this.current();
         if (r.stop) {
           await this.finishStopped(r);
@@ -885,6 +906,11 @@ export class RunDO extends DurableObject<Env> {
         eventId: r.id,
         receiptId: r[r.phase].id,
         uncertain: !!r.recovery,
+        planOnly: r.planOnly,
+        drift:
+          r.automation === "drift" &&
+          r.status === "planned_and_finished" &&
+          !!r.plan.result?.hasChanges,
       });
       await onRunComplete(
         this.env,

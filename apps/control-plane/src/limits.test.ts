@@ -4,7 +4,8 @@ import { Hono } from "hono";
 import { SignJWT } from "jose";
 import { afterEach, expect, test, vi } from "vitest";
 import { directorySchema } from "../../../tests/d1";
-import { AuditSinkDO, recordAgentCall } from "./events";
+import { actorState } from "./actor.fixture";
+import { audit, AuditSinkDO, readRunEvents, recordAgentCall, type RunEventType } from "./events";
 import { newToken } from "./identity/credentials";
 import { registerOAuth } from "./identity/oauth";
 import { registerTrust } from "./identity/trust";
@@ -35,27 +36,8 @@ const production = `INSERT INTO workspaces(id,name,project_id,settings)
     "assessmentsEnabled":false}' FROM projects LIMIT 1`;
 
 function sink(db: DatabaseSync) {
-  const values = new Map<string, unknown>();
-  let alarm: number | null = null;
-  const storage = {
-    kv: {
-      get: (key: string) => values.get(key),
-      put: (key: string, value: unknown) => values.set(key, value),
-      delete: (key: string) => values.delete(key),
-    },
-    sql: {
-      exec(text: string, ...params: SQLInputValue[]) {
-        const rows = db.prepare(text).all(...params);
-        return { toArray: () => rows };
-      },
-    },
-    transactionSync: (fn: () => unknown) => fn(),
-    getAlarm: async () => alarm,
-    setAlarm: async (at: number) => void (alarm = at),
-    deleteAlarm: async () => void (alarm = null),
-  };
-  const actor = new AuditSinkDO({ storage } as unknown as DurableObjectState, {} as unknown as Env);
-  return { actor, alarm: () => alarm };
+  const { ctx, alarm } = actorState(db);
+  return { actor: new AuditSinkDO(ctx, {} as unknown as Env), alarm };
 }
 
 function directory(db: DatabaseSync, audit: AuditSinkDO, allowed = () => true) {
@@ -223,6 +205,72 @@ test("a person sees what their own agents did for seven days, with repeated call
     await recordAgentCall(env, agent("alex"), "get_run", "run-" + i, { status: 404 });
   expect(kept.get("alex")).toEqual({ n: 2000 });
   expect(kept.get("sam")).toEqual({ n: 2 });
+});
+
+test("an agent that comes back gets every run event once, or is told that some are gone", async () => {
+  using events = new DatabaseSync(":memory:");
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { actor } = sink(events);
+  const env = {
+    ORG_NAME: "acme",
+    AUDIT: { getByName: () => actor },
+    ORG_HUB: { getByName: () => ({ notify: async () => {} }) },
+  } as unknown as Env;
+  const person: Principal = { kind: "user", id: "alex", name: "alex", owner: false };
+  const publish = (action: string, run: string, details: object = {}) =>
+    audit(env, person, "run." + action, run, { workspaceId: "ws-a", ...details });
+  const follow = async (type: RunEventType, after: string | null, filter = {}, limit = 3) => {
+    const runs: string[] = [];
+    let page;
+    let truncated = false;
+    do {
+      page = await readRunEvents(env, { type, after, limit, ...filter });
+      runs.push(...page.events.map(({ run }) => run));
+      truncated ||= page.unknown || page.gone.length > 0;
+      after = page.cursor;
+    } while (page.hasMore);
+    return { runs, after, truncated };
+  };
+
+  await publish("errored", "run-before");
+  const start = await follow("run.failed", null);
+  expect(start).toMatchObject({ runs: [], truncated: false });
+
+  for (let i = 0; i < 7; i++) await publish("errored", "run-" + i);
+  await publish("errored", "run-other", { workspaceId: "ws-b" });
+  await publish("planned", "run-waiting");
+  await publish("planned_and_finished", "run-drift", { planOnly: true, drift: true });
+  await publish("planned_and_finished", "run-plan", { planOnly: true });
+  const ends = ["applied", "canceled", "force_canceled", "discarded"];
+  for (const end of ends) await publish(end, "run-" + end);
+  const all = [0, 1, 2, 3, 4, 5, 6].map((i) => "run-" + i);
+  const failed = await follow("run.failed", start.after);
+  expect(failed.runs).toEqual([...all, "run-other"]);
+  expect((await follow("run.failed", failed.after)).runs).toEqual([]);
+  expect((await follow("run.failed", start.after, { workspaceId: "ws-a" })).runs).toEqual(all);
+  const since = (type: RunEventType, filter = {}) => follow(type, start.after, filter);
+  expect((await since("run.needs_approval")).runs).toEqual(["run-waiting"]);
+  const finished = ends.map((end) => "run-" + end);
+  expect((await since("run.completed")).runs).toEqual(["run-drift", "run-plan", ...finished]);
+  expect((await since("run.completed", { skipPlanOnly: true })).runs).toEqual(finished);
+  expect((await since("workspace.drift_detected", { skipPlanOnly: true })).runs).toEqual([
+    "run-drift",
+  ]);
+
+  // Archiving needs R2. Stop there, after old events were removed.
+  vi.advanceTimersByTime(4 * 86400_000);
+  await publish("errored", "run-late");
+  vi.advanceTimersByTime(4 * 86400_000);
+  await actor.alarm().catch(() => {});
+  expect(await since("run.failed")).toMatchObject({ runs: ["run-late"], truncated: true });
+  expect(await follow("run.failed", failed.after)).toMatchObject({
+    runs: ["run-late"],
+    truncated: false,
+  });
+  // Nothing of this kind is missing.
+  expect(await since("run.created")).toMatchObject({ runs: [], truncated: false });
+  for (const cursor of ["999", "-1", "1e3", "0 OR 1", ""])
+    expect(await follow("run.failed", cursor)).toMatchObject({ runs: [], truncated: true });
 });
 
 test("a GitHub job without a rule gets one answer for existing and missing workspaces", async () => {

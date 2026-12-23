@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { EventsClientExtension } from "@modelcontextprotocol/client/ext/events";
 import { TasksClientExtension } from "@modelcontextprotocol/client/ext/tasks";
 
 const {
@@ -84,11 +85,12 @@ async function configure(id: string, terraform: string) {
 const answers: string[] = [];
 async function connect(jwt = agentJwt, version = "2026-07-28", followRuns = true) {
   const tasks = new TasksClientExtension();
+  const events = new EventsClientExtension();
   const client = new Client(
     { name: "check", title: "Check\u202e agent", version: "1.0" },
     {
       versionNegotiation: { mode: { pin: version } },
-      ...(followRuns && { extensions: [tasks] }),
+      ...(followRuns && { extensions: [tasks, events] }),
     },
   );
   await client.connect(
@@ -124,8 +126,32 @@ async function connect(jwt = agentJwt, version = "2026-07-28", followRuns = true
       await sleep(300);
     }
   }
+  async function listen(
+    name: string,
+    filter: Json = {},
+    delivery: "push" | "poll" = "push",
+    cursor: string | null = null,
+  ) {
+    const subscription = await events.subscribe({ name, arguments: filter, delivery, cursor });
+    const heard: Json[] = [];
+    const ended = (async () => {
+      for await (const event of subscription)
+        heard.push({ ...event, delay: Date.now() - Date.parse(event.timestamp) });
+    })().then(
+      () => new Error("canceled"),
+      (e: Error) => e,
+    );
+    return { subscription, heard, ended };
+  }
   const names = async () => (await client.listTools()).tools.map((tool) => tool.name);
-  return { client, tasks, call, refused, start, follow, names };
+  return { client, tasks, events, call, refused, start, follow, listen, names };
+}
+async function until(condition: () => boolean, what: string) {
+  for (let i = 0; i < 100; i++) {
+    if (condition()) return;
+    await sleep(200);
+  }
+  assert.fail("Timed out: " + what);
 }
 const rejected = (promise: Promise<unknown>, reason: RegExp) =>
   assert.rejects(promise, (e: Error & { data?: { text?: string } }) => {
@@ -224,6 +250,39 @@ assert.deepEqual(settings.variables, [
   { name: "secret", category: "terraform", sensitive: true, source: "workspace" },
 ]);
 
+// Events reach every agent that may see the run, whoever started it.
+const { events: offered } = await agent.events.list();
+assert.deepEqual(
+  offered.map(({ name, delivery }) => [name, ...delivery]),
+  [
+    "run.created",
+    "run.needs_approval",
+    "run.failed",
+    "run.completed",
+    "workspace.drift_detected",
+  ].map((name) => [name, "poll", "push"]),
+);
+const created = await agent.listen("run.created");
+const applicable = await agent.listen("run.created", { skip_plan_only: true });
+const waiting = await agent.listen("run.needs_approval", { workspace: "web" });
+const failed = await agent.listen("run.failed", {}, "poll");
+const completed = await agent.listen("run.completed", { skip_plan_only: true });
+const drifted = await agent.listen("workspace.drift_detected");
+for (const hidden of ["db", "missing"])
+  await rejected(agent.listen("run.failed", { workspace: hidden }), /^Workspace not found/);
+await rejected(agent.listen("run.failed", { project: "staging" }), /Unrecognized key/);
+const apiRun = async (id: string, attributes: Json = {}): Promise<string> =>
+  (
+    await api("runs", {
+      data: {
+        type: "runs",
+        attributes,
+        relationships: { workspace: { data: { type: "workspaces", id } } },
+      },
+    })
+  ).data.id;
+const unseen = await apiRun(db);
+
 // The workspace applies on its own, but never what an agent started.
 const webRun = { workspace: "web", type: "plan_and_apply", message: "First run" };
 const planTask = await agent.start("start_run", webRun);
@@ -301,17 +360,6 @@ const discarded = await agent.follow(second + ".apply");
 assert.equal(discarded.value.status, "discarded");
 assert.equal(discarded.value.decisions[0].by.agent, "Check agent 1.0");
 
-const apiRun = async (id: string, attributes: Json = {}): Promise<string> =>
-  (
-    await api("runs", {
-      data: {
-        type: "runs",
-        attributes,
-        relationships: { workspace: { data: { type: "workspaces", id } } },
-      },
-    })
-  ).data.id;
-
 // An agent that may only start runs cannot interrupt an apply.
 const slow = await workspace("slow", staging);
 await configure(
@@ -341,6 +389,53 @@ assert.equal((await agent.follow(destroy + ".plan")).value.approval.agents_may_a
 await agent.refused("approve_run", { run: destroy, comment: "Fine" }, /person/);
 await agent.call("cancel_run", { run: destroy });
 
+// A drift check is a run that can never apply. This output differs in every plan.
+const clock = await workspace("clock", staging);
+await configure(clock, 'output "now" { value = plantimestamp() }\n');
+const baseline = await apiRun(clock);
+await agent.follow(baseline + ".apply");
+const still = await workspace("still", staging);
+await configure(still, 'output "same" { value = 1 }\n');
+const settled = await apiRun(still);
+await agent.follow(settled + ".apply");
+const { runId: quiet } = await dashboard(`drift/${still}/check`, "POST", undefined, 202);
+await agent.follow(quiet + ".plan");
+const { runId: check } = await dashboard(`drift/${clock}/check`, "POST", undefined, 202);
+await until(() => drifted.heard.length > 0, "drift");
+await until(() => failed.heard.length > 0, "poll");
+assert.equal((await api("runs/" + unseen)).data.attributes.status, "applied");
+const heard = ({ heard }: { heard: Json[] }) => heard.map(({ data }) => data.run);
+assert.deepEqual(heard(created), [
+  first,
+  broken.value.run,
+  second,
+  applying,
+  destroy,
+  baseline,
+  settled,
+  quiet,
+  check,
+]);
+assert.deepEqual(heard(applicable), [first, second, applying, destroy, baseline, settled]);
+await applicable.subscription.cancel();
+assert.deepEqual(heard(waiting), [first, second, destroy]);
+assert.deepEqual(heard(failed), [broken.value.run]);
+await failed.subscription.cancel();
+assert.deepEqual(heard(completed), [first, second, applying, destroy, baseline, settled]);
+assert.deepEqual(heard(drifted), [check]);
+const { eventId, name, data } = waiting.heard[0];
+assert.deepEqual(
+  { eventId, name, data },
+  {
+    eventId: "run.needs_approval." + first,
+    name: "run.needs_approval",
+    data: { run: first, workspace_id: web },
+  },
+);
+// They were sent when the run changed, and not found by the check once a minute.
+for (const { delay } of [created, waiting, completed, drifted].flatMap(({ heard }) => heard))
+  assert(delay < 5000, "An event took " + delay + " ms");
+
 // A run can bring its own variables. Agents hear that it does, not which values.
 const own = await apiRun(web, {
   "plan-only": true,
@@ -366,13 +461,23 @@ await agent.start("approve_run", { run: third, comment: "Too late" });
 await turn("agents/mine", false);
 await rejected(agent.call("list_workspaces"), /turned off/);
 await rejected(agent.tasks.get(planTask), /turned off/);
-let ended: string;
+for (const { ended } of [created, waiting, completed, drifted])
+  assert.match((await ended).message, /turned off/);
+let state: string;
 do {
   await sleep(300);
-  ended = (await api("runs/" + third)).data.attributes.status;
-} while (ended === "confirmed" || ended === "applying");
-assert.equal(ended, "errored");
+  state = (await api("runs/" + third)).data.attributes.status;
+} while (state === "confirmed" || state === "applying");
+assert.equal(state, "errored");
+// An agent that comes back hears what it missed.
+const missed = await apiRun(web, { "plan-only": true });
 await turn("agents/mine", true);
+const resumed = await agent.listen("run.created", {}, "push", created.subscription.cursor);
+await until(() => resumed.heard.length > 0, "missed event");
+assert.deepEqual(heard(resumed), [missed]);
+await resumed.subscription.cancel();
+assert.deepEqual(heard(created).slice(-2), [own, third]);
+assert.deepEqual(heard(drifted), [check]);
 const stopped = await agent.follow(third + ".apply");
 assert.equal(stopped.value.failed_phase, "apply");
 await dashboard("agents/rules/" + staging, "DELETE", undefined, 204);
@@ -402,3 +507,6 @@ record("agent.approve_run", first, 403);
 record("agent.approve_run", first, 422);
 record("agent.approve_run", first, 200);
 record("agent.get_run_log", first, 200);
+record("agent.events", "run.created", 200);
+record("agent.events", "run.created", 403);
+record("agent.events", "run.failed", 404);

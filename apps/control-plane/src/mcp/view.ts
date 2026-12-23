@@ -57,8 +57,19 @@ export const workspaceUrl = (env: Env, id: string) => env.APP_ORIGIN + "/workspa
 const runUrl = (env: Env, workspaceId: string, id: string) =>
   workspaceUrl(env, workspaceId) + "/runs/" + id;
 
-export const unseen = ({ env, agent }: Session, what: "Run" | "Workspace") =>
-  `${what} not found. Agents only see the workspaces that ${agent.name} chose at ${settingsUrl(env)}.`;
+// Does not say whether the agent may see it.
+export const workspaceId = (env: Env, name: string) =>
+  env.DB.withSession("first-primary")
+    .prepare("SELECT id FROM workspaces WHERE name=?")
+    .bind(name)
+    .first<string>("id");
+
+// Rights from an identity provider group last as long as the browser sign-in.
+export const renewal = ({ env, agent }: Session) =>
+  `Some access of ${agent.name} ended with their sign-in to Terroir. It returns when they open ${env.APP_ORIGIN} in a browser.`;
+export const unseen = (s: Session, what: "Run" | "Workspace") =>
+  `${what} not found. Agents only see the workspaces that ${s.agent.name} chose at ${settingsUrl(s.env)}.` +
+  (s.visible.signInEnded.size ? " " + renewal(s) : "");
 
 const verbs = {
   "plans:read": "see planned changes",

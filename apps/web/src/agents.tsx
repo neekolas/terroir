@@ -62,6 +62,7 @@ const tools: Record<string, string> = {
   start_run: "Start run",
   cancel_run: "Cancel run",
   approve_run: "Approve run",
+  events: "Follow run events",
   unknown_tool: "Unknown tool",
 };
 const toggle = (path: string) => (enabled: boolean) => api("/agents" + path, "PUT", { enabled });

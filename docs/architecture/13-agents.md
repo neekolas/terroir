@@ -34,7 +34,7 @@ A person who may approve runs in a workspace can set off more than that run. If 
 
 ## 3. MCP server
 
-The [server](../../apps/control-plane/src/mcp.ts) is one address, `/mcp`. It speaks only the 2026-07-28 revision of the Model Context Protocol, which has no sessions, so nothing about a connection is stored.
+The [server](../../apps/control-plane/src/mcp.ts) is one address, `/mcp`. It speaks only the 2026-07-28 revision of the Model Context Protocol, which has no sessions. Each request stands alone.
 
 ### 3.1 Sign-in
 
@@ -75,6 +75,30 @@ The same record feeds *Recent activity* on the Agents page. The [audit actor](..
 
 All agents of one person share a rate limit.
 
-## 4. Events and webhooks (future)
+## 4. Events
 
-This part is not implemented. The server will tell connected agents when a run is created, waits for approval, fails or completes, and when a workspace drifts. It will also send these events to webhooks on public hosts that an admin has listed.
+An agent can [follow runs](../../apps/control-plane/src/mcp/events.ts) instead of asking again and again. The server implements the Events extension of the protocol, with an open connection and with polling.
+
+| Event | When |
+| --- | --- |
+| `run.created` | A run was started |
+| `run.needs_approval` | A plan waits for a decision |
+| `run.failed` | A plan or an apply failed |
+| `run.completed` | A run was applied, had nothing to change, or was canceled or discarded, or a plan-only run finished |
+| `workspace.drift_detected` | A drift check found changes. The run in the event is that check. |
+
+An event holds the run ID and the workspace ID, nothing else. The agent reads the rest with `get_run`, under its current rights. It can limit a subscription to one workspace and leave out runs that never apply.
+
+The [audit actor](../../apps/control-plane/src/events.ts) writes an event in the same transaction as the audit entry behind it, and keeps it for at least seven days. The cursor of an agent is a number in the audit log. After a pause the agent continues from its cursor. If events that it could see are already gone, the answer says so. The same event can arrive twice, always with the same ID.
+
+[One function](../../apps/control-plane/src/mcp/feed.ts) decides which events an agent gets. It reads the events first and then the switches, the person's rights and the policy, so nothing is sent that was taken away in between. A hidden workspace is refused like a missing one. The size of an answer depends only on events that the agent may see. The cursor grows with every audit entry, so an agent can tell that something else happened in the organization, but not what. On an open connection it moves only with an event for the agent, because the connection looks right after each run event and would show its time.
+
+A subscription to all workspaces leaves out the events that the agent may not see at that moment. If a rule or a right returns, an agent cannot count on getting them later. Access from an identity provider group is different, because it ends with every browser sign-in and usually returns the next day. While it is missing, a subscription is refused with a message that says so, and the agent continues from its cursor afterwards. Only one that names a workspace that the agent still sees goes on.
+
+An open connection waits on [OrgHubDO](../../apps/control-plane/src/events.ts), which only signals that run events may exist. The connection also looks once a minute, so a lost signal causes a delay but no loss. When agents are turned off, the hub closes the connection at once. Otherwise it ends after an hour or just before the sign-in expires, and the client connects again. It also ends after 400 checks, because one request may query D1 only 1,000 times. Many events at once cause one check a second. One person's agents can hold 50 connections. A client that disappears frees its place with the next heartbeat, within 30 seconds.
+
+A followed event is recorded like a tool call, with its type and the chosen workspace but not each run. A refusal is recorded too, except for an unknown event type or invalid input. An idle connection adds no records.
+
+## 5. Webhooks (future)
+
+This part is not implemented. The server will also send these events to webhooks on public hosts that an admin has listed.

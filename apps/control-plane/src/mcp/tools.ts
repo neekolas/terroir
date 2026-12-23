@@ -15,6 +15,7 @@ import {
   settingsUrl,
   summary,
   unseen,
+  workspaceId,
   workspaceUrl,
   type Answer,
   type PhaseAttributes,
@@ -42,7 +43,7 @@ export type Follow = (
 
 const runIdFormat = /^run-[A-Za-z0-9]{16,64}$/;
 const runId = z.string().regex(runIdFormat, "Expected a run ID, such as run-CZcmD7eagjhyX0vN");
-const workspaceName = z.string().min(1).max(256).describe("Name of the workspace");
+export const workspaceName = z.string().min(1).max(256).describe("Name of the workspace");
 const pageCursor = z
   .string()
   .regex(/^[1-9]\d{0,5}$/, "Expected next_cursor from the answer before")
@@ -163,10 +164,7 @@ export function registerTools(server: McpServer, s: Session, follow: Follow) {
   }
 
   async function findWorkspace(name: string, target: Target) {
-    const id = await db
-      .prepare("SELECT id FROM workspaces WHERE name=?")
-      .bind(name)
-      .first<string>("id");
+    const id = await workspaceId(env, name);
     if (!id || !visible.workspaceIds.has(id))
       throw new ApiError(id ? 403 : 404, unseen(s, "Workspace"));
     target.id = target.workspaceId = id;
