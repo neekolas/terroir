@@ -36,6 +36,10 @@ export const liveToken =
   "SELECT * FROM api_tokens WHERE id=? AND (expires IS NULL OR expires>unixepoch())";
 export const activeUserQuery =
   "SELECT * FROM users WHERE id=? AND disabled=0 AND subject IS NOT NULL";
+// An agent acts only while the organization, the person and the admins all allow it.
+export const liveAgent = `SELECT u.* FROM (${activeUserQuery}) u
+  JOIN organization_settings s ON s.agents_enabled=1
+  WHERE NOT EXISTS (SELECT 1 FROM agent_access a WHERE a.user_id=u.id AND (a.off OR a.blocked))`;
 const issueBearer = (expiry = "?") =>
   `INSERT INTO api_tokens(id,hash,kind,subject,expires,description,metadata) SELECT ?,?,?,?,${expiry},?,?`;
 // Use the same UTC clock as created. SQLite, like Go's AddDate, rolls Feb 29

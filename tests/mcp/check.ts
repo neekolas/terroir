@@ -1,0 +1,354 @@
+// Owner: agents. Run with pnpm integration node tests/mcp/check.ts
+// The official client uses the MCP server against real Terraform runs.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { TasksClientExtension } from "@modelcontextprotocol/client/ext/tasks";
+
+const {
+  APP_ORIGIN: origin,
+  TERROIR_TOKEN: token,
+  TERROIR_ACCESS_JWT: consoleJwt,
+  TERROIR_AGENT_JWT: agentJwt,
+  TERROIR_ORG: org,
+  TERROIR_TMP: tmp,
+} = process.env as Record<string, string>;
+assert.equal(new URL(origin).hostname, "127.0.0.1");
+
+// Answers of the server under test. The assertions below are their schema.
+// oxlint-disable-next-line typescript/no-explicit-any
+type Json = Record<string, any>;
+async function request(path: string, init: RequestInit, status = 200): Promise<Json> {
+  const response = await fetch(origin + path, init);
+  const text = await response.text();
+  assert.equal(response.status, status, path + " " + text.slice(0, 300));
+  return text ? JSON.parse(text) : {};
+}
+const api = (path: string, body?: unknown) =>
+  request(
+    "/api/v2/" + path,
+    {
+      method: body ? "POST" : "GET",
+      headers: {
+        Authorization: "Bearer " + token,
+        "Content-Type": "application/vnd.api+json",
+      },
+      body: JSON.stringify(body),
+    },
+    body ? 201 : 200,
+  );
+const dashboard = (path: string, method = "GET", body?: unknown, status = body ? 204 : 200) =>
+  request(
+    "/api/internal/" + path,
+    {
+      method,
+      headers: {
+        Origin: origin,
+        "Cf-Access-Jwt-Assertion": consoleJwt,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+    },
+    status,
+  );
+
+const organization = "organizations/" + org;
+async function project(name: string): Promise<string> {
+  const data = { type: "projects", attributes: { name } };
+  return (await api(organization + "/projects", { data })).data.id;
+}
+async function workspace(name: string, projectId: string): Promise<string> {
+  const data = {
+    type: "workspaces",
+    attributes: { name, "execution-mode": "remote", "auto-apply": true },
+    relationships: { project: { data: { type: "projects", id: projectId } } },
+  };
+  return (await api(organization + "/workspaces", { data })).data.id;
+}
+async function configure(id: string, terraform: string) {
+  const folder = mkdtempSync(join(tmp, "configuration-"));
+  const archive = folder + ".tar.gz";
+  writeFileSync(join(folder, "main.tf"), terraform);
+  execFileSync("tar", ["-czf", archive, "-C", folder, "."]);
+  const { data } = await api(`workspaces/${id}/configuration-versions`, {
+    data: { type: "configuration-versions", attributes: { "auto-queue-runs": false } },
+  });
+  const url = new URL(data.attributes["upload-url"]);
+  assert.equal(url.origin, origin);
+  await request(url.pathname, { method: "PUT", body: readFileSync(archive) });
+}
+
+const answers: string[] = [];
+async function connect(jwt = agentJwt, version = "2026-07-28", followRuns = true) {
+  const tasks = new TasksClientExtension();
+  const client = new Client(
+    { name: "check", title: "Check\u202e agent", version: "1.0" },
+    {
+      versionNegotiation: { mode: { pin: version } },
+      ...(followRuns && { extensions: [tasks] }),
+    },
+  );
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL(origin + "/mcp"), {
+      requestInit: { headers: { "Cf-Access-Jwt-Assertion": jwt } },
+    }),
+  );
+  function read(answer: Json) {
+    answers.push(JSON.stringify(answer));
+    const [first, second] = answer.content.map((part: Json) => part.text);
+    const value: Json = first.startsWith("{") ? JSON.parse(first) : { error: first };
+    return { value, text: second as string | undefined, failed: !!answer.isError };
+  }
+  async function call(name: string, args: Json = {}) {
+    return read((await client.callTool({ name, arguments: args })) as Json);
+  }
+  async function refused(name: string, args: Json, error: RegExp) {
+    const { value, failed } = await call(name, args);
+    assert(failed, name + " " + JSON.stringify(value));
+    assert.match(value.error, error);
+  }
+  async function start(name: string, args: Json): Promise<string> {
+    const outcome = (await tasks.callTool({ name, arguments: args })) as Json;
+    assert.equal(outcome.kind, "task", JSON.stringify(outcome));
+    assert.equal(outcome.task.status, "working");
+    return outcome.task.taskId;
+  }
+  async function follow(taskId: string) {
+    for (;;) {
+      const task = (await tasks.get(taskId)) as Json;
+      if (task.status === "completed") return read(task.result);
+      assert.equal(task.status, "working");
+      await sleep(300);
+    }
+  }
+  const names = async () => (await client.listTools()).tools.map((tool) => tool.name);
+  return { client, tasks, call, refused, start, follow, names };
+}
+const rejected = (promise: Promise<unknown>, reason: RegExp) =>
+  assert.rejects(promise, (e: Error & { data?: { text?: string } }) => {
+    assert.match(e.message + " " + e.data?.text, reason);
+    return true;
+  });
+
+const staging = await project("staging");
+const production = await project("production");
+const web = await workspace("web", staging);
+const jobs = await workspace("jobs", staging);
+const db = await workspace("db", production);
+const variable = (key: string, value: string, sensitive: boolean) =>
+  api(`workspaces/${web}/vars`, {
+    data: { type: "vars", attributes: { key, value, sensitive, category: "terraform" } },
+  });
+await variable("plain", "plain-value", false);
+await variable("secret", "secret-value", true);
+const webConfiguration = (value: string) => `
+variable "plain" { type = string }
+variable "secret" {
+  type      = string
+  sensitive = true
+}
+resource "terraform_data" "x" { input = "${value}" }
+resource "terraform_data" "each" {
+  for_each = toset(["instance-key"])
+  input    = var.secret
+}
+output "x" { value = terraform_data.x.output }
+`;
+await configure(web, webConfiguration("planned-value"));
+await configure(jobs, 'resource "terraform_data" "x" { input = file("missing.txt") }\n');
+await configure(db, 'resource "terraform_data" "x" {}\n');
+
+// A sign-in works only at the address it is for.
+const signedIn = (jwt: string) => ({ headers: { "Cf-Access-Jwt-Assertion": jwt } });
+await rejected(connect(consoleJwt), /401/);
+await request("/api/internal/session", signedIn(agentJwt), 401);
+await request("/api/v2/account/details", signedIn(agentJwt), 401);
+await request("/mcp", { headers: { Authorization: "Bearer " + token } }, 401);
+await request("/mcp", { headers: { ...signedIn(agentJwt).headers, Origin: origin } }, 403);
+
+const turn = (whose: "agents" | "agents/mine", enabled: boolean) =>
+  dashboard(whose, "PUT", { enabled });
+const allow = (target: string, level: string) =>
+  dashboard("agents/rules/" + target, "PUT", { level });
+await rejected(connect(), /turned off.*\/agents/);
+await turn("agents", true);
+await rejected(connect(agentJwt, "2025-11-25"), /version/i);
+
+const agent = await connect();
+const reading = [
+  "list_workspaces",
+  "get_workspace",
+  "list_runs",
+  "get_run",
+  "get_run_changes",
+  "get_run_log",
+];
+assert.deepEqual(await agent.names(), reading);
+const nothing = await agent.call("list_workspaces");
+assert.deepEqual(nothing.value.workspaces, []);
+assert.match(nothing.value.note, /\/agents/);
+
+await allow(staging, "view");
+await agent.refused("get_workspace", { workspace: "db" }, /not found/);
+assert.deepEqual(await agent.names(), reading);
+await allow(staging, "start");
+assert.deepEqual(await agent.names(), [...reading, "start_run", "cancel_run"]);
+await allow(web, "approve");
+assert.deepEqual(await agent.names(), [...reading, "start_run", "cancel_run", "approve_run"]);
+
+// What agents may not see looks as if it did not exist.
+const listed = (await agent.call("list_workspaces", { project: "Staging" })).value;
+assert.deepEqual(
+  listed.workspaces.map((w: Json) => [w.workspace, w.project, w.agents_may]),
+  [
+    ["jobs", "staging", ["view", "start"]],
+    ["web", "staging", ["view", "start", "approve"]],
+  ],
+);
+await agent.refused("list_workspaces", { project: "production" }, /not found/);
+for (const workspace of ["db", "missing"]) {
+  await agent.refused("get_workspace", { workspace }, /^Workspace not found/);
+  await agent.refused("list_runs", { workspace }, /^Workspace not found/);
+  await agent.refused(
+    "start_run",
+    { workspace, type: "plan_only", message: "x" },
+    /^Workspace not found/,
+  );
+}
+const settings = (await agent.call("get_workspace", { workspace: "web" })).value;
+assert.deepEqual(settings.variables, [
+  { name: "plain", category: "terraform", sensitive: false, source: "workspace" },
+  { name: "secret", category: "terraform", sensitive: true, source: "workspace" },
+]);
+
+// The workspace applies on its own, but never what an agent started.
+const webRun = { workspace: "web", type: "plan_and_apply", message: "First run" };
+const planTask = await agent.start("start_run", webRun);
+const [first] = planTask.split(".");
+const planned = await agent.follow(planTask);
+assert(!planned.failed);
+assert.equal(planned.value.status, "planned");
+assert.deepEqual(planned.value.planned, { add: 2, change: 0, destroy: 0 });
+assert.equal(planned.value.approval.agents_may_approve, true);
+assert.equal(planned.value.started_by.agent, "Check agent 1.0");
+const changes = (await agent.call("get_run_changes", { run: first })).value;
+assert.deepEqual(changes.totals, { Create: 3 });
+assert.deepEqual(
+  changes.changes.map((c: Json) => c.resource),
+  ["terraform_data.each[…]", "terraform_data.x", "output.x"],
+);
+
+await agent.refused("approve_run", { run: first }, /comment/);
+await allow(web, "start");
+await rejected(agent.call("approve_run", { run: first, comment: "Fine" }), /not found/);
+await allow(staging, "approve");
+await allow(web, "start");
+const approver = await connect();
+await approver.refused("approve_run", { run: first, comment: "Fine" }, /does not let agents/);
+await approver.refused("cancel_run", { run: first }, /does not let agents/);
+await allow(web, "approve");
+const applied = await agent.follow(
+  await agent.start("approve_run", { run: first, comment: "Read the plan" }),
+);
+assert.equal(applied.value.status, "applied");
+assert.equal(applied.value.decisions[0].by.agent, "Check agent 1.0");
+assert.equal(applied.value.decisions[0].comment, "Read the plan");
+await agent.refused("approve_run", { run: first, comment: "Again" }, /does not wait/);
+await agent.refused("cancel_run", { run: first }, /has ended/);
+
+const log = await agent.call("get_run_log", { run: first, phase: "apply" });
+assert.equal(log.value.log_finished, true);
+assert.match(log.text!, /Apply complete! Resources: 2 added/);
+const search = { run: first, phase: "apply", search: "COMPLETE!" };
+const matches = await agent.call("get_run_log", search);
+assert.equal(matches.value.matches, 1);
+assert.match(matches.text!, /^\d+:Apply complete!/m);
+
+// A failed run is an answer to get_run, and a failure of the call that started it.
+const broken = await agent.follow(
+  await agent.start("start_run", { workspace: "jobs", type: "plan_only", message: "Try" }),
+);
+assert(broken.failed);
+assert.equal(broken.value.failed_phase, "plan");
+assert.equal(broken.value.planned, undefined);
+assert.match(broken.text!, /Error: Invalid function argument[^]*main\.tf line 1/);
+const explained = await agent.call("get_run", { run: broken.value.run });
+assert(!explained.failed);
+assert.equal(explained.text, broken.text);
+await agent.refused("get_run_changes", { run: broken.value.run }, /did not finish/);
+const failures = (await agent.call("list_runs", { workspace: "jobs", status: "errored" })).value;
+assert.deepEqual(
+  failures.runs.map((r: Json) => r.run),
+  [broken.value.run],
+);
+
+// Without the Tasks extension the call returns at once.
+await configure(web, webConfiguration("second-value"));
+const plain = await connect(agentJwt, "2026-07-28", false);
+const second = (await plain.call("start_run", { ...webRun, message: "Second run" })).value.run;
+const changed = await agent.follow(second + ".plan");
+assert.deepEqual(changed.value.planned, { add: 0, change: 1, destroy: 0 });
+assert.deepEqual(changed.value.changed_since_last_apply, {
+  run: first,
+  configuration: true,
+  variables: false,
+});
+await agent.call("cancel_run", { run: second, comment: "Not needed" });
+const discarded = await agent.follow(second + ".apply");
+assert.equal(discarded.value.status, "discarded");
+assert.equal(discarded.value.decisions[0].by.agent, "Check agent 1.0");
+
+// Only a person approves a destroy run.
+const { data: destroy } = await api("runs", {
+  data: {
+    type: "runs",
+    attributes: { "is-destroy": true, "auto-apply": false },
+    relationships: { workspace: { data: { type: "workspaces", id: web } } },
+  },
+});
+assert.equal((await agent.follow(destroy.id + ".plan")).value.approval.agents_may_approve, false);
+await agent.refused("approve_run", { run: destroy.id, comment: "Fine" }, /person/);
+await agent.call("cancel_run", { run: destroy.id });
+
+await agent.refused(
+  "start_run",
+  { ...webRun, targets: ["terraform_data.x"] },
+  /Unrecognized key: "targets"/,
+);
+for (const secret of ["plain-value", "secret-value", "planned-value", "instance-key"])
+  assert(!answers.some((answer) => answer.includes(secret)), secret);
+
+// Turning agents off ends every connection with its next request.
+await turn("agents/mine", false);
+await rejected(agent.call("list_workspaces"), /turned off/);
+await rejected(agent.tasks.get(planTask), /turned off/);
+await turn("agents/mine", true);
+await dashboard("agents/rules/" + staging, "DELETE", undefined, 204);
+await agent.refused("get_run", { run: broken.value.run }, /^Run not found/);
+await assert.rejects(agent.tasks.get(broken.value.run + ".plan"));
+
+const events: Json[] = [];
+for (let next: string | null = ""; next !== null;) {
+  const page = await dashboard("audit" + (next && "?before=" + next));
+  events.push(...page.events);
+  next = page.next;
+}
+const recorded = events.filter(({ details }) => details.agent);
+assert(recorded.every(({ details }) => details.agent === "Check agent 1.0"));
+const record = (action: string, target: string, status?: number) =>
+  assert(
+    recorded.some(
+      (e) => e.action === action && e.target === target && (!status || e.details.status === status),
+    ),
+    JSON.stringify([action, target, status, recorded.map((e) => [e.action, e.target, e.details])]),
+  );
+record("agent.connect", org, 403);
+record("agent.get_workspace", web, 200);
+record("agent.get_workspace", org, 404);
+record("agent.start_run", first, 200);
+record("agent.approve_run", first, 403);
+record("agent.approve_run", first, 200);
+record("agent.get_run_log", first, 200);

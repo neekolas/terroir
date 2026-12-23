@@ -320,6 +320,9 @@ export class RunDO extends DurableObject<Env> {
     if (r.expired) throw new Error("Log expired");
     return this.logs.read(r, phase, offset, limit);
   }
+  logEnd(phase: Phase) {
+    return this.logs.end(phase);
+  }
   private fail(message: string, timedOut = false) {
     const r = this.current();
     if (tryTransition(r, { type: "stop", reason: "errored", now: Date.now() })) {

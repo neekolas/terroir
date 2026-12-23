@@ -46,10 +46,14 @@ export class LogStore {
       key,
     );
   }
+  // The offset after the last stored byte. The text starts at offset 1.
+  end(phase: Phase) {
+    const last = this.last(phase);
+    return last ? last.start + last.size : 1;
+  }
   // Offsets cover the wire stream, including STX at 0 and ETX after the final byte.
   async read(r: RunRecord, phase: Phase, offset: number, limit: number) {
-    const last = this.last(phase);
-    const end = last ? last.start + last.size : 1;
+    const end = this.end(phase);
     const result = new Uint8Array(limit);
     let count = 0;
     if (offset === 0) result[count++] = 2;
@@ -69,8 +73,11 @@ export class LogStore {
           offset + limit,
         )
         .toArray();
-      for (const row of rows) {
-        const bytes = await getObject(this.env, this.env.ARTIFACTS_BUCKET, row.key);
+      const parts = await Promise.all(
+        rows.map((row) => getObject(this.env, this.env.ARTIFACTS_BUCKET, row.key)),
+      );
+      for (const [i, row] of rows.entries()) {
+        const bytes = parts[i];
         if (!bytes || bytes.length !== row.size) throw new Error("Missing log segment");
         const start = offset + count - row.start;
         const part = bytes.subarray(start, start + limit - count);

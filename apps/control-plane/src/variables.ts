@@ -52,7 +52,14 @@ async function parent(c: Ctx, write: boolean) {
 
 // The console polls two lists per workspace. Recheck access on every poll,
 // but only send and audit data when the authorized page actually changes.
-async function variablePage(c: Ctx, scope: string, rows: unknown[], meta: object) {
+async function variablePage(
+  c: Ctx,
+  scope: string,
+  rows: ReturnType<typeof variableResource>[],
+  meta: object,
+) {
+  // Agents see which variables exist, never a value, sensitive or not.
+  if (c.var.principal.kind === "agent") for (const row of rows) row.attributes.value = null;
   const browser = new URL(c.req.url).pathname.startsWith("/api/internal/");
   const tag = browser
     ? '"' +

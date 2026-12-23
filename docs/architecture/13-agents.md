@@ -1,6 +1,6 @@
 # 13 — Agents
 
-An AI agent works through one person and can never do more than that person. Each person has a policy that covers all of their agents. This chapter describes the policy, which exists today, and the [MCP server](#3-mcp-server-future) that will use it.
+An AI agent works through one person and can never do more than that person. Each person has a policy that covers all of their agents. This chapter describes the policy and the [MCP server](#3-mcp-server) that enforces it.
 
 ## 1. Policy
 
@@ -9,7 +9,7 @@ A policy is a list of rules. Each rule names a project or a workspace and one le
 | Level | Agents may |
 | --- | --- |
 | No access | Nothing. Use it to leave one workspace out of a project rule. |
-| View | Read workspaces, variables that are not sensitive, runs and logs |
+| View | Read workspaces, the names of variables, runs, planned changes and logs |
 | Start runs | Also start runs that never apply by themselves, and cancel runs |
 | Approve runs | Also approve a waiting plan |
 
@@ -32,6 +32,44 @@ Removing a member deletes their policy, so a new invitation starts without agent
 
 A person who may approve runs in a workspace can set off more than that run. If a [run trigger](04-workflows-runners-and-streaming.md#6-schedules-drift-and-triggers) starts a run elsewhere that applies automatically, the page warns next to the rule.
 
-## 3. MCP server (future)
+## 3. MCP server
 
-This part is not implemented. The server will use one address, `/mcp`, behind its own Cloudflare Access application with Managed OAuth. It will offer tools to inspect, start and approve runs, and events when runs change. It will read the policy on every call and again just before an approved apply starts. It will leave out variable values, and redacted plans will get their own permission because today they need access to state.
+The [server](../../apps/control-plane/src/mcp.ts) is one address, `/mcp`. It speaks only the 2026-07-28 revision of the Model Context Protocol, which has no sessions, so nothing about a connection is stored.
+
+### 3.1 Sign-in
+
+`/mcp` belongs to its own Cloudflare Access application with Managed OAuth. Cloudflare registers the agent, shows the consent page and keeps the tokens. Terroir gets the same signed assertion as from a browser, with a different audience in `MCP_ACCESS_AUD`. [Each audience](../../apps/control-plane/src/identity/common.ts) works only at its own address. The console refuses the sign-in of an agent, and `/mcp` refuses the one of a browser, a request with an `Origin` header and every Terraform token. Without `MCP_ACCESS_AUD`, or if it equals `ACCESS_AUD`, no agent can connect. The installer does not create this application yet.
+
+An agent's sign-in cannot create a member or refresh their groups. Its person has to sign in with a browser first. Rights that come from identity provider groups end when that browser sign-in ends.
+
+### 3.2 Rights
+
+The principal has the kind `agent` and the ID of its person. Every request reads the three switches, the person's rights and the policy again. The [intersection](../../apps/control-plane/src/identity/authorization.ts) is computed in one place, for all handlers. Just before an approved apply starts, the same check runs once more. Turning agents off does not stop an apply that is running.
+
+Tools call the public API inside the Worker as the agent. A [route list](../../apps/control-plane/src/identity/credentials.ts) limits them to the few paths that they need, so a new API route is out of reach until someone adds it.
+
+These rules hold at every level:
+
+- A run that an agent starts waits for approval, even if the workspace applies automatically.
+- Agents cannot start or approve a destroy run, target single resources or set variables.
+- An approval needs a comment.
+- Agents get the names of variables without values, planned changes without values, and logs as people see them. They get no download links.
+- A workspace that the policy hides looks as if it did not exist. Only the audit log tells the two apart.
+
+### 3.3 Tools and tasks
+
+[Six tools](../../apps/control-plane/src/mcp/tools.ts) read: `list_workspaces`, `get_workspace`, `list_runs`, `get_run`, `get_run_changes` and `get_run_log`. `start_run` and `cancel_run` appear when the policy allows starting runs somewhere, and `approve_run` when it allows approving them. Tools copy named fields from the API into their answers, so a new API field does not reach agents by itself. `get_run` includes the error that Terraform printed and what differs from the last apply.
+
+`start_run` and `approve_run` return a [task](../../apps/control-plane/src/mcp/tasks.ts) if the client supports the Tasks extension, and otherwise the run. A task is a view of one phase of a run and has no storage of its own. It completes when the plan waits for a decision or the run ends. A failed run completes it with an error that includes Terraform's own message. Cancelling a task only ends the wait. `cancel_run` stops Terraform.
+
+Text in logs, errors, messages and names can come from anyone who can change a configuration, and can try to steer an agent. The server marks it as data, but only the policy limits what a misled agent can do.
+
+### 3.4 Records
+
+Every tool call is in the audit log under the person, with the name that the agent gives itself. Nothing is decided by that name. A reading tool returns nothing if its record cannot be written. Equal calls are [counted](../../apps/control-plane/src/events.ts) for a minute instead of stored one by one. Changes also have the usual entry of the API request behind them. A run shows who started and decided it, and through which agent. The public API names only the person.
+
+All agents of one person share a rate limit.
+
+## 4. Events and webhooks (future)
+
+This part is not implemented. The server will tell connected agents when a run is created, waits for approval, fails or completes, and when a workspace drifts. It will also send these events to webhooks on public hosts that an admin has listed.

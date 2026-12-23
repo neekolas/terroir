@@ -1,94 +1,10 @@
 import { useEffect, useState } from "react";
+import { plannedChanges, type PlannedChange } from "@terroir-infra/domain";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { matches, refresh, type Resource } from "./api";
 import { SearchBox, Table } from "./ui";
 
-// The display endpoint uses opaque markers. Compare them for equality and
-// retain only names. Never keep the response or signed URL in component state.
-type Change = {
-  actions: string[];
-  importing?: object;
-  before: Record<string, string> | null;
-  after: Record<string, string> | null;
-  after_unknown: Record<string, boolean>;
-};
-type Item = { address: string; previous_address?: string; change: Change };
-type Display = {
-  plan_format_version: string;
-  resource_changes: Item[];
-  resource_drift: Item[];
-  output_changes: Record<string, Pick<Change, "actions">>;
-};
-type Entry = {
-  name: string;
-  action: string;
-  fields?: string;
-  from?: string;
-  destructive?: boolean;
-};
-
-const actions = new Map([
-  ["no-op", ""],
-  ["read", "Read"],
-  ["create", "Create"],
-  ["update", "Update"],
-  ["delete", "Destroy"],
-  ["forget", "Forget"],
-  ["create,delete", "Replace · create first"],
-  ["delete,create", "Replace · destroy first"],
-  ["create,forget", "Create then forget"],
-  ["forget,create", "Forget then create"],
-]);
-function action(change: Pick<Change, "actions">) {
-  const label = actions.get(change.actions.join(","));
-  if (label === undefined) throw Error();
-  return label;
-}
-
-// Quoted instance keys may come from state, including on parent modules.
-export function displayAddress(address: string) {
-  const masked = address.replace(/\["(?:[^"\\]|\\.)*"\]/gu, "[…]");
-  return /^(?:[\p{ID_Continue}.-]|\[(?:…|\d+)\])+$/u.test(masked) ? masked : "Address hidden";
-}
-function identifier(name: string) {
-  if (!/^[\p{ID_Start}_][\p{ID_Continue}-]*$/u.test(name)) throw Error();
-  return name;
-}
-function entries(plan: Display) {
-  if (plan.plan_format_version !== "1.2") throw Error();
-  const rows: Entry[] = [];
-  function resource({ address, previous_address, change }: Item, drift = false) {
-    const from = previous_address && displayAddress(previous_address);
-    const verb = [change.importing && "Import", from && "Move", action(change)]
-      .filter(Boolean)
-      .join(" + ");
-    if (!verb) return;
-    const { before, after, after_unknown: unknown } = change;
-    const fields = Object.keys({ ...before, ...after, ...unknown })
-      .filter((key) => unknown[key] === true || before?.[key] !== after?.[key])
-      .map((key) => identifier(key) + (unknown[key] === true ? "?" : ""))
-      .join(", ");
-    rows.push({
-      name: displayAddress(address),
-      from,
-      action: drift
-        ? change.actions[0] === "delete"
-          ? "Drift · deleted"
-          : "Drift · changed"
-        : verb,
-      destructive: !drift && change.actions.includes("delete"),
-      fields,
-    });
-  }
-  for (const item of plan.resource_changes) resource(item);
-  for (const [name, change] of Object.entries(plan.output_changes)) {
-    const verb = action(change);
-    if (verb) rows.push({ name: "output." + identifier(name), action: verb });
-  }
-  for (const item of plan.resource_drift) resource(item, true);
-  return rows;
-}
-
+// Never keep the response or signed URL in component state.
 const unsupported =
   "This plan can’t be displayed safely here. Review it in Terraform before applying.";
 const unavailable = "The saved plan has expired or is unavailable.";
@@ -122,7 +38,7 @@ async function readPlan(id: string, signal: AbortSignal) {
   )
     return unsupported;
   try {
-    return entries(await response.json());
+    return plannedChanges(await response.json());
   } catch {
     return unsupported;
   }
@@ -130,7 +46,7 @@ async function readPlan(id: string, signal: AbortSignal) {
 
 const pageSize = 8;
 function Changes({ id }: { id: string }) {
-  const [result, set] = useState<Entry[] | string>();
+  const [result, set] = useState<PlannedChange[] | string>();
   const [page, select] = useState(0);
   const [query, change] = useState("");
   useEffect(() => {
@@ -161,7 +77,9 @@ function Changes({ id }: { id: string }) {
       </p>
     );
   const rows = query
-    ? result.filter((r) => matches(query, r.name, r.from, r.action, r.fields))
+    ? result.filter((r) =>
+        matches(query, r.address, r.movedFrom, r.action, r.attributes.join(", ")),
+      )
     : result;
   const start = page * pageSize;
   return (
@@ -196,14 +114,14 @@ function Changes({ id }: { id: string }) {
           {rows.slice(start, start + pageSize).map((entry, index) => (
             <tr key={index}>
               <td>
-                <code className="strong">{entry.name}</code>
-                {entry.from && <code className="sub">From {entry.from}</code>}
+                <code className="strong">{entry.address}</code>
+                {entry.movedFrom && <code className="sub">From {entry.movedFrom}</code>}
               </td>
               <td>
                 <strong className={entry.destructive ? "bad" : undefined}>{entry.action}</strong>
               </td>
               <td>
-                <code>{entry.fields || "—"}</code>
+                <code>{entry.attributes.join(", ") || "—"}</code>
               </td>
             </tr>
           ))}

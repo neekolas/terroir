@@ -25,6 +25,11 @@ export function limitAddress(c: Ctx) {
   return limit(c, c.env.TOKEN_LIMIT, network(c.req.header("CF-Connecting-IP") ?? "unknown"));
 }
 
+// Counts all agents of one person together.
+export function limitAgents(c: Ctx, person: string) {
+  return limit(c, c.env.MCP_LIMIT, person);
+}
+
 export function limitRuns(c: Ctx) {
   return limit(c, c.env.RUN_LIMIT, c.var.principal.id);
 }

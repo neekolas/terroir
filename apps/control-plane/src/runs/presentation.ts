@@ -3,6 +3,7 @@ import type { Phase } from "@terroir-infra/runner-port";
 import { workspaceResource } from "../directory";
 import { organization } from "../directory/resources";
 import { permissions } from "../identity";
+import type { Admission } from "../identity/credentials";
 import { workspace, fail, json, type Ctx, type Env, type Principal, type Row } from "../platform";
 import { signedUrl } from "../signed";
 import { configurationResource } from "./configuration";
@@ -17,6 +18,31 @@ import {
 } from "./model";
 
 const ref = (type: string, id: string) => ({ type, id });
+// An agent acts for a person. Stock clients only ever see that person.
+const personal = (p?: Principal) => p?.kind === "user" || p?.kind === "agent";
+const userRef = (p?: Principal) => (p && personal(p) ? ref("users", p.id) : null);
+const who = ({ name, kind, agent }: Principal) => ({
+  name,
+  agent: kind === "agent" ? agent : undefined,
+});
+function history(r: RunRecord) {
+  const { claims } = (r.creator as Partial<{ admission: Admission }>).admission ?? {};
+  return {
+    "started-by": who(r.creator),
+    decisions: (r.decisions ?? []).map(({ actor, action, reason }) => ({
+      action,
+      by: who(actor),
+      comment: reason,
+    })),
+    github: claims && {
+      repository: claims.repository,
+      commit: claims.sha,
+      ref: claims.ref,
+      workflow: claims.workflow_ref,
+      run: claims.run_id,
+    },
+  };
+}
 export const phaseId = (r: RunRecord, phase: Phase) =>
   (phase === "plan" ? "plan-" : "apply-") + r.id.slice(4);
 export function toRunId(phase: Phase, identifier: string) {
@@ -59,7 +85,7 @@ export async function resource(
       "decision-deadline": pending ? new Date(r.decisionDeadline!).toISOString() : undefined,
       "drifted-resource-count": r.plan.result?.driftedResourceCount ?? 0,
       "drifted-resources":
-        rights.has("state:read") && p.kind !== "ci" ? r.plan.result?.driftedResources : undefined,
+        rights.has("plans:read") && p.kind !== "ci" ? r.plan.result?.driftedResources : undefined,
       "created-at": r.createdAt,
       "has-changes": !!r.plan.result?.hasChanges,
       "logs-incomplete": !!(r.plan.result?.logsIncomplete || r.apply.result?.logsIncomplete),
@@ -90,8 +116,11 @@ export async function resource(
           : r.recovery
             ? { ...r.recovery, reconciled: !r.recovery.retryId }
             : null,
+      // Not part of the public API.
+      ...((p.kind === "agent" || (p.kind === "user" && !p.tokenId)) && history(r)),
       permissions: {
-        "can-apply": canApprove && r.installation !== "verify",
+        "can-apply":
+          canApprove && r.installation !== "verify" && !(p.kind === "agent" && r.options.isDestroy),
         "can-delegate-token-management":
           r.bootstrap && !r.installation && canApprove && rights.has("tokens"),
         "can-recover":
@@ -113,10 +142,8 @@ export async function resource(
       "configuration-version": { data: ref("configuration-versions", r.config.id) },
       plan: { data: ref("plans", phaseId(r, "plan")) },
       apply: { data: r.planOnly ? null : ref("applies", phaseId(r, "apply")) },
-      "created-by": { data: r.creator.kind === "user" ? ref("users", r.creator.id) : null },
-      "confirmed-by": {
-        data: r.confirmedBy?.kind === "user" ? ref("users", r.confirmedBy.id) : null,
-      },
+      "created-by": { data: userRef(r.creator) },
+      "confirmed-by": { data: userRef(r.confirmedBy) },
       "policy-checks": { data: [] },
       "task-stages": { data: [] },
       "run-events": { data: [] },
@@ -145,7 +172,7 @@ export async function phaseData(env: Env, r: RunRecord, p: Principal, phase: Pha
       ? Math.max(180, receipt.timeoutMinutes + 60)
       : 180;
   const log =
-    p.kind !== "ci" && !r.expired
+    p.kind !== "ci" && p.kind !== "agent" && !r.expired
       ? await signedUrl(env, "GET", "/logs/" + r.id + "/" + phase, p, minutes * 60)
       : undefined;
   return {
@@ -217,7 +244,7 @@ export async function present(
         allowed.set(r.workspaceId, permissions(c.env, p, r.workspaceId));
       const root = await resource(c.env, r, p, await allowed.get(r.workspaceId));
       root.attributes.status = clientStatus(c, r);
-      if (wants("created-by") && r.creator.kind === "user")
+      if (wants("created-by") && personal(r.creator))
         included.set(r.creator.id, {
           type: "users",
           id: r.creator.id,

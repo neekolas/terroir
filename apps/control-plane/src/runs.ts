@@ -1,14 +1,12 @@
-import { getObject, openSecret, openStreamedObject } from "./artifacts";
-import { audit } from "./events";
+import { openSecret } from "./artifacts";
 import { requirePermission } from "./identity";
 import { limitRuns } from "./limits";
 import { fail, json, run, workspace, type App, type Ctx, type Row } from "./platform";
 import { upgradeForRequest } from "./state/gate";
-import { publishedPlan, runner } from "./runner";
+import { runner } from "./runner";
 import { signedUrl, verifySigned } from "./signed";
 import { defaultConfiguration, prepareRun, startRun } from "./runs/admission";
 import { registerConfiguration } from "./runs/configuration";
-import { planDisplay } from "./runs/display";
 import { checkPins } from "./runs/dispatch";
 import {
   acceptsCaller,
@@ -22,6 +20,7 @@ import {
 } from "./runs/model";
 import { listRuns, runQueue } from "./runs/list";
 import { pagination } from "./runs/paging";
+import { readPlan } from "./runs/plan";
 import { phaseResource, present, toRunId } from "./runs/presentation";
 
 export { RunDO, RunWorkflow } from "./runs/actor";
@@ -35,6 +34,10 @@ export {
   recordExpiry,
 } from "./runs/model";
 export { runResource, phaseResource } from "./runs/presentation";
+export { readPlan } from "./runs/plan";
+export { changedInputs } from "./runs/baseline";
+export { failureText, readLogText, searchLog } from "./runs/log-text";
+export { getRun, terminal } from "./runs/model";
 
 async function retry(c: Ctx, r: RunRecord) {
   const recovery = r.recovery;
@@ -208,6 +211,10 @@ export function registerRuns(app: App) {
     let ok;
     if (action === "apply" || action === "discard") {
       await requirePermission(c, r.bootstrap ? "owner" : "apply", r.workspaceId);
+      if (action === "apply" && p.kind === "agent") {
+        if (r.options.isDestroy) fail(403, "Only a person can approve a destroy run.");
+        if (!reason) fail(422, "An approval comment is required.");
+      }
       if (r.bootstrap && p.kind !== "user") fail(403, "Owner approval required");
       if (action === "apply") {
         const upgrade = await upgradeForRequest(c);
@@ -275,9 +282,10 @@ export function registerRuns(app: App) {
     });
   });
   for (const representation of ["json-output", "json-output-redacted"] as const) {
+    const redacted = representation === "json-output-redacted";
     app.get(`/api/v2/plans/:id/${representation}`, async (c) => {
       const r = await getRun(c.env, toRunId("plan", c.req.param("id")));
-      await requirePermission(c, "state:read", r.workspaceId);
+      await requirePermission(c, redacted ? "plans:read" : "state:read", r.workspaceId);
       if (!r.plan.result?.savedPlan || r.expired) fail(404, "Plan unavailable");
       c.header("cache-control", "no-store");
       return c.redirect(
@@ -291,25 +299,9 @@ export function registerRuns(app: App) {
       );
     });
     app.get(`/signed/:sig/plans/:id/${representation}`, async (c) => {
-      const p = await verifySigned(c);
-      const r = await getRun(c.env, toRunId("plan", c.req.param("id")));
-      await authorize(c.env, p, "state:read", r.workspaceId);
-      const result = r.plan.result;
-      if (!result?.savedPlan || r.expired) fail(404, "Plan unavailable");
-      const key = publishedPlan(r, result.savedPlan).planJsonKey;
-      await audit(c.env, p, "plan.download", r.id, { workspaceId: r.workspaceId });
-      let body: Uint8Array<ArrayBuffer> | string;
-      if (representation === "json-output-redacted") {
-        const object = await openStreamedObject(c.env, c.env.ARTIFACTS_BUCKET, key);
-        if (!object) fail(404, "Plan unavailable");
-        body = await planDisplay(object.body, result.hasChanges);
-      } else {
-        body =
-          (await getObject(c.env, c.env.ARTIFACTS_BUCKET, key)) ?? fail(404, "Plan unavailable");
-      }
-      // Recheck the grant and retention after storage and rendering work.
-      if ((await getRun(c.env, r.id)).expired) fail(404, "Plan unavailable");
-      await authorize(c.env, await verifySigned(c), "state:read", r.workspaceId);
+      const body = await readPlan(c.env, toRunId("plan", c.req.param("id")), redacted, () =>
+        verifySigned(c),
+      );
       return new Response(body, {
         headers: { "cache-control": "no-store", "content-type": "application/json" },
       });

@@ -91,7 +91,9 @@ export function list<T>(c: Ctx, items: T[], include?: (data: T[]) => unknown[] |
 }
 const jwks = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
 export const githubIssuer = "https://token.actions.githubusercontent.com";
-export async function verify(env: Env, jwt: string, github = false) {
+// Each source has its own audience, so a sign-in for one is refused by the others.
+export async function verify(env: Env, jwt: string, source: "console" | "mcp" | "github") {
+  const github = source === "github";
   const local = ["localhost", "127.0.0.1", "[::1]"].includes(new URL(env.APP_ORIGIN).hostname);
   const accessDomain = env.ACCESS_TEAM_DOMAIN;
   const team =
@@ -101,7 +103,11 @@ export async function verify(env: Env, jwt: string, github = false) {
         ? "https://" + accessDomain
         : null;
   const issuer = github ? githubIssuer : team;
-  const audience = github ? env.APP_ORIGIN : env.ACCESS_AUD;
+  const audience = {
+    console: env.ACCESS_AUD,
+    mcp: env.MCP_ACCESS_AUD === env.ACCESS_AUD ? undefined : env.MCP_ACCESS_AUD,
+    github: env.APP_ORIGIN,
+  }[source];
   if (!issuer || !audience || jwt.length > 32768) return null;
   const testUrl = (env as Env & { GITHUB_OIDC_JWKS_URL?: string }).GITHUB_OIDC_JWKS_URL;
   const url = github

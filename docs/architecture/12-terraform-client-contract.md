@@ -37,7 +37,7 @@ The [capacity response](https://github.com/hashicorp/go-tfe/blob/v1.112.0/organi
 
 ### Showing a saved remote plan
 
-[Terraform 1.17.3](https://github.com/hashicorp/terraform/blob/v1.17.3/internal/cloud/backend_show.go#L60-L66) requests `plans/:id/json-output` for `show -json` and `plans/:id/json-output-redacted` for plain `show`. Both require `state:read` at the redirect and at download. The signed path binds the representation. Treat raw JSON as secret and use `show -json` only in a protected environment.
+[Terraform 1.17.3](https://github.com/hashicorp/terraform/blob/v1.17.3/internal/cloud/backend_show.go#L60-L66) requests `plans/:id/json-output` for `show -json` and `plans/:id/json-output-redacted` for plain `show`. The first requires `state:read` and the second `plans:read`, at the redirect and at download. Every team grant that includes one includes the other. Only [agents](13-agents.md) can have `plans:read` alone. The signed path binds the representation. Treat raw JSON as secret and use `show -json` only in a protected environment.
 
 Terroir streams the encrypted plan into [Terraform’s display format](https://github.com/hashicorp/terraform/blob/v1.17.3/internal/command/jsonformat/plan.go#L30-L53). It keeps actions, counts, public addresses and top-level attribute names. It masks even nonsensitive values and hides nested keys and import IDs. Keep secrets out of names and instance keys.
 

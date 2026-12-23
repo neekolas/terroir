@@ -25,6 +25,8 @@ export type Session = {
 export function sessionKey({ organization, principal }: Session) {
   return JSON.stringify([organization, principal.id, principal.owner, principal.orgRole]);
 }
+// Who acted, and the name of the agent that acted for them.
+export type Actor = { name: string; agent?: string };
 export type Resource = {
   id: string;
   type: string;
@@ -72,6 +74,8 @@ export type Resource = {
     "is-destroy"?: boolean;
     "approval-required-comment"?: boolean;
     "decision-deadline"?: string;
+    "started-by"?: Actor;
+    decisions?: { action: string; by: Actor; comment?: string }[];
     "drifted-resource-count"?: number;
     "drifted-resources"?: { address: string; type: string; actions: string[] }[];
     recovery?: {

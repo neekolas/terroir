@@ -16,6 +16,7 @@ import { registerEvents, beginMutation, finishMutation, audit } from "./events";
 import { maintenanceEnabled, registerMaintenance } from "./maintenance";
 import { gate, activeUpgrade, type Upgrade } from "./state/gate";
 import { registerAutomation, tick } from "./automation";
+import { registerMcp } from "./mcp";
 
 export { ProjectDO } from "./directory";
 export { WorkspaceDO } from "./state";
@@ -52,7 +53,7 @@ app.notFound(async (c) => {
   if (
     !c.env.ASSETS ||
     !["GET", "HEAD"].includes(c.req.method) ||
-    /^\/(api|internal|signed|oauth|ws|\.well-known)(\/|$)/.test(c.req.path)
+    /^\/(api|internal|signed|oauth|ws|mcp|\.well-known)(\/|$)/.test(c.req.path)
   )
     return errorResponse(404, "Not found");
   if ((await gate(c.env)).active_upgrade)
@@ -88,6 +89,8 @@ app.get("/api/v2/ping", (c) =>
 async function paused(c: Ctx) {
   const path = c.req.path;
   if (path.startsWith("/internal/") || path.startsWith("/oauth/")) return false;
+  // An agent can still read. Its changes arrive here again as API requests.
+  if (path === "/mcp") return false;
   const row = await gate(c.env);
   if (!row.enabled) return false;
   const upgrade = activeUpgrade(c.env, row);
@@ -213,6 +216,7 @@ registerGateway(app);
 registerEvents(app);
 registerAutomation(app);
 registerMaintenance(app);
+registerMcp(app);
 
 function stateUpload(method: string, path: string) {
   // A workspace can itself be named "state-versions". Only the actual
@@ -252,7 +256,10 @@ export default {
     );
     // Never hold a directory or permission snapshot while a client is still
     // sending its mutation. Streaming transfers check authority at commit.
-    if (url.pathname.startsWith("/api/") && !stateUpload(request.method, url.pathname)) {
+    if (
+      url.pathname === "/mcp" ||
+      (url.pathname.startsWith("/api/") && !stateUpload(request.method, url.pathname))
+    ) {
       let buffered;
       try {
         buffered = await new Response(body).arrayBuffer();

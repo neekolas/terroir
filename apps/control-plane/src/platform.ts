@@ -11,13 +11,15 @@ export interface Principal {
   id: string;
   name: string;
   email?: string;
-  kind: "user" | "team" | "organization" | "ci" | "boot" | "management" | "executor";
+  kind: "user" | "team" | "organization" | "ci" | "boot" | "management" | "executor" | "agent";
   owner: boolean;
   orgRole?: "owner" | "admin" | "member";
   tokenId?: string;
   workspaceId?: string;
   scope?: string;
   manageTokens?: boolean;
+  // What an agent calls itself. It can claim any name, so never decide by it.
+  agent?: string;
 }
 export interface Env {
   ASSETS?: Fetcher;
@@ -46,6 +48,8 @@ export interface Env {
   ORG_NAME: string;
   ACCESS_TEAM_DOMAIN: string;
   ACCESS_AUD: string;
+  // The Access application for /mcp. Agents cannot connect without it.
+  MCP_ACCESS_AUD?: string;
   OWNER_EMAIL: string;
   BOOTSTRAP_TOKEN_HASH?: string;
   WORKSPACES: DurableObjectNamespace<WorkspaceDO>;
@@ -57,6 +61,7 @@ export interface Env {
   AUDIT: DurableObjectNamespace<AuditSinkDO>;
   TOKEN_LIMIT: RateLimit;
   RUN_LIMIT: RateLimit;
+  MCP_LIMIT: RateLimit;
   RUN_WORKFLOW: Workflow<Parameters<RunWorkflow["run"]>[0]["payload"]>;
 }
 export type AppEnv = {

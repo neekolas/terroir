@@ -1,6 +1,7 @@
 export type Capability =
   | "read"
   | "runs:read"
+  | "plans:read"
   | "plan"
   | "queue"
   | "apply"
@@ -29,6 +30,7 @@ type Attributes = Record<string, unknown>;
 export const admin: Capability[] = [
   "read",
   "runs:read",
+  "plans:read",
   "plan",
   "queue",
   "apply",
@@ -68,7 +70,7 @@ export type AgentLevel = (typeof agentLevels)[number];
 export function agentPermissions(level: AgentLevel): Capability[] {
   const permitted: Capability[] = [];
   if (level === "none") return permitted;
-  permitted.push("read", "runs:read", "variables:read");
+  permitted.push("read", "runs:read", "plans:read", "variables:read");
   if (level !== "view") permitted.push("plan", "queue");
   if (level === "approve") permitted.push("apply");
   return permitted;
@@ -125,7 +127,9 @@ export function grantPermissions(grant: Attributes, projectOnly: boolean): Capab
   if (variables === "read" || variables === "write") result.push("variables:read");
   if (variables === "write") result.push("variables");
   if (state === "read" || state === "write" || state === "read-outputs") result.push("outputs");
-  if (state === "read" || state === "write") result.push("state:read");
+  // A redacted plan shows what changes, never a value. People see it with the
+  // state. It is separate so that an agent can have it without the state.
+  if (state === "read" || state === "write") result.push("state:read", "plans:read");
   if (state === "write") result.push("state:write");
   if (w["workspace-locking"] === true || w.locking === true) result.push("lock");
   if (access === "maintain") result.push("settings");

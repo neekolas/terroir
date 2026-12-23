@@ -571,6 +571,9 @@ export function Audit({ github }: { github?: Rule[] }) {
                         <td>{when(row.at)}</td>
                         <td>
                           {typeof row.actor === "string" ? row.actor : JSON.stringify(row.actor)}
+                          {typeof row.details?.agent === "string" && (
+                            <code className="sub">Through an agent ({row.details.agent})</code>
+                          )}
                         </td>
                         <td>
                           <code>{row.action}</code>
