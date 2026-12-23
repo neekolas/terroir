@@ -36,7 +36,8 @@ export type RunAttributes = {
   "drifted-resource-count": number;
   "drifted-resources"?: { address: string; actions: string[] }[];
   "logs-incomplete": boolean;
-  recovery: { reconciled?: boolean } | null;
+  recovery: { reconciled?: boolean; retryId?: string } | null;
+  "run-variables"?: true;
   permissions: { "can-apply": boolean };
   actions: { "is-cancelable": boolean; "is-discardable": boolean; "is-confirmable": boolean };
 };
@@ -152,15 +153,20 @@ async function approval(s: Session, { run, workspaceId }: FoundRun) {
 // The error with the lines that Terraform printed about it.
 async function failure(s: Session, { id, run, apply }: FoundRun) {
   if (run.status !== "errored") return;
-  const phase = apply?.["status-timestamps"]["started-at"] ? "apply" : "plan";
+  const phase = run["status-timestamps"]["confirmed-at"] ? "apply" : "plan";
+  if (phase === "apply" && !apply?.["status-timestamps"]["started-at"])
+    return { phase, note: "The run was approved, but the apply never started." };
   try {
     return { phase, text: await failureText(s.env, s.agent, id, phase) };
   } catch (e) {
-    if (e instanceof ApiError && e.status === 410) return { phase, note: e.message };
-    throw e;
+    const known = e instanceof ApiError;
+    if (known && ![410, 503].includes(e.status)) throw e;
+    if (!known) console.error("Agent could not read a log", (e as Error).name);
+    return { phase, note: known ? e.message : "The log is unavailable. Try again." };
   }
 }
 
+const addresses = (list?: string[]) => (list?.length ? list.map(displayAddress) : undefined);
 const failed = new Set<string>(["errored", "canceled", "force_canceled", "discarded"]);
 
 export async function describeRun(s: Session, found: FoundRun): Promise<Answer> {
@@ -168,7 +174,11 @@ export async function describeRun(s: Session, found: FoundRun): Promise<Answer> 
   const [waiting, error, since] = await Promise.all([
     approval(s, found),
     failure(s, found),
-    changedInputs(s.env, s.agent, id),
+    changedInputs(s.env, s.agent, id).catch((e) => {
+      if (e instanceof ApiError) throw e;
+      console.error("Agent could not compare a run", (e as Error).name);
+      return null;
+    }),
   ]);
   const drifted = run["drifted-resources"];
   return {
@@ -180,8 +190,10 @@ export async function describeRun(s: Session, found: FoundRun): Promise<Answer> 
       destroy: run["is-destroy"] || undefined,
       refresh_only: run["refresh-only"] || undefined,
       applies_automatically: run["auto-apply"] || undefined,
-      targets: run["target-addrs"]?.length ? run["target-addrs"] : undefined,
-      replaces: run["replace-addrs"]?.length ? run["replace-addrs"] : undefined,
+      targets: addresses(run["target-addrs"]),
+      replaces: addresses(run["replace-addrs"]),
+      // The run has its own values for some variables. They are never shown.
+      has_run_variables: run["run-variables"],
       terraform_version: run["terraform-version"],
       timeline: Object.fromEntries(
         Object.entries(run["status-timestamps"])
@@ -203,7 +215,7 @@ export async function describeRun(s: Session, found: FoundRun): Promise<Answer> 
       log: error?.note,
       log_incomplete: run["logs-incomplete"] || undefined,
       outcome_unknown:
-        run.recovery && !run.recovery.reconciled
+        run.recovery && !run.recovery.reconciled && !run.recovery.retryId
           ? "The apply may have changed something that the state does not show. A person has to check this in Terroir before the next run that can apply."
           : undefined,
       // Shows what is new since the workspace was last applied.

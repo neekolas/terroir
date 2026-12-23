@@ -29,6 +29,7 @@ function history(r: RunRecord) {
   const { claims } = (r.creator as Partial<{ admission: Admission }>).admission ?? {};
   return {
     "started-by": who(r.creator),
+    "run-variables": r.sealedVariables ? true : undefined,
     decisions: (r.decisions ?? []).map(({ actor, action, reason }) => ({
       action,
       by: who(actor),

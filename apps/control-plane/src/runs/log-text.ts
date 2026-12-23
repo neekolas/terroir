@@ -7,6 +7,7 @@ const answer = 24 * 1024;
 const failureWindow = 64 * 1024;
 const longestLine = 2000;
 const block = 256 * 1024;
+const searchMs = 10_000;
 const searchBlocks = 64;
 const maxMatches = 50;
 
@@ -128,8 +129,16 @@ export function searchLog(
     }
     let full = false;
     let reads = 0;
+    // A log can have a stored part for each line, so its size does not tell how
+    // long a search takes.
+    const deadline = Date.now() + searchMs;
     let rest = new Uint8Array();
-    while (!full && offset + rest.length < log.end && reads++ < searchBlocks) {
+    while (
+      !full &&
+      offset + rest.length < log.end &&
+      reads++ < searchBlocks &&
+      Date.now() < deadline
+    ) {
       const next = await log.read(
         offset + rest.length,
         Math.min(block, log.end - offset - rest.length),

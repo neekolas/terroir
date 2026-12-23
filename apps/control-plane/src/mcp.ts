@@ -30,7 +30,7 @@ function reportedName(body: unknown) {
   const info = (body as { params?: { _meta?: Record<string, unknown> } } | null)?.params?._meta?.[
     "io.modelcontextprotocol/clientInfo"
   ] as { name?: unknown; title?: unknown; version?: unknown } | undefined;
-  const name = [info?.title ?? info?.name, info?.version]
+  const name = [info?.title || info?.name, info?.version]
     .filter((part) => typeof part === "string")
     .join(" ")
     .replace(/[\p{C}\p{Z}]+/gu, " ")

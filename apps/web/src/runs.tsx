@@ -307,8 +307,17 @@ const decided: Record<string, string> = {
   cancel: "Canceled",
   "force-cancel": "Force canceled",
 };
-const by = ({ name, agent }: Actor) =>
-  " by " + name + (agent ? ", through an agent (" + agent + ")" : "");
+// An agent chooses its own name, so set it apart from the sentence.
+const by = ({ name, agent }: Actor) => (
+  <>
+    {" by " + name}
+    {agent && (
+      <>
+        , through an agent (<code>{agent}</code>)
+      </>
+    )}
+  </>
+);
 export function RunDetail({ workspace, id }: { workspace: Resource; id: string }) {
   const result = useRead("/v2/runs/" + id + "?include=plan,apply", false, 4000);
   const [phase, setPhase] = useState<string>();

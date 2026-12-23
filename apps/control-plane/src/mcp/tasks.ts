@@ -43,7 +43,11 @@ export function runTasks(s: Session) {
     try {
       return await read(taskId);
     } catch (e) {
-      if (e instanceof ApiError && [403, 404].includes(e.status)) return undefined;
+      if (e instanceof ApiError && [403, 404].includes(e.status)) {
+        const [, id] = taskIdFormat.exec(taskId)!;
+        await recordAgentCall(s.env, s.agent, "get_run", id, { status: e.status });
+        return undefined;
+      }
       console.error("Agent task failed", (e as Error).name);
       throw new ProtocolError(ProtocolErrorCode.InternalError, "Internal error");
     }

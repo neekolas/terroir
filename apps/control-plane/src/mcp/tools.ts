@@ -72,6 +72,8 @@ export function may(rights?: Set<Capability>) {
   ].filter((level) => typeof level === "string");
 }
 
+// Offered only if the policy allows them somewhere.
+const acting = ["start_run", "cancel_run", "approve_run"];
 const changesPerPage = 100;
 const pageBytes = 24 * 1024;
 
@@ -79,6 +81,25 @@ export function registerTools(server: McpServer, s: Session, follow: Follow) {
   const { env, agent, call, visible } = s;
   const db = env.DB.withSession("first-primary");
   const org = "organizations/" + encodeURIComponent(env.ORG_NAME);
+
+  // The SDK refuses an unknown tool or invalid input before a tool runs.
+  const offered = new Set<string>();
+  let recorded = false;
+  server.server.use("tools/call", async (request, ctx, next) => {
+    try {
+      return await next(request, ctx);
+    } finally {
+      if (!recorded) {
+        const name = String(request.params?.name);
+        const known = offered.has(name) || acting.includes(name);
+        const status = offered.has(name) ? 422 : known ? 403 : 404;
+        // Nothing was read or changed, so the answer does not depend on this record.
+        await recordAgentCall(env, agent, known ? name : "unknown_tool", env.ORG_NAME, {
+          status,
+        }).catch(() => console.error("Agent call not recorded"));
+      }
+    }
+  });
 
   type Target = { id?: string; workspaceId?: string };
   function tool<S extends z.ZodRawShape>(
@@ -91,6 +112,7 @@ export function registerTools(server: McpServer, s: Session, follow: Follow) {
     ) => Promise<Answer | CallToolResult>,
   ) {
     const { title, description, input, effect } = about;
+    offered.add(name);
     async function answer(args: unknown, ctx: ServerContext): Promise<CallToolResult> {
       const target: Target = {};
       let status = 200;
@@ -109,6 +131,7 @@ export function registerTools(server: McpServer, s: Session, follow: Follow) {
             : "");
         reply = result({ value: { error }, failed: true });
       }
+      recorded = true;
       try {
         await recordAgentCall(env, agent, name, target.id ?? env.ORG_NAME, {
           status,
@@ -245,7 +268,8 @@ export function registerTools(server: McpServer, s: Session, follow: Follow) {
       async function variables() {
         if (!rights?.has("variables:read")) return obstacle(s, "variables:read", id);
         const names = [];
-        for (let page: number | null = 1; page && page <= 5;) {
+        let page: number | null = 1;
+        while (page && page <= 5) {
           const { data, meta }: Awaited<ReturnType<typeof call<Resource[]>>> = await call(
             `${path}/all-vars?page[size]=100&page[number]=${page}`,
           );
@@ -258,7 +282,7 @@ export function registerTools(server: McpServer, s: Session, follow: Follow) {
             });
           page = meta?.pagination?.["next-page"] ?? null;
         }
-        return names;
+        return page ? [...names, "There are more variables than this list shows."] : names;
       }
       const [reply, inbound, outbound, names, projects] = await Promise.all([
         call<Resource>(`${org}/workspaces/${encodeURIComponent(workspace)}?include=locked-by`),
@@ -437,7 +461,7 @@ export function registerTools(server: McpServer, s: Session, follow: Follow) {
       description:
         "Returns the end of the plan or apply log of a run. next_cursor continues with the part before it. " +
         "With search, returns the lines that contain a text, from the start of the log, with line numbers and two lines around each. " +
-        "Terroir hides or masks known secrets in logs.",
+        "A log holds what Terraform printed, which can include ordinary values. Terroir hides or masks known secrets.",
       input: {
         run: runId,
         phase: z.enum(["plan", "apply"]),
@@ -461,7 +485,13 @@ export function registerTools(server: McpServer, s: Session, follow: Follow) {
           log_finished: finished,
           matches: "matches" in rest ? rest.matches : undefined,
           next_cursor,
-          note: text ? undefined : search ? "No line matches." : "The log is empty.",
+          note: text
+            ? undefined
+            : !search
+              ? "The log is empty."
+              : next_cursor
+                ? "No line matches in this part. Continue with next_cursor."
+                : "No line matches.",
         },
         text,
       };

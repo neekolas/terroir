@@ -67,7 +67,7 @@ export class LogStore {
         .one();
       const rows = this.sql
         .exec<Chunk>(
-          "SELECT * FROM log WHERE phase=? AND seq>=? AND start<? ORDER BY seq LIMIT 16",
+          "SELECT * FROM log WHERE phase=? AND seq>=? AND start<? ORDER BY seq LIMIT 64",
           phase,
           first.seq,
           offset + limit,

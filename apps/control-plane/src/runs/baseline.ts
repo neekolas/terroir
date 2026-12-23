@@ -20,7 +20,9 @@ export async function changedInputs(env: Env, p: Principal, runId: string) {
     commit: pair(commit(last), commit(r)),
     terraform_version: pair(last.terraformVersion, r.terraformVersion),
     working_directory: pair(last.workingDirectory, r.workingDirectory),
-    // Unknown until the plan has started.
-    variables: r.pins && last.pins && last.pins.variables !== r.pins.variables,
+    // Unknown until the plan has started. A run can also bring its own.
+    variables:
+      !!(r.sealedVariables || last.sealedVariables) ||
+      (r.pins && last.pins && last.pins.variables !== r.pins.variables),
   };
 }

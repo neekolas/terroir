@@ -84,7 +84,7 @@ export async function audit(
 ) {
   await sink(env).record(auditEvent(actor, action, target, details));
   // Sensitive reads should not force an endless cycle of refetches.
-  if (!action.endsWith("read") && !action.endsWith("denied"))
+  if (!/(read|download|denied)$/.test(action))
     await hub(env)
       .notify()
       .catch(() => console.warn("Live update unavailable"));

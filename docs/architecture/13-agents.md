@@ -53,7 +53,7 @@ These rules hold at every level:
 - A run that an agent starts waits for approval, even if the workspace applies automatically.
 - Agents cannot start or approve a destroy run, target single resources or set variables.
 - An approval needs a comment.
-- Agents get the names of variables without values, planned changes without values, and logs as people see them. They get no download links.
+- Agents get the names of variables without values, planned changes without values, and logs as people see them. In a workspace that never held a secret, a log includes the ordinary values that Terraform prints. They get no download links.
 - A workspace that the policy hides looks as if it did not exist. Only the audit log tells the two apart.
 
 ### 3.3 Tools and tasks
@@ -66,7 +66,7 @@ Text in logs, errors, messages and names can come from anyone who can change a c
 
 ### 3.4 Records
 
-Every tool call is in the audit log under the person, with the name that the agent gives itself. Nothing is decided by that name. A reading tool returns nothing if its record cannot be written. Equal calls are [counted](../../apps/control-plane/src/events.ts) for a minute instead of stored one by one. Changes also have the usual entry of the API request behind them. A run shows who started and decided it, and through which agent. The public API names only the person.
+Every tool call is in the audit log under the person, with the name that the agent gives itself. Nothing is decided by that name. A reading tool returns nothing if its record cannot be written. Calls that are refused before a tool runs, such as an unknown tool or invalid input, are recorded too. Equal calls are [counted](../../apps/control-plane/src/events.ts) for a minute instead of stored one by one. Changes also have the usual entry of the API request behind them. A run shows who started and decided it, and through which agent. The public API names only the person.
 
 All agents of one person share a rate limit.
 

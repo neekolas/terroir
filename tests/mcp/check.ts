@@ -313,19 +313,43 @@ assert.equal((await agent.follow(destroy.id + ".plan")).value.approval.agents_ma
 await agent.refused("approve_run", { run: destroy.id, comment: "Fine" }, /person/);
 await agent.call("cancel_run", { run: destroy.id });
 
+// A run can bring its own variables. Agents hear that it does, not which values.
+const { data: own } = await api("runs", {
+  data: {
+    type: "runs",
+    attributes: {
+      "plan-only": true,
+      variables: [{ key: "plain", value: '"run-value"' }],
+    },
+    relationships: { workspace: { data: { type: "workspaces", id: web } } },
+  },
+});
+const ownVariables = (await agent.follow(own.id + ".plan")).value;
+assert.equal(ownVariables.has_run_variables, true);
+assert.equal(ownVariables.changed_since_last_apply.variables, true);
+
 await agent.refused(
   "start_run",
   { ...webRun, targets: ["terraform_data.x"] },
   /Unrecognized key: "targets"/,
 );
-for (const secret of ["plain-value", "secret-value", "planned-value", "instance-key"])
+for (const secret of ["run-value", "plain-value", "secret-value", "planned-value", "instance-key"])
   assert(!answers.some((answer) => answer.includes(secret)), secret);
 
-// Turning agents off ends every connection with its next request.
+// Turning agents off ends every connection with its next request, and stops an
+// approved run whose apply has not started.
+const third = (await plain.call("start_run", { ...webRun, message: "Third run" })).value.run;
+await agent.follow(third + ".plan");
+await agent.start("approve_run", { run: third, comment: "Too late" });
 await turn("agents/mine", false);
 await rejected(agent.call("list_workspaces"), /turned off/);
 await rejected(agent.tasks.get(planTask), /turned off/);
 await turn("agents/mine", true);
+const stopped = await agent.follow(third + ".apply");
+assert.equal(stopped.value.status, "errored");
+assert.equal(stopped.value.failed_phase, "apply");
+assert.match(stopped.value.log, /never started/);
+assert.equal(stopped.text, undefined);
 await dashboard("agents/rules/" + staging, "DELETE", undefined, 204);
 await agent.refused("get_run", { run: broken.value.run }, /^Run not found/);
 await assert.rejects(agent.tasks.get(broken.value.run + ".plan"));
@@ -350,5 +374,7 @@ record("agent.get_workspace", web, 200);
 record("agent.get_workspace", org, 404);
 record("agent.start_run", first, 200);
 record("agent.approve_run", first, 403);
+record("agent.approve_run", org, 403);
+record("agent.approve_run", org, 422);
 record("agent.approve_run", first, 200);
 record("agent.get_run_log", first, 200);
