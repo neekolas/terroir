@@ -109,6 +109,11 @@ export function runEvents(s: Session, disconnect: () => void) {
   let more = false;
   let checks = 0;
   let selected: string | undefined;
+  // How far an open connection has read, and the cursor that the agent has. It
+  // reads after every run event, and a heartbeat holds the cursor. So a cursor
+  // that moves without an event would tell about hidden ones.
+  let place: string | null = null;
+  let told: string | null | undefined;
 
   const record = (type: RunEventType, status: number) =>
     recordAgentCall(env, agent, "events", type, { status, workspaceId: selected || undefined });
@@ -168,11 +173,16 @@ export function runEvents(s: Session, disconnect: () => void) {
             const expiry = Number(agent.scope!.slice("access:".length)) * 1000;
             setTimeout(disconnect, Math.min(connectionMs, expiry - Date.now() - 1000));
           }
-          const page = await read(type, args, cursor, Math.min(maxEvents, 100));
+          const from = cursor === told ? place : cursor;
+          const page = await read(type, args, from, Math.min(maxEvents, 100));
           failed = false;
           more = page.hasMore;
+          place = page.cursor;
+          const quiet = cursor !== null && !page.events.length && !page.truncated;
+          told = mode === "push" && quiet ? cursor : place;
           return {
             ...page,
+            cursor: told,
             events: page.events.map(({ at, run, workspace }) => ({
               eventId: type + "." + run,
               timestamp: at,

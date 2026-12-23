@@ -363,6 +363,10 @@ export class AuditSinkDO extends DurableObject<Env> {
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS run_events(seq INTEGER NOT NULL, type TEXT NOT NULL, at TEXT NOT NULL, run TEXT NOT NULL, workspace TEXT NOT NULL, plan_only INTEGER NOT NULL, PRIMARY KEY(seq, type)) WITHOUT ROWID",
     );
+    // The last event of each kind that was removed because of its age.
+    ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS run_events_gone(type TEXT NOT NULL, workspace TEXT NOT NULL, plan_only INTEGER NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY(type, workspace, plan_only)) WITHOUT ROWID",
+    );
   }
   private async arm() {
     if ((await this.ctx.storage.getAlarm()) === null)
@@ -394,43 +398,49 @@ export class AuditSinkDO extends DurableObject<Env> {
     if (drift) insert("workspace.drift_detected");
   }
   // The events share the numbers of the audit log, which only grow. So a cursor
-  // stays valid when the oldest events are gone, and tells that it missed some.
+  // stays valid when the oldest events are gone, and `gone` tells which
+  // workspaces lost some since then.
   runEvents({ type, after, workspaceId, skipPlanOnly, limit }: RunEventQuery) {
     const { sql, kv } = this.ctx.storage;
     const last = kv.get<number>("last") ?? 0;
     const start = after === null || !/^\d{1,15}$/.test(after) ? NaN : Number(after);
-    if (!(start <= last))
-      return { events: [], cursor: String(last), truncated: after !== null, hasMore: false };
+    if (!(start <= last)) {
+      const unknown = after !== null;
+      return { events: [], gone: [], unknown, cursor: String(last), hasMore: false };
+    }
+    const which = [start, type, workspaceId ?? null, Number(!skipPlanOnly)];
     const events = sql
       .exec<RunEvent>(
         `SELECT seq,type,at,run,workspace FROM run_events
           WHERE seq>? AND type=? AND workspace=coalesce(?,workspace) AND plan_only<=?
           ORDER BY seq LIMIT ?`,
-        start,
-        type,
-        workspaceId ?? null,
-        Number(!skipPlanOnly),
+        ...which,
         limit,
       )
       .toArray();
-    const hasMore = events.length === limit;
-    return {
-      events,
-      cursor: String(hasMore ? events.at(-1)!.seq : last),
-      truncated: start < (kv.get<number>("run-events-pruned") ?? 0),
-      hasMore,
-    };
-  }
-  private pruneRunEvents() {
-    const { sql, kv } = this.ctx.storage;
-    const pruned = sql
-      .exec<{ seq: number }>(
-        `DELETE FROM run_events WHERE at<?
-          AND seq IN (SELECT seq FROM run_events ORDER BY seq LIMIT 500) RETURNING seq`,
-        weekAgo(),
+    const gone = sql
+      .exec<{ workspace: string }>(
+        `SELECT DISTINCT workspace FROM run_events_gone
+          WHERE seq>? AND type=? AND workspace=coalesce(?,workspace) AND plan_only<=?`,
+        ...which,
       )
       .toArray();
-    if (pruned.length) kv.put("run-events-pruned", Math.max(...pruned.map(({ seq }) => seq)));
+    const hasMore = events.length === limit;
+    const cursor = String(hasMore ? events.at(-1)!.seq : last);
+    return { events, gone, unknown: false, cursor, hasMore };
+  }
+  private pruneRunEvents() {
+    const { sql } = this.ctx.storage;
+    const old = `FROM run_events WHERE at<?
+      AND seq IN (SELECT seq FROM run_events ORDER BY seq LIMIT 500)`;
+    const before = weekAgo();
+    sql.exec(
+      `INSERT INTO run_events_gone SELECT type,workspace,plan_only,max(seq) ${old}
+        GROUP BY type,workspace,plan_only
+        ON CONFLICT DO UPDATE SET seq=max(seq,excluded.seq)`,
+      before,
+    );
+    sql.exec("DELETE " + old, before);
   }
   // Store the first of several equal events at once and count the others.
   async recordRepeated(event: Event) {

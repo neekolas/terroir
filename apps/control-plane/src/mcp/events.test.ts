@@ -80,7 +80,7 @@ type Message = {
   method?: string;
   result?: { events: { eventId: string }[]; cursor: string; hasMore: boolean; truncated: boolean };
   error?: { message: string };
-  params: { eventId?: string; cursor?: string; error?: { message: string } };
+  params: { eventId?: string; cursor?: string; truncated?: true; error?: { message: string } };
 };
 const signedIn = (seconds: number) => "access:" + (Math.floor(Date.now() / 1000) + seconds);
 
@@ -210,7 +210,8 @@ async function setup() {
   }
   const calls = async () => (await agentActivity(env, "alex")).calls;
   const connected = () => sockets.filter(({ open }) => open).length;
-  return { db, agent, sockets, lost, read, reads, fail, other, follow, poll, calls, connected };
+  const act = { fail, other, follow, poll, calls, connected };
+  return { db, agent, sink, sockets, lost, read, reads, ...act };
 }
 const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 
@@ -246,6 +247,53 @@ test("an agent cannot tell that something happened in a workspace it may not see
   for (let i = 0; i < 1000; i++) await fail("prod");
   const id = await fail();
   expect(await poll(cursor, 1)).toMatchObject({ heard: [id], hasMore: false });
+});
+
+test("an open connection does not show when a hidden workspace is busy", async () => {
+  const { reads, fail, other, follow } = await setup();
+  const stream = await follow();
+  const cursor = stream.cursor();
+  const heartbeats = () => stream.messages.filter(({ method }) => method?.endsWith("heartbeat"));
+  for (let i = 0; i < 4; i++) {
+    await (i % 2 ? other() : fail("prod"));
+    await wait(31_000);
+    expect(heartbeats()).toHaveLength(i + 1);
+    expect(stream.cursor()).toBe(cursor);
+  }
+  // It still does not read the hidden events again and again.
+  expect(Number(reads.mock.lastCall![0].after)).toBeGreaterThan(Number(cursor));
+  const expected = [await fail(), await fail()];
+  await wait(1010);
+  expect(stream.heard()).toEqual(expected);
+  expect(Number(stream.cursor())).toBeGreaterThan(Number(cursor));
+});
+
+test("an agent hears that events are gone only if it could have seen them", async () => {
+  const { agent, sink, read, reads, fail, poll, follow } = await setup();
+  const { cursor } = await poll(null);
+  const week = async () => {
+    await wait(8 * 86400_000);
+    agent.scope = signedIn(86400);
+    // Archiving needs R2. Stop there, after old events were removed.
+    await sink.alarm().catch(() => {});
+  };
+  await fail("prod");
+  await week();
+  expect(await poll(cursor)).toMatchObject({ heard: [], truncated: false });
+  await fail();
+  const late = (await poll(cursor)).cursor;
+  await fail("prod");
+  await week();
+  expect(await poll(cursor)).toMatchObject({ heard: [], truncated: true });
+  expect(await poll(late)).toMatchObject({ heard: [], truncated: false });
+  const stream = await follow(undefined, cursor);
+  await wait(31_000);
+  expect(stream.messages.filter(({ params }) => params?.truncated)).toHaveLength(1);
+  expect(Number(stream.cursor())).toBeGreaterThanOrEqual(Number(late));
+  // Also if it takes several reads until the end.
+  reads.mockImplementation((query) => read({ ...query, limit: 1 }));
+  const expected = [await fail(), await fail()];
+  expect(await poll(cursor)).toMatchObject({ heard: expected, truncated: true });
 });
 
 test("a hidden workspace and a missing one get the same answer after the same work", async () => {
@@ -375,6 +423,22 @@ test("a connection ends with the rights behind it, before anything else is sent"
   expect(connected()).toBe(0);
 });
 
+test("a long answer leaves out what the agent lost access to while it was read", async () => {
+  const { db, read, reads, fail, poll } = await setup();
+  db.exec("INSERT INTO agent_rules(user_id,workspace_id,level) VALUES('alex','ws-prod','view')");
+  const { cursor } = await poll(null);
+  await fail("prod");
+  const expected = [await fail(), await fail()];
+  reads.mockClear();
+  // One event for each read instead of 1,000.
+  reads.mockImplementation((query) => {
+    if (reads.mock.calls.length === 2)
+      db.exec("DELETE FROM agent_rules WHERE workspace_id='ws-prod'");
+    return read({ ...query, limit: 1 });
+  });
+  expect((await poll(cursor)).heard).toEqual(expected);
+});
+
 test("a connection ends in time for its sign-in and the limits of a request", async () => {
   const { agent, reads, fail, follow, poll } = await setup();
   const hour = await follow();
@@ -441,7 +505,9 @@ test("events wait while access from a group has ended with the browser sign-in",
   await wait(1010);
   expect(stream.heard()).toEqual([day]);
   expect(stream.error()).toMatch(/returns when they open https:\/\/terroir\.test in a browser/);
-  expect((await poll(stream.cursor(), 1, "own")).error).toMatch(/in a browser/);
+  // Whether the workspace is hidden, missing or one of those that return.
+  for (const name of ["own", "prod", "missing"])
+    expect((await poll(stream.cursor(), 1, name)).error, name).toBe(stream.error());
   // Nobody has to sign in for a workspace that does not need it, or for one
   // that is closed to agents anyway.
   db.exec("INSERT INTO agent_rules(user_id,workspace_id,level) VALUES('alex','ws-prod','view')");

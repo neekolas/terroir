@@ -8,8 +8,8 @@ export function actorState(db: DatabaseSync) {
   let alarm: number | null = null;
   const storage = {
     kv: {
-      get: (key: string) => values.get(key),
-      put: (key: string, value: unknown) => values.set(key, value),
+      get: (key: string) => structuredClone(values.get(key)),
+      put: (key: string, value: unknown) => values.set(key, structuredClone(value)),
       delete: (key: string) => values.delete(key),
     },
     sql: {

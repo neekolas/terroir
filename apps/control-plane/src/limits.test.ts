@@ -222,12 +222,14 @@ test("an agent that comes back gets every run event once, or is told that some a
   const follow = async (type: RunEventType, after: string | null, filter = {}, limit = 3) => {
     const runs: string[] = [];
     let page;
+    let truncated = false;
     do {
       page = await readRunEvents(env, { type, after, limit, ...filter });
       runs.push(...page.events.map(({ run }) => run));
+      truncated ||= page.unknown || page.gone.length > 0;
       after = page.cursor;
     } while (page.hasMore);
-    return { runs, after, truncated: page.truncated };
+    return { runs, after, truncated };
   };
 
   await publish("errored", "run-before");
@@ -265,6 +267,8 @@ test("an agent that comes back gets every run event once, or is told that some a
     runs: ["run-late"],
     truncated: false,
   });
+  // Nothing of this kind is missing.
+  expect(await since("run.created")).toMatchObject({ runs: [], truncated: false });
   for (const cursor of ["999", "-1", "1e3", "0 OR 1", ""])
     expect(await follow("run.failed", cursor)).toMatchObject({ runs: [], truncated: true });
 });
