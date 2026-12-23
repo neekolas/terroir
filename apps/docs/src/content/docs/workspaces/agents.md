@@ -16,8 +16,8 @@ Agents are off until an admin allows them.
 | --- | --- |
 | **No access** | Nothing. Use it to leave one workspace out of a project. |
 | **View** | See workspaces, the names of variables, runs, planned changes and logs |
-| **Start runs** | Also start runs and cancel them. No such run applies without approval. |
-| **Approve runs** | Also approve a waiting plan, which changes real infrastructure |
+| **Start runs** | Also start runs, and cancel any run in the workspace that is not applying yet. What an agent starts never applies without approval. |
+| **Approve runs** | Also approve or discard a waiting plan and cancel a running apply. Both can change real infrastructure. |
 
 A rule for a workspace replaces the rule of its project. If you lose access to a workspace, your agents lose it at the same time.
 
@@ -53,7 +53,7 @@ A new installation accepts agents that run on your own computer. An agent on a w
 
 ## Check what agents did
 
-**Recent activity** on the **Agents** page lists what your agents did in the last seven days, which runs and logs they opened and what was refused. Agents choose the name shown there themselves.
+**Recent activity** on the **Agents** page lists what your agents did in the last seven days, up to 2,000 entries: which runs and logs they opened and what was refused. Agents choose the name shown there themselves.
 
 The history of a run shows who started, approved or canceled it, and through which agent. Admins find everything in the **Audit log**, and see under **Everyone’s agents** who uses agents and what they allow.
 
@@ -73,7 +73,7 @@ Removing a member in **Permissions** also stops their agents and deletes their r
 
 | Symptom | First check |
 | --- | --- |
-| The **Agents** page shows no address | [Upgrade Terroir](/operations/upgrade/). The upgrade adds the sign-in for agents. [Legacy installations](/operations/legacy/) do not support agents. |
+| The **Agents** page shows no address, or the sign-in page never opens | [Upgrade Terroir](/operations/upgrade/). The upgrade adds the sign-in for agents, also if someone deleted its Access application. [Legacy installations](/operations/legacy/) do not support agents. |
 | Cloudflare rejects the redirect address | [Allow it](#allow-an-agent-that-runs-on-the-web) |
 | The sign-in works, but every request is refused | Sign in to Terroir in the browser once with the same account. Then check the switches on the **Agents** page. |
 | The agent finds no workspaces | Add access on the **Agents** page, and check that you can open the workspace yourself |

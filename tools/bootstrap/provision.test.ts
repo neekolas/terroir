@@ -1,6 +1,13 @@
 import { DatabaseSync } from "node:sqlite";
-import { expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
+import { probe, Halt } from "./probes.ts";
 import { journal } from "./provision-api.ts";
+import { addAgentSignIn, deploymentBindings, teardownPlan } from "./provision.ts";
+import type { Installation } from "./scaffold.ts";
+import { digest } from "./upgrade-api.ts";
+
+vi.mock("./vault.ts", () => ({ checkVault: async () => {}, provisionVault: async () => {} }));
+afterEach(() => vi.unstubAllGlobals());
 
 // A second agent can have an old review open when the first one finishes
 // creating resources. A lock alone cannot make that stale review current.
@@ -33,4 +40,198 @@ test("only one installer can commit a resource against a reviewed journal", asyn
   } finally {
     db.close();
   }
+});
+
+type Item = { id: string; aud: string; domain?: string; [key: string]: unknown };
+type Body = { sql: string; params: string[] } & Record<string, unknown>;
+const hex = (n: number, size = 32) => n.toString(16).padStart(size, "0");
+
+// A Cloudflare account with an installation from before agents.
+function installation() {
+  const db = new DatabaseSync(":memory:");
+  const [host, uuid] = ["tf.example.org", "00000000-0000-4000-8000-000000000001"];
+  const [account, zone, idp, store, domain] = [1, 2, 3, 4, 5].map((n) => hex(n));
+  const team = "acme.cloudflareaccess.com";
+  const fingerprint = hex(6, 64);
+  const config: Installation = {
+    id: "install-1",
+    prefix: "tf",
+    hostname: host,
+    organization: "acme",
+    owner: "owner@example.org",
+    recovery: "cloudflare-only",
+    cloud: { account, zone, team, idp, store, db: uuid, fingerprint, deployed: true },
+  };
+  const { id, prefix, organization, owner, recovery } = config;
+  const identity = [id, prefix, host, organization, owner, recovery, null, null, null];
+  db.exec(
+    "CREATE TABLE terroir_installation (key TEXT PRIMARY KEY, value TEXT NOT NULL, expires INTEGER)",
+  );
+  const record = (key: string, value: string) =>
+    db.prepare("INSERT INTO terroir_installation(key,value) VALUES(?,?)").run(key, value);
+  record("identity", digest(JSON.stringify([...identity, account, zone, team, idp])));
+  let n = 100;
+  const add = (list: Item[], body: object) => {
+    list.push({ ...body, id: hex(++n), aud: hex(n, 64) });
+    return list.at(-1)!;
+  };
+  const apps: Item[] = [];
+  const policies: Item[] = [];
+  const policy = (kind: string, decision: string, include: object, require: object[]) => {
+    const { id } = add(policies, { name: "tf " + kind, decision, include: [include], require });
+    record("policy-" + kind, id);
+    return { policies: [{ id }] };
+  };
+  const mfa = { auth_method: { auth_method: "mfa" } };
+  const members = policy("members", "allow", { email: { email: owner } }, [mfa]);
+  const machine = policy("machine", "bypass", { everyone: {} }, []);
+  const people = { ...members, allowed_idps: [idp], http_only_cookie_attribute: true };
+  const type = "self_hosted";
+  const console = add(apps, { name: "tf console", type, domain: host, ...people });
+  record("app", console.id);
+  record("aud", console.aud);
+  for (const path of [
+    "/.well-known/terraform.json",
+    "/oauth/token",
+    "/api/v2/*",
+    "/api/v1/admin/*",
+    "/api/v1/ci/token-exchange",
+    "/signed/*",
+    "/internal/tf-http-backend/*",
+    "/internal/tf-credentials/*",
+    "/internal/executor/*",
+  ])
+    record(
+      "app" + path,
+      add(apps, { name: "tf " + path, type, domain: host + path, ...machine }).id,
+    );
+  const created = "2026-01-01T00:00:00.000Z";
+  const buckets = ["state", "artifacts", "audit"].map((s) => "tf-" + s);
+  for (const bucket of buckets) record(bucket, created);
+  record("store", store);
+  record("vaultFingerprint", fingerprint);
+  for (const key of ["pqName", "hmacName", "deploying", "workers", "release"]) record(key, "x");
+  record("attaching", host);
+  record("domain", domain);
+
+  let broken = "";
+  const answers: [string, (method: string, body: Body, path: string) => unknown][] = [
+    [
+      "/query",
+      (_, { sql, params }) => {
+        if (broken && params[0] === broken) throw new Error("Lost connection");
+        return [{ success: true, results: db.prepare(sql).all(...params) }];
+      },
+    ],
+    ["/zones", () => [{ name: "example.org", id: zone, account: { id: account } }]],
+    ["/access/organizations", () => ({ auth_domain: team })],
+    ["/access/identity_providers", () => [{ id: idp, name: "idp", type: "github" }]],
+    ["/secrets_store/stores", () => [{ id: store, name: "s" }]],
+    ["/d1/database", () => [{ name: "tf-directory", uuid }]],
+    [
+      "/workers/domains",
+      () => [{ hostname: host, id: domain, service: "tf-control-plane", zone_id: zone }],
+    ],
+    ["/workers/routes", () => []],
+    ["/r2/buckets", () => ({ buckets: buckets.map((name) => ({ name, creation_date: created })) })],
+    ["/access/policies", () => policies],
+    ["/access/apps", (method, body) => (method === "POST" ? add(apps, body) : apps)],
+    ...["tf-control-plane", "tf-oidc-gateway"].map((name): (typeof answers)[number] => [
+      "/workers/workers/" + name,
+      () => ({
+        name,
+        deployed_on: created,
+        subdomain: { enabled: false, previews_enabled: false },
+        references: { domains: name === "tf-control-plane" ? [{ hostname: host }] : [] },
+      }),
+    ]),
+  ];
+  vi.stubGlobal("fetch", async (url: string, { method = "GET", body }: RequestInit = {}) => {
+    const { pathname } = new URL(url);
+    const answer = answers.find(([path]) => pathname.endsWith(path));
+    if (!answer) throw new Error("Unexpected request " + pathname);
+    const result = answer[1](method, JSON.parse(String(body ?? "{}")), pathname);
+    return Response.json({ success: true, result });
+  });
+  return {
+    apps,
+    agents: () => apps.filter((app) => app.domain === host + "/mcp"),
+    stopAt: (key: string) => (broken = key),
+    bindings: () => deploymentBindings(config, "token"),
+    upgrade: () => addAgentSignIn(config, "token", () => {}),
+    teardown: async () =>
+      (await teardownPlan(config, "token")).filter((s) => s.startsWith("app/mcp")),
+  };
+}
+
+test("an upgrade adds one sign-in for agents, also after it was interrupted or someone deleted it", async () => {
+  const a = installation();
+  // Other commands leave the account alone. An older release may still resume.
+  expect((await a.bindings()).MCP_ACCESS_AUD).toBeUndefined();
+  expect(await a.teardown()).toEqual([]);
+  expect(a.agents()).toEqual([]);
+
+  a.stopAt("mcpAud");
+  await expect(a.upgrade()).rejects.toThrow(Halt);
+  a.stopAt("");
+  const added = await a.upgrade();
+  const [app] = a.agents();
+  expect(added.MCP_ACCESS_AUD).toBe(app!.aud);
+  expect(added.ACCESS_AUD).not.toBe(app!.aud);
+  await a.upgrade();
+  expect(a.agents()).toEqual([app]);
+  expect(await a.bindings()).toEqual(added);
+  expect(await a.teardown()).toHaveLength(1);
+
+  a.apps.splice(a.apps.indexOf(app!), 1);
+  await a.bindings();
+  await a.teardown();
+  const [again, ...others] = [(await a.upgrade()).MCP_ACCESS_AUD, a.agents()].flat();
+  expect(others).toMatchObject([{ aud: again }]);
+  expect(again).not.toBe(app!.aud);
+
+  // Every other application is a missing part of the installation.
+  a.apps.splice(
+    a.apps.findIndex(({ domain }) => domain!.endsWith("/signed/*")),
+    1,
+  );
+  await expect(a.upgrade()).rejects.toThrow("Missing Access application");
+});
+
+test("the checks after a deployment notice that agents have no sign-in", async () => {
+  const origin = "https://tf.example.org";
+  const env = { APP_ORIGIN: origin, ACCESS_TEAM_DOMAIN: "acme.cloudflareaccess.com" };
+  const redirect = () =>
+    new Response(null, {
+      status: 302,
+      headers: { Location: `https://${env.ACCESS_TEAM_DOMAIN}/` },
+    });
+  const check = async (mcp: Response) => {
+    vi.stubGlobal("fetch", async (url: string) => {
+      const path = url.slice(origin.length);
+      if (path === "/mcp") return mcp;
+      if (path === "/.well-known/terraform.json")
+        return Response.json({
+          "tfe.v2": "/api/v2/",
+          "login.v1": { authz: "/oauth/authorize", token: "/oauth/token" },
+        });
+      if (path === "/api/v2/ping")
+        return new Response(null, { status: 204, headers: { "TFP-API-Version": "2.7" } });
+      if (path === "/api/v2/account/details")
+        return Response.json({ errors: [{ status: "401" }] }, { status: 401 });
+      return redirect();
+    });
+    const warnings: string[] = [];
+    const reached = await probe({ ...env, MCP_ACCESS_AUD: "a" }, (m) => warnings.push(m)).then(
+      () => false,
+      () => true,
+    );
+    return { reached, warnings: warnings.length };
+  };
+  const headers = { "WWW-Authenticate": "Bearer" };
+  const denied = Response.json({ error: "invalid_token" }, { status: 401, headers });
+  expect(await check(denied)).toEqual({ reached: false, warnings: 0 });
+  expect(await check(redirect())).toEqual({ reached: false, warnings: 1 });
+  const direct = Response.json({ errors: [{ status: "401" }] }, { status: 401 });
+  expect(await check(direct)).toMatchObject({ reached: true });
 });

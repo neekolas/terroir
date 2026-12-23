@@ -266,8 +266,11 @@ export async function access(
     const policyId = ids.get(human ? "members" : "machine");
     const name = config.prefix + " " + (human?.name ?? path);
     const domain = host + path;
-    if (id) {
-      const a = apps.find((v) => v.id === id);
+    const a = apps.find((v) => v.id === id);
+    // People can do without agents, so this one may be missing. An upgrade adds
+    // it to an older installation, and again if someone deleted it.
+    const optional = path === agents && !!log.get("domain");
+    if (id && !(optional && !a)) {
       ensure(a, "Missing Access application for " + domain + ".");
       const endpoint = base + "/apps/" + cloudId(id);
       const attached = a.policies ?? (await api.list<{ id: string }>(endpoint + "/policies"));
@@ -291,9 +294,8 @@ export async function access(
       );
       if (create && human) await log.put(human.aud, a.aud);
     } else {
-      // Installations from before agents get this application with an upgrade.
       ensure(
-        !log.get("domain") || path === agents,
+        !log.get("domain") || optional,
         "Missing application receipt for the deployed installation.",
       );
       ensure(
@@ -302,6 +304,7 @@ export async function access(
       );
       if (!create) continue;
       ensure(policyId, "Expected Access policy not found.");
+      if (id && human) await log.forget(key, human.aud);
       const { result } = await api.call<App>(base + "/apps", "POST", {
         name,
         type: "self_hosted",

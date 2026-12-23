@@ -109,13 +109,15 @@ async function activity(c: Ctx) {
   const p = person(c);
   const before = c.req.query("before");
   if (before !== undefined && !/^[1-9]\d{0,14}$/.test(before)) fail(400, "Invalid cursor");
-  const { calls, next } = await agentActivity(c.env, p.id, before ? Number(before) : undefined);
+  const [{ calls, next }, { workspaceIds }] = await Promise.all([
+    agentActivity(c.env, p.id, before ? Number(before) : undefined),
+    visibility(c.env, p),
+  ]);
   return c.json({
-    calls: calls.map(({ target, status, ...call }) => ({
+    calls: calls.map(({ target, workspaceId, ...call }) => ({
       ...call,
-      runId: target.startsWith("run-") ? target : undefined,
-      // One answer for a workspace that is hidden and one that does not exist.
-      outcome: status === 200 ? "ok" : [403, 404].includes(status) ? "refused" : "failed",
+      runId: /^run-[A-Za-z0-9]{16,64}$/.test(target) ? target : undefined,
+      workspaceId: workspaceId && workspaceIds.has(workspaceId) ? workspaceId : undefined,
     })),
     next,
   });
@@ -156,8 +158,10 @@ export function registerAgents(app: App) {
           FROM agent_rules r WHERE r.user_id=u.id) AS rules
         FROM users u LEFT JOIN agent_access a ON a.user_id=u.id
         WHERE u.disabled=0 AND (a.user_id IS NOT NULL
-          OR EXISTS (SELECT 1 FROM agent_rules r WHERE r.user_id=u.id))
+          OR EXISTS (SELECT 1 FROM agent_rules r WHERE r.user_id=u.id)
+          OR u.id IN (SELECT value FROM json_each(?)))
         ORDER BY u.email`)
+      .bind(JSON.stringify([...lastUsed.keys()]))
       .all<{ id: string; email: string; off: number; blocked: number; rules: string }>();
     return c.json({
       people: results.map((r) => ({

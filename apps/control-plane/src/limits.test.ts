@@ -169,12 +169,18 @@ test("a person sees what their own agents did for seven days, with repeated call
   await recordAgentCall(env, agent("alex"), "approve_run", "run-a", { status: 403 });
   expect(actor.agentActivity("alex")).toMatchObject({
     calls: [
-      { tool: "approve_run", target: "run-a", status: 403, calls: 1, agent: "Helper" },
-      { tool: "get_run", status: 200, calls: 5 },
+      { tool: "approve_run", target: "run-a", outcome: "refused", calls: 1, agent: "Helper" },
+      { tool: "get_run", outcome: "ok", calls: 5 },
     ],
     next: null,
   });
   expect(actor.agentActivity("sam").calls).toMatchObject([{ calls: 1, at: last }]);
+
+  // Not even the count tells a hidden workspace from a missing one.
+  vi.advanceTimersByTime(61_000);
+  for (const status of [404, 403])
+    await recordAgentCall(env, agent("kim"), "get_workspace", "acme", { status });
+  expect(actor.agentActivity("kim").calls).toMatchObject([{ outcome: "refused", calls: 2 }]);
 
   vi.advanceTimersByTime(6 * 86400_000);
   for (let i = 0; i < 40; i++)
@@ -190,10 +196,19 @@ test("a person sees what their own agents did for seven days, with repeated call
   expect(rest.next).toBeNull();
 
   vi.advanceTimersByTime(86400_000);
-  expect(actor.agentsLastUsed().map((row) => row.person)).toEqual(["alex"]);
-  expect(actor.agentActivity("sam").calls).toEqual([]);
+  await recordAgentCall(env, agent("sam"), "connect", "acme", { status: 403 });
+  expect(actor.agentsLastUsed().map((row) => row.person)).toEqual(["alex", "kim"]);
+  expect(actor.agentActivity("sam").calls).toMatchObject([{ tool: "connect" }]);
   await settle();
-  expect(events.prepare("SELECT count(*) AS n FROM agent_calls").get()).toEqual({ n: 40 });
+  const kept = events.prepare("SELECT count(*) AS n FROM agent_calls WHERE person=?");
+  expect(kept.get("alex")).toEqual({ n: 40 });
+
+  // A busy agent pushes out only what the same person's agents did.
+  await recordAgentCall(env, agent("sam"), "get_run", "run-a", { status: 200 });
+  for (let i = 0; i < 2100; i++)
+    await recordAgentCall(env, agent("alex"), "get_run", "run-" + i, { status: 404 });
+  expect(kept.get("alex")).toEqual({ n: 2000 });
+  expect(kept.get("sam")).toEqual({ n: 2 });
 });
 
 test("a GitHub job without a rule gets one answer for existing and missing workspaces", async () => {

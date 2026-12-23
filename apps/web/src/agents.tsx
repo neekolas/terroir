@@ -22,7 +22,7 @@ type Person = {
   rules: Rule[];
 };
 type Call = {
-  id: string;
+  seq: number;
   at: string;
   calls: number;
   agent: string;
@@ -273,7 +273,7 @@ function Activity() {
               const { workspaceId, runId } = row;
               const path = "/workspaces/" + workspaceId;
               return (
-                <tr key={row.id}>
+                <tr key={row.seq}>
                   <td>{when(row.at)}</td>
                   <td>{row.agent}</td>
                   <td>
@@ -395,7 +395,7 @@ export function Agents() {
                 {data.address ? (
                   <code>{data.address}</code>
                 ) : (
-                  "Agents cannot connect to this installation yet. Upgrade Terroir to set this up."
+                  "Agents cannot connect to this installation yet"
                 )}
               </p>
             </Panel>

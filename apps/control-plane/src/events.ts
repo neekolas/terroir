@@ -255,7 +255,16 @@ export class OrgHubDO extends DurableObject<Env> {
 }
 
 // What a person sees of their own agents. The audit log keeps all of it.
-const activity = { days: 7, rows: 10000, page: 25 };
+const activity = { days: 7, rowsPerPerson: 2000, page: 25 };
+export type AgentCall = {
+  agent: string;
+  tool: string;
+  target: string;
+  workspaceId: string | null;
+  outcome: "ok" | "refused" | "failed";
+  at: string;
+  calls: number;
+};
 const activitySince = () => new Date(Date.now() - activity.days * 86400000).toISOString();
 
 function objectKey(segment: number) {
@@ -282,11 +291,12 @@ export class AuditSinkDO extends DurableObject<Env> {
       "CREATE TABLE IF NOT EXISTS denials(key TEXT PRIMARY KEY, started INTEGER NOT NULL, repeats INTEGER NOT NULL, body TEXT NOT NULL)",
     );
     ctx.storage.sql.exec(
-      "CREATE TABLE IF NOT EXISTS agent_calls(seq INTEGER PRIMARY KEY, event_id TEXT NOT NULL UNIQUE, person TEXT NOT NULL, at TEXT NOT NULL, calls INTEGER NOT NULL, body TEXT NOT NULL)",
+      "CREATE TABLE IF NOT EXISTS agent_calls(seq INTEGER PRIMARY KEY, person TEXT NOT NULL, agent TEXT NOT NULL, tool TEXT NOT NULL, target TEXT NOT NULL, workspaceId TEXT, outcome TEXT NOT NULL, started TEXT NOT NULL, at TEXT NOT NULL, calls INTEGER NOT NULL DEFAULT 1)",
     );
-    ctx.storage.sql.exec(
-      "CREATE INDEX IF NOT EXISTS agent_calls_person ON agent_calls(person, seq)",
-    );
+    for (const column of ["seq", "started"])
+      ctx.storage.sql.exec(
+        `CREATE INDEX IF NOT EXISTS agent_calls_${column} ON agent_calls(person, ${column})`,
+      );
   }
   private async arm() {
     if ((await this.ctx.storage.getAlarm()) === null)
@@ -311,55 +321,79 @@ export class AuditSinkDO extends DurableObject<Env> {
     ]);
     this.ctx.storage.transactionSync(() => {
       const { sql } = this.ctx.storage;
-      const [repeated] = sql
-        .exec<{ body: string }>(
-          "UPDATE denials SET repeats=repeats+1 WHERE key=? RETURNING body",
-          key,
-        )
-        .toArray();
-      if (repeated) {
-        const { id: first } = JSON.parse(repeated.body) as Event;
-        sql.exec("UPDATE agent_calls SET calls=calls+1,at=? WHERE event_id=?", event.at, first);
+      if (details.agent) this.addAgentCall(event);
+      if (
+        sql
+          .exec("UPDATE denials SET repeats=repeats+1 WHERE key=? RETURNING repeats", key)
+          .toArray().length
+      )
         return;
-      }
       const body = JSON.stringify({ ...event, details });
       sql.exec("INSERT INTO denials VALUES(?,?,0,?)", key, Date.now(), body);
       this.append(event);
-      if (details.agent)
-        sql.exec(
-          "INSERT INTO agent_calls(event_id,person,at,calls,body) VALUES(?,?,?,1,?)",
-          event.id,
-          event.actor,
-          event.at,
-          body,
-        );
     });
+  }
+  // Equal calls within a minute are one row. A hidden workspace and a missing
+  // one are the same outcome here, so the count does not tell them apart either.
+  private addAgentCall({ actor, at, action, target, details }: Event) {
+    const { sql } = this.ctx.storage;
+    const { agent, workspaceId, status } = details as {
+      agent: string;
+      workspaceId?: string;
+      status: number;
+    };
+    const outcome = status === 200 ? "ok" : [403, 404].includes(status) ? "refused" : "failed";
+    const call = [actor, agent, action.slice("agent.".length), target, outcome];
+    const minuteAgo = new Date(Date.parse(at) - 60_000).toISOString();
+    const same = "person=? AND agent=? AND tool=? AND target=? AND outcome=? AND started>?";
+    if (
+      sql
+        .exec(
+          `UPDATE agent_calls SET calls=calls+1,at=?
+            WHERE seq=(SELECT MAX(seq) FROM agent_calls WHERE ${same}) RETURNING seq`,
+          at,
+          ...call,
+          minuteAgo,
+        )
+        .toArray().length
+    )
+      return;
+    sql.exec(
+      `INSERT INTO agent_calls(person,agent,tool,target,outcome,workspaceId,started,at)
+        VALUES(?,?,?,?,?,?,?,?)`,
+      ...call,
+      workspaceId ?? null,
+      at,
+      at,
+    );
+    // One busy agent does not push out what the agents of other people did.
+    sql.exec(
+      `DELETE FROM agent_calls WHERE person=? AND seq<=(SELECT seq FROM agent_calls
+        WHERE person=? ORDER BY seq DESC LIMIT 1 OFFSET ${activity.rowsPerPerson})`,
+      actor,
+      actor,
+    );
   }
   agentActivity(person: string, before = Number.MAX_SAFE_INTEGER) {
     const rows = this.ctx.storage.sql
-      .exec<{ seq: number; at: string; calls: number; body: string }>(
-        `SELECT seq,at,calls,body FROM agent_calls WHERE person=? AND seq<? AND at>=?
-          ORDER BY seq DESC LIMIT ${activity.page + 1}`,
+      .exec<AgentCall & { seq: number }>(
+        `SELECT seq,agent,tool,target,workspaceId,outcome,at,calls FROM agent_calls
+          WHERE person=? AND seq<? AND at>=? ORDER BY seq DESC LIMIT ${activity.page + 1}`,
         person,
         before,
         activitySince(),
       )
       .toArray();
-    const calls = rows.slice(0, activity.page).map(({ at, calls, body }) => {
-      const { id, action, target, details } = JSON.parse(body) as Event;
-      const { agent, workspaceId, status } = details as {
-        agent: string;
-        workspaceId?: string;
-        status: number;
-      };
-      return { id, at, calls, agent, tool: action.slice(6), target, workspaceId, status };
-    });
-    return { calls, next: rows.length > activity.page ? rows[activity.page - 1].seq : null };
+    return {
+      calls: rows.slice(0, activity.page),
+      next: rows.length > activity.page ? rows[activity.page - 1].seq : null,
+    };
   }
   agentsLastUsed() {
     return this.ctx.storage.sql
       .exec<{ person: string; at: string }>(
-        "SELECT person,MAX(at) AS at FROM agent_calls WHERE at>=? GROUP BY person",
+        // A connection is recorded only if it was refused.
+        "SELECT person,MAX(at) AS at FROM agent_calls WHERE at>=? AND tool<>'connect' GROUP BY person",
         activitySince(),
       )
       .toArray();
@@ -367,8 +401,8 @@ export class AuditSinkDO extends DurableObject<Env> {
   // Rows arrive in order, so a few of the oldest are enough each time.
   private pruneAgentCalls() {
     this.ctx.storage.sql.exec(
-      `DELETE FROM agent_calls WHERE seq IN (SELECT seq FROM agent_calls ORDER BY seq LIMIT 500)
-        AND (at<? OR seq<=(SELECT MAX(seq) FROM agent_calls)-${activity.rows})`,
+      `DELETE FROM agent_calls WHERE at<?
+        AND seq IN (SELECT seq FROM agent_calls ORDER BY seq LIMIT 500)`,
       activitySince(),
     );
   }

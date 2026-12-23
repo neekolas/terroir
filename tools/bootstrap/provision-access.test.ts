@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { access, accessIds } from "./provision-access.ts";
+import { access } from "./provision-access.ts";
 import type { Cloudflare } from "./provision-api.ts";
 import type { Installation } from "./scaffold.ts";
 
@@ -33,12 +33,12 @@ function account() {
   const log = {
     get: (key: string) => records.get(key),
     put: async (key: string, value: string) => void records.set(key, value),
+    forget: async (...keys: string[]) => keys.forEach((key) => records.delete(key)),
   };
   return {
     apps,
     records,
     agents: () => apps.find((a) => a.domain === "tf.example.org/mcp")!,
-    ids: () => accessIds(log),
     access: (create = false) =>
       access(api as unknown as Cloudflare, config as Installation, cloud as never, log, create),
   };
@@ -72,30 +72,4 @@ test("agents sign in as the members do, with an audience of their own", async ()
     await expect(a.access(), JSON.stringify(change)).rejects.toThrow("changed or missing");
     a.apps[index] = agents;
   }
-});
-
-test("an upgrade adds the agent sign-in to an older installation, and nothing else", async () => {
-  const a = account();
-  await a.access(true);
-  a.records.set("domain", "live");
-  const before = a.ids();
-  a.apps.splice(a.apps.indexOf(a.agents()), 1);
-  a.records.delete("app/mcp");
-  a.records.delete("mcpAud");
-
-  await a.access();
-  expect(a.ids()).toEqual(before.filter((line) => !line.startsWith("app/mcp ")));
-  await a.access(true);
-  expect(a.records.get("mcpAud")).toBe(a.agents().aud);
-  expect(a.ids()).toHaveLength(before.length);
-  const count = a.apps.length;
-  await a.access(true);
-  expect(a.apps).toHaveLength(count);
-
-  a.records.delete("app/signed/*");
-  a.apps.splice(
-    a.apps.findIndex((app) => app.domain.endsWith("/signed/*")),
-    1,
-  );
-  await expect(a.access(true)).rejects.toThrow("Missing application receipt");
 });

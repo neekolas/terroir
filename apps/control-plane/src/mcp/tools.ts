@@ -410,7 +410,7 @@ export function registerTools(server: McpServer, s: Session, follow: Follow) {
       const plan = await readPlan(env, id, true, async () => agent).catch((e) => {
         if (!(e instanceof ApiError) || e.status !== 404) throw e;
         return fail(
-          404,
+          409,
           run.status === "errored"
             ? "The plan did not finish, so it lists no changes. get_run returns the error."
             : "The planned changes are not available.",
@@ -565,7 +565,8 @@ export function registerTools(server: McpServer, s: Session, follow: Follow) {
         const discard = run.actions["is-discardable"];
         if (!discard && !run.actions["is-cancelable"])
           fail(409, `The run has ended or is already stopping. Its status is ${run.status}.`);
-        await need(s, discard ? "apply" : run["plan-only"] ? "plan" : "queue", workspaceId);
+        const needed = !planning(run) ? "apply" : run["plan-only"] ? "plan" : "queue";
+        await need(s, needed, workspaceId);
         await call(`runs/${id}/actions/${discard ? "discard" : "cancel"}`, { comment });
         return {
           value: {

@@ -76,7 +76,7 @@ export async function workers(
   }
 }
 
-export async function probe(env: Bindings) {
+export async function probe(env: Bindings, report: (message: string) => void = console.error) {
   const origin = env.APP_ORIGIN;
   const discovery = await get<{ "tfe.v2": string; "login.v1": { authz: string; token: string } }>(
     origin + "/.well-known/terraform.json",
@@ -112,6 +112,10 @@ export async function probe(env: Bindings) {
     if (result.status < 300 || body?.errors)
       throw new Halt(
         "Expected a Cloudflare Access sign-in on /mcp. Review the Access application for agents.",
+      );
+    if (result.status !== 401 || !result.headers.has("www-authenticate"))
+      report(
+        "Agents may be unable to sign in. Check that Managed OAuth is on for the Access application of /mcp.",
       );
   }
 }

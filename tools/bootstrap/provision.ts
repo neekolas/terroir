@@ -26,12 +26,10 @@ type Domain = {
 };
 type Bucket = { name: string; creation_date: string };
 const bucketTypes = ["state", "artifacts", "audit"];
-const empty: Journal = {
-  get: () => undefined,
-  put: async () => {
-    throw new Halt("Missing installation journal.");
-  },
+const missing = async () => {
+  throw new Halt("Missing installation journal.");
 };
+const empty: Journal = { get: () => undefined, put: missing, forget: missing };
 
 function names(c: Installation, cloud: Cloud): Bindings {
   return {
@@ -399,29 +397,37 @@ export async function provision(
   }
 }
 
-export async function deploymentBindings(
+export async function deploymentBindings(config: Installation, token: string): Promise<Bindings> {
+  const api = cloudflare(token);
+  const { cloud, current: log } = await prepare(api, config, {}, token);
+  ensure(log && cloud.deployed && log.get("domain"), "Finish installation before upgrading.");
+  await checkVault(config, token, cloud.account, cloud.store, log, "");
+  const env = bindings(config, cloud, log);
+  await workers(env, token, "attached");
+  return env;
+}
+
+// An older release rejects an Access application that it does not know. Call
+// this only when no upgrade to one is in progress. It adds a sign-in in front of
+// one path, which is safe while the installed release still runs.
+export async function addAgentSignIn(
   config: Installation,
   token: string,
   report: (message: string) => void,
 ): Promise<Bindings> {
   const api = cloudflare(token);
   const { cloud, current: log } = await prepare(api, config, {}, token);
-  ensure(log && cloud.deployed && log.get("domain"), "Finish installation before upgrading.");
-  await checkVault(config, token, cloud.account, cloud.store, log, "");
-  // This only adds a sign-in in front of one path. It is safe while the
-  // installed release is still running, and a repeated upgrade finds it.
-  if (!log.get("mcpAud")) {
-    report("Adding the Access application for agents at " + config.hostname + "/mcp.");
-    await log.lease();
-    try {
-      await access(api, config, cloud, log, true);
-    } finally {
-      await log.release();
-    }
+  ensure(log, "Finish installation before upgrading.");
+  const before = log.get("mcpAud");
+  await log.lease();
+  try {
+    await access(api, config, cloud, log, true);
+  } finally {
+    await log.release();
   }
-  const env = bindings(config, cloud, log);
-  await workers(env, token, "attached");
-  return env;
+  if (log.get("mcpAud") !== before)
+    report("Added the Access application for agents at " + config.hostname + "/mcp.");
+  return bindings(config, cloud, log);
 }
 
 export async function teardownPlan(config: Installation, token: string): Promise<string[]> {

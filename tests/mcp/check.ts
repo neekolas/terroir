@@ -301,30 +301,52 @@ const discarded = await agent.follow(second + ".apply");
 assert.equal(discarded.value.status, "discarded");
 assert.equal(discarded.value.decisions[0].by.agent, "Check agent 1.0");
 
+const apiRun = async (id: string, attributes: Json = {}): Promise<string> =>
+  (
+    await api("runs", {
+      data: {
+        type: "runs",
+        attributes,
+        relationships: { workspace: { data: { type: "workspaces", id } } },
+      },
+    })
+  ).data.id;
+
+// An agent that may only start runs cannot interrupt an apply.
+const slow = await workspace("slow", staging);
+await configure(
+  slow,
+  `resource "terraform_data" "x" {
+  provisioner "local-exec" {
+    command = "exec sleep 60"
+  }
+}
+`,
+);
+await allow(slow, "start");
+const applying = await apiRun(slow);
+const status = async (id: string) => (await api("runs/" + id)).data.attributes.status;
+while ((await status(applying)) !== "applying") {
+  assert.notEqual(await status(applying), "errored");
+  await sleep(200);
+}
+await agent.refused("cancel_run", { run: applying }, /does not let agents/);
+await allow(slow, "approve");
+await agent.call("cancel_run", { run: applying, comment: "Not needed" });
+assert.equal((await agent.follow(applying + ".apply")).value.status, "canceled");
+
 // Only a person approves a destroy run.
-const { data: destroy } = await api("runs", {
-  data: {
-    type: "runs",
-    attributes: { "is-destroy": true, "auto-apply": false },
-    relationships: { workspace: { data: { type: "workspaces", id: web } } },
-  },
-});
-assert.equal((await agent.follow(destroy.id + ".plan")).value.approval.agents_may_approve, false);
-await agent.refused("approve_run", { run: destroy.id, comment: "Fine" }, /person/);
-await agent.call("cancel_run", { run: destroy.id });
+const destroy = await apiRun(web, { "is-destroy": true, "auto-apply": false });
+assert.equal((await agent.follow(destroy + ".plan")).value.approval.agents_may_approve, false);
+await agent.refused("approve_run", { run: destroy, comment: "Fine" }, /person/);
+await agent.call("cancel_run", { run: destroy });
 
 // A run can bring its own variables. Agents hear that it does, not which values.
-const { data: own } = await api("runs", {
-  data: {
-    type: "runs",
-    attributes: {
-      "plan-only": true,
-      variables: [{ key: "plain", value: '"run-value"' }],
-    },
-    relationships: { workspace: { data: { type: "workspaces", id: web } } },
-  },
+const own = await apiRun(web, {
+  "plan-only": true,
+  variables: [{ key: "plain", value: '"run-value"' }],
 });
-const ownVariables = (await agent.follow(own.id + ".plan")).value;
+const ownVariables = (await agent.follow(own + ".plan")).value;
 assert.equal(ownVariables.has_run_variables, true);
 assert.equal(ownVariables.changed_since_last_apply.variables, true);
 

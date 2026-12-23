@@ -16,10 +16,17 @@ function host() {
   db.exec(`INSERT INTO users(id,email,subject) VALUES
     ('alex','alex@example.test','alex-sub'),('owner','owner@example.test','owner-sub')`);
   db.exec("INSERT INTO team_memberships VALUES('deployers','alex')");
-  const calls = [200, 403, 404, 409].map((status) => ({ target: "acme", status }));
+  const calls = [
+    { seq: 3, outcome: "ok", target: "run-aaaaaaaaaaaaaaaa", workspaceId: "ws-own" },
+    { seq: 2, outcome: "refused", target: "acme", workspaceId: "ws-prod" },
+    { seq: 1, outcome: "refused", target: "run-things", workspaceId: null },
+  ];
   const at = "2026-12-01T00:00:00.000Z";
   const audit = {
-    agentsLastUsed: () => [{ person: "alex", at }],
+    agentsLastUsed: () => [
+      { person: "alex", at },
+      { person: "admin-user", at },
+    ],
     agentActivity: (id: string) => ({ calls: id === "alex" ? calls : [], next: null }),
   };
   Object.assign(env, { AUDIT: { getByName: () => audit } });
@@ -177,7 +184,10 @@ test("admins see every policy, and a rule is deleted only for its own person", a
   await api("owner", "DELETE", "/rules/ws-own");
   await api("admin-user", "PUT", "/people/alex", { enabled: false });
   await api("owner", "PUT", "/mine", { enabled: false });
-  expect((await api("admin-user", "GET", "/people")).data.people).toEqual([
+  // Also someone who set nothing up, but whose agent has tried to work.
+  const { people } = (await api("admin-user", "GET", "/people")).data;
+  expect(people.shift()).toMatchObject({ id: "admin-user", off: false, rules: [] });
+  expect(people).toEqual([
     {
       id: "alex",
       email: "alex@example.test",
@@ -190,14 +200,13 @@ test("admins see every policy, and a rule is deleted only for its own person", a
   ]);
 });
 
-test("activity is a person's own and does not tell a hidden workspace from a missing one", async () => {
+test("activity is a person's own and names no workspace that is hidden from the person", async () => {
   const { api } = host();
   const activity = async (user: string) => (await api(user, "GET", "/activity")).data.calls;
   expect(await activity("alex")).toEqual([
-    { outcome: "ok" },
-    { outcome: "refused" },
-    { outcome: "refused" },
-    { outcome: "failed" },
+    { seq: 3, outcome: "ok", runId: "run-aaaaaaaaaaaaaaaa", workspaceId: "ws-own" },
+    { seq: 2, outcome: "refused" },
+    { seq: 1, outcome: "refused" },
   ]);
   expect(await activity("admin-user")).toEqual([]);
 });

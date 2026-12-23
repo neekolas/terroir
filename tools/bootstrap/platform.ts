@@ -10,7 +10,7 @@ import { privateParent } from "./private-directory.ts";
 import { Halt, probe, workers } from "./probes.ts";
 import { recoveryFilePath } from "./recovery-file.ts";
 import { confirm, interactive, secret, askPath } from "./prompt.ts";
-import { deploymentBindings, provision, teardownPlan } from "./provision.ts";
+import { addAgentSignIn, deploymentBindings, provision, teardownPlan } from "./provision.ts";
 import { releaseIdentity, type Release } from "./runtime.ts";
 import {
   archive,
@@ -203,7 +203,7 @@ async function upgradePlatform(
   const report = (message: string) => {
     if (!input.json) console.error(message);
   };
-  const bindings = await deploymentBindings(config, token, report);
+  let bindings = await deploymentBindings(config, token);
   const vault = join(root, ".terroir");
   if (!existsSync(vault)) mkdirSync(vault, { mode: 0o700 });
   ensure(lstatSync(vault).isDirectory(), "Use a regular .terroir directory for upgrade progress.");
@@ -236,6 +236,7 @@ async function upgradePlatform(
     report,
     async prepare() {
       if (!input.resume) archive(root);
+      bindings = await addAgentSignIn(config, token, report);
       await workers(bindings, token, "attached");
       return changes;
     },
@@ -251,7 +252,7 @@ async function upgradePlatform(
       if (!offline) await drained();
       await deploy(bindings, token, release, "core");
       await workers(bindings, token, "attached");
-      await probe(bindings);
+      await probe(bindings, report);
     },
     async deployGateway(expected) {
       const manifest = await gatewayManifest(connection, expected);
