@@ -53,6 +53,8 @@ export function controlConfig(env: Settings, version: string, local: boolean, re
     worker: {
       name,
       compatibilityDate: "2026-12-16",
+      // A webhook to a host in the same Cloudflare zone goes through Access.
+      compatibilityFlags: ["global_fetch_strictly_public"],
       workersDev: false,
       previewUrls: false,
       triggers: [triggers.scheduled({ schedule: "* * * * *" })],
@@ -71,6 +73,7 @@ export function controlConfig(env: Settings, version: string, local: boolean, re
         }),
         OrgHubDO: exports.durableObject({ storage: "sqlite" }),
         AuditSinkDO: exports.durableObject({ storage: "sqlite" }),
+        AgentWebhooksDO: exports.durableObject({ storage: "sqlite" }),
         RunWorkflow: exports.workflow({ name: workflow }),
         GatewayAuthority: exports.worker(),
       },
@@ -141,6 +144,7 @@ export function controlConfig(env: Settings, version: string, local: boolean, re
         RUNNERS: actor("RunnerDO"),
         ORG_HUB: actor("OrgHubDO"),
         AUDIT: actor("AuditSinkDO"),
+        AGENT_WEBHOOKS: actor("AgentWebhooksDO"),
         TOKEN_LIMIT: bindings.rateLimit({
           namespace: "7210001",
           simple: { limit: 300, period: 60 },

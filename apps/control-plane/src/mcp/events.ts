@@ -1,8 +1,16 @@
-import { EventsError, EventsExtension } from "@modelcontextprotocol/server/ext/events";
+import type { McpServer } from "@modelcontextprotocol/server";
+import {
+  EventsError,
+  EventsExtension,
+  type EventsOptions,
+} from "@modelcontextprotocol/server/ext/events";
 import * as z from "zod";
-import { followRunEvents, recordAgentCall, type RunEventType } from "../events";
+import { followRunEvents, recordAgentCall, webhooks, type RunEventType } from "../events";
 import type { Env, Principal } from "../platform";
-import { visibleEvents } from "./feed";
+import { webhookHost } from "../webhooks/address";
+import { lifetimeMs } from "../webhooks/actor";
+import { listedHost, post } from "../webhooks/post";
+import { occurrence, visibleEvents, type Filter } from "./feed";
 import { workspaceName } from "./tools";
 import { renewal, settingsUrl, unseen, workspaceId, type Session } from "./view";
 
@@ -95,15 +103,15 @@ class Signal {
   }
 }
 
+type Arguments = { workspace?: string; skip_plan_only?: boolean };
+
 // One request serves one subscription, so this keeps nothing between requests.
-export function runEvents(s: Session, disconnect: () => void) {
+export function runEvents(
+  s: Session,
+  { offersWebhooks, disconnect }: { offersWebhooks: boolean; disconnect: () => void },
+) {
   const { env, agent } = s;
-  const extension = new EventsExtension({
-    getPrincipal: () => agent.id,
-    defaultNextPollMs: 15_000,
-    checkIntervalMs: 1,
-    onerror: (e) => console.error("Agent events failed", e.name),
-  });
+  const hooks = webhooks(env);
   let signal: Signal | undefined;
   let failed = false;
   let more = false;
@@ -114,6 +122,80 @@ export function runEvents(s: Session, disconnect: () => void) {
   // that moves without an event would tell about hidden ones.
   let place: string | null = null;
   let told: string | null | undefined;
+  // Where a new webhook starts, once it is confirmed.
+  let begin: { filter: Filter; position: number } | undefined;
+  let renewed = null as object | null;
+
+  // The SDK checks a webhook, asks the receiver to confirm it and hands it over.
+  // Everything after that happens in AgentWebhooksDO.
+  const sending: EventsOptions = {
+    webhookTtlMs: lifetimeMs,
+    webhookSender: ({ url, headers, body }) => post(env, url, headers, body),
+    webhookStore: {
+      async get(id) {
+        const webhook = await hooks.load(id, agent.id);
+        if (!webhook) return undefined;
+        const { person, type, args, filter, ...rest } = webhook;
+        // The name can belong to another workspace now. Then this is a new webhook.
+        const name = args.workspace;
+        if (name && (await workspaceId(env, name)) !== filter.workspaceId) {
+          await hooks.cancel(id, agent.id);
+          return undefined;
+        }
+        return { ...rest, principal: person, name: type, arguments: args };
+      },
+      async put(record) {
+        if (begin) {
+          const { filter, position } = begin;
+          if ((await hooks.add(record, agent, filter, position)) === "added") return;
+          throw new EventsError(
+            "resourceExhausted",
+            `Agents of ${agent.name} have too many webhooks. They can remove some at ${settingsUrl(env)}.`,
+          );
+        }
+        renewed = await hooks.renew(record);
+        if (!renewed) throw new EventsError("notFound", "Webhook not found");
+      },
+      delete: (id) => hooks.cancel(id, agent.id),
+      // Only for events that the SDK sends by itself.
+      async *listByName() {},
+    },
+  };
+  const extension = new EventsExtension({
+    getPrincipal: () => agent.id,
+    defaultNextPollMs: 15_000,
+    checkIntervalMs: 1,
+    onerror: (e) => console.error("Agent events failed", e.name),
+    ...(offersWebhooks && sending),
+  });
+  // Runs before the SDK sends anything to the address.
+  function guard(server: McpServer) {
+    server.server.use("events/subscribe", async (request, ctx, next) => {
+      const { delivery } = (request.params ?? {}) as { delivery?: { url?: unknown } };
+      const url = String(delivery?.url);
+      const host = await listedHost(env, url);
+      if (!host) {
+        await recordAgentCall(env, agent, "webhook_added", webhookHost(url) ?? "invalid address", {
+          status: 403,
+        });
+        throw new EventsError(
+          "forbidden",
+          `Terroir may not send webhooks to this address. An admin can allow its host at ${settingsUrl(env)}. It has to be a public host name with https on the standard port.`,
+        );
+      }
+      if (!(await hooks.admit(agent.id)))
+        throw new EventsError("resourceExhausted", "Too many requests. Try again in a minute.");
+      try {
+        const result = await next(request, ctx);
+        return renewed ? { ...(result as object), ...renewed } : result;
+      } catch (e) {
+        // The receiver got a request, but it did not confirm the webhook.
+        if (e instanceof EventsError && e.kind === "callbackEndpointError")
+          await recordAgentCall(env, agent, "webhook_added", host, { status: 502 });
+        throw e;
+      }
+    });
+  }
 
   const record = (type: RunEventType, status: number) =>
     recordAgentCall(env, agent, "events", type, { status, workspaceId: selected || undefined });
@@ -124,17 +206,24 @@ export function runEvents(s: Session, disconnect: () => void) {
         `Agents of ${agent.name} are turned off. They or an admin can turn them on at ${settingsUrl(env)}.`,
       ),
     "sign-in": () => new EventsError("forbidden", renewal(s) + " Then continue from your cursor."),
-    workspace: () => new EventsError("notFound", unseen(s, "Workspace")),
+    workspace: () =>
+      new EventsError(
+        "notFound",
+        selected === undefined
+          ? `Agents of ${agent.name} may not see any workspace. They can change that at ${settingsUrl(env)}.`
+          : unseen(s, "Workspace"),
+      ),
   };
   async function read(
     type: RunEventType,
-    args: { workspace?: string; skip_plan_only?: boolean },
+    args: Arguments,
     cursor: string | null,
     limit: number,
+    since?: string,
   ) {
     // An unknown name costs as much time as a hidden workspace.
     if (args.workspace) selected ??= (await workspaceId(env, args.workspace)) ?? "";
-    const filter = { workspaceId: selected, skipPlanOnly: args.skip_plan_only };
+    const filter: Filter = { workspaceId: selected, skipPlanOnly: args.skip_plan_only, since };
     const page = await visibleEvents(env, agent, type, filter, cursor, limit);
     if ("refused" in page) {
       await record(type, page.refused === "workspace" ? 404 : 403);
@@ -142,7 +231,7 @@ export function runEvents(s: Session, disconnect: () => void) {
     }
     // Nothing leaves without a record. An idle connection adds none.
     if (cursor === null || page.events.length) await record(type, 200);
-    return page;
+    return { ...page, filter };
   }
 
   for (const [name, description] of Object.entries(about)) {
@@ -151,7 +240,9 @@ export function runEvents(s: Session, disconnect: () => void) {
       description,
       inputSchema: z.strictObject(type === "workspace.drift_detected" ? { workspace } : filters),
       payloadSchema: payload,
-      async check({ mode, signal: ended, maxEvents = 100 }, args, cursor) {
+      async check({ mode, signal: ended, maxEvents = 100, maxAgeMs }, args, cursor) {
+        // The SDK would go on to look for events. The webhook is already stored.
+        if (mode === "webhook" && (begin || renewed)) return new Promise<never>(() => {});
         try {
           // The first answer confirms the connection, so only later ones wait.
           if (mode === "push" && signal) {
@@ -173,22 +264,25 @@ export function runEvents(s: Session, disconnect: () => void) {
             const expiry = Number(agent.scope!.slice("access:".length)) * 1000;
             setTimeout(disconnect, Math.min(connectionMs, expiry - Date.now() - 1000));
           }
+          if (mode === "webhook") {
+            // The SDK applies this only to events that it sends by itself.
+            const since =
+              maxAgeMs === undefined
+                ? undefined
+                : new Date(Math.max(0, Date.now() - maxAgeMs)).toISOString();
+            const { filter, start, truncated } = await read(type, args, cursor, 1, since);
+            begin = { filter, position: start };
+            return { events: [], cursor: String(start), truncated };
+          }
           const from = cursor === told ? place : cursor;
           const page = await read(type, args, from, Math.min(maxEvents, 100));
           failed = false;
           more = page.hasMore;
           place = page.cursor;
-          const quiet = cursor !== null && !page.events.length && !page.truncated;
+          const { events, truncated, hasMore } = page;
+          const quiet = cursor !== null && !events.length && !truncated;
           told = mode === "push" && quiet ? cursor : place;
-          return {
-            ...page,
-            cursor: told,
-            events: page.events.map(({ at, run, workspace }) => ({
-              eventId: type + "." + run,
-              timestamp: at,
-              data: { run, workspace_id: workspace },
-            })),
-          };
+          return { events: events.map(occurrence), cursor: told, truncated, hasMore };
         } catch (e) {
           failed = true;
           more = false;
@@ -199,5 +293,5 @@ export function runEvents(s: Session, disconnect: () => void) {
       },
     });
   }
-  return extension;
+  return { events: extension, guard };
 }

@@ -46,7 +46,7 @@ flowchart TB
 
 | Decision | Owner and consequence |
 | --- | --- |
-| ADR-1 · Seven actors | [Actor map](02-actor-state-and-crypto.md#1-actor-topology). ProjectDO, WorkspaceDO, RunDO, VariableSetDO, RunnerDO, OrgHubDO and AuditSinkDO each own a distinct decision or projection. IDs survive renames. |
+| ADR-1 · Eight actors | [Actor map](02-actor-state-and-crypto.md#1-actor-topology). ProjectDO, WorkspaceDO, RunDO, VariableSetDO, RunnerDO, OrgHubDO, AuditSinkDO and AgentWebhooksDO each own a distinct decision or projection. IDs survive renames. |
 | ADR-2 · Shared directory | [D1](02-actor-state-and-crypto.md) holds identities, grants, settings, unique names, schedules and graph edges. Use primary reads for authorization. A bookmark alone cannot detect a later revocation. |
 | ADR-3 · Immutable history | [State, artifacts and audit](02-actor-state-and-crypto.md) live in separate buckets. Actors retain active references and index pages. Delete expired artifacts only after checking live and recovery references. |
 | ADR-4 · State ownership | [Workspace admission](10-state-machines.md#admission-and-recovery) serializes writers. Both client uploads and the runner's HTTP backend converge on the same committed head. A runner receives no bucket key. |
@@ -57,7 +57,7 @@ flowchart TB
 | ADR-9 · Boundaries | [Workspace layout](01-monorepo-and-boundaries.md) separates six portable TypeScript packages from Cloudflare and Node adapters. Use the frozen lock and isolated local lanes. |
 | ADR-10 · Repository automation | [GitHub Actions](08-github-actions-and-inbound-oidc.md) exchange a signed proof for scoped authority. Repository administrators decide which authors and code can run. Protect merged bootstrap code as a reader of its state. |
 | ADR-11 · Installation | [The CLI](07-bootstrap-and-terraform-module.md) owns the hosting stack. Terraform manages the organization from its first remote run. Deployment credentials stay outside Terraform. |
-| ADR-12 · Agents | [Each person limits their own agents](13-agents.md) by project and workspace. An agent never gets more than its person has. |
+| ADR-12 · Agents | [Each person limits their own agents](13-agents.md) by project and workspace. An agent never gets more than its person has. Webhooks go only to public hosts that an admin has listed. |
 
 ## 3. Operator and engineering guides
 

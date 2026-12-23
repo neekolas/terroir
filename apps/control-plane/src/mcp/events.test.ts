@@ -1,14 +1,12 @@
 import { DatabaseSync } from "node:sqlite";
-import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import * as fc from "fast-check";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { actorState } from "../actor.fixture";
 import { agentActivity, audit, AuditSinkDO, OrgHubDO } from "../events";
-import { visibility } from "../identity";
 import { registerAgents } from "../identity/agents";
 import type { Principal } from "../platform";
 import { teamApi } from "../team-api.fixture";
-import { runEvents } from "./events";
+import { eventsRequest } from "./events.fixture";
 
 vi.mock("cloudflare:workers", () => ({
   WorkerEntrypoint: class {},
@@ -105,6 +103,7 @@ async function setup() {
   const lost = { signals: false };
   Object.assign(env, {
     AUDIT: { getByName: () => sink },
+    AGENT_WEBHOOKS: { getByName: () => ({ wake: async () => {} }) },
     ORG_HUB: {
       getByName: () => ({
         fetch: (url: string, init: RequestInit) => hub.fetch(new Request(url, init)),
@@ -122,51 +121,24 @@ async function setup() {
     scope: signedIn(7 * 86400),
   };
   let runs = 0;
-  const fail = async (workspace = "own") => {
+  const fail = async (workspace = "own", planOnly = false) => {
     const id = "run-" + ++runs;
-    await audit(env, person, "run.errored", id, { workspaceId: "ws-" + workspace });
+    await audit(env, person, "run.errored", id, { workspaceId: "ws-" + workspace, planOnly });
     return id;
   };
   const other = () => audit(env, person, "workspace.updated", "ws-own");
+  const week = async () => {
+    await wait(8 * 86400_000);
+    agent.scope = signedIn(86400);
+    // Archiving needs R2. Stop there, after old events were removed.
+    await sink.alarm().catch(() => {});
+  };
 
   async function send(method: "events/poll" | "events/stream", params: object) {
     const gone = new AbortController();
-    const handler = createMcpHandler(
-      async () => {
-        const session = { env, agent, call: null as never, visible: await visibility(env, agent) };
-        const extensions = [runEvents(session, () => void handler.close())];
-        return new McpServer({ name: "terroir", version: "1" }, { extensions });
-      },
-      { legacy: "reject", maxSubscriptions: 0 },
-    );
-    const body = {
-      jsonrpc: "2.0",
-      id: 1,
-      method,
-      params: {
-        name: "run.failed",
-        ...params,
-        _meta: {
-          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-          "io.modelcontextprotocol/clientInfo": { name: "Helper", version: "1" },
-          "io.modelcontextprotocol/clientCapabilities": {},
-        },
-      },
-    };
-    const response = await handler.fetch(
-      new Request("https://terroir.test/mcp", {
-        method: "POST",
-        signal: gone.signal,
-        headers: {
-          "content-type": "application/json",
-          accept: "application/json, text/event-stream",
-          "mcp-protocol-version": "2026-07-28",
-          "mcp-method": method,
-          "mcp-name": body.params.name,
-        },
-        body: JSON.stringify(body),
-      }),
-    );
+    const options = { signal: gone.signal };
+    const request = { name: "run.failed", ...params };
+    const response = await eventsRequest(env, agent, method, request, options);
     const messages: Message[] = [];
     const stream = { messages, ended: false, leave: () => gone.abort() };
     void (async () => {
@@ -198,9 +170,9 @@ async function setup() {
         messages.map(({ params, error }) => (params?.error ?? error)?.message).findLast(Boolean),
     });
   }
-  async function poll(cursor: string | null, maxEvents?: number, workspace?: string) {
+  async function poll(cursor: string | null, maxEvents?: number, filter: object = {}) {
     const { messages } = await send("events/poll", {
-      arguments: { workspace },
+      arguments: filter,
       cursor,
       maxEvents,
     });
@@ -210,7 +182,7 @@ async function setup() {
   }
   const calls = async () => (await agentActivity(env, "alex")).calls;
   const connected = () => sockets.filter(({ open }) => open).length;
-  const act = { fail, other, follow, poll, calls, connected };
+  const act = { fail, other, week, follow, poll, calls, connected };
   return { db, agent, sink, sockets, lost, read, reads, ...act };
 }
 const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
@@ -269,14 +241,8 @@ test("an open connection does not show when a hidden workspace is busy", async (
 });
 
 test("an agent hears that events are gone only if it could have seen them", async () => {
-  const { agent, sink, read, reads, fail, poll, follow } = await setup();
+  const { read, reads, fail, week, poll, follow } = await setup();
   const { cursor } = await poll(null);
-  const week = async () => {
-    await wait(8 * 86400_000);
-    agent.scope = signedIn(86400);
-    // Archiving needs R2. Stop there, after old events were removed.
-    await sink.alarm().catch(() => {});
-  };
   await fail("prod");
   await week();
   expect(await poll(cursor)).toMatchObject({ heard: [], truncated: false });
@@ -296,10 +262,33 @@ test("an agent hears that events are gone only if it could have seen them", asyn
   expect(await poll(cursor)).toMatchObject({ heard: expected, truncated: true });
 });
 
+test("an agent hears of a loss after its cursor, of runs that it follows", async () => {
+  const { fail, week, poll, follow } = await setup();
+  const cursors = [(await poll(null)).cursor];
+  const lose = async (planOnly?: boolean) => {
+    await fail("own", planOnly);
+    cursors.push((await poll(null)).cursor);
+  };
+  const lost = (filter?: object) =>
+    Promise.all(cursors.map(async (cursor) => (await poll(cursor, 100, filter)).truncated));
+  await lose();
+  await week();
+  await lose();
+  await lose();
+  await lose(true);
+  await week();
+  expect(await lost()).toEqual([true, true, true, true, false]);
+  expect(await lost({ skip_plan_only: true })).toEqual([true, true, true, false, false]);
+  // A cursor that this organization never gave out.
+  expect(await poll("999")).toMatchObject({ heard: [], truncated: true });
+  const stream = await follow(undefined, "999");
+  expect(stream.messages.filter(({ params }) => params?.truncated)).toHaveLength(1);
+});
+
 test("a hidden workspace and a missing one get the same answer after the same work", async () => {
   const { reads, poll, calls } = await setup();
-  const hidden = await poll(null, 1, "prod");
-  const missing = await poll(null, 1, "missing");
+  const hidden = await poll(null, 1, { workspace: "prod" });
+  const missing = await poll(null, 1, { workspace: "missing" });
   expect(hidden.error).toMatch(/^Workspace not found/);
   expect(missing.error).toBe(hidden.error);
   expect(reads).toHaveBeenCalledTimes(2);
@@ -396,12 +385,14 @@ test("many events at once reach an agent with few reads", async () => {
 
 test("a connection ends with the rights behind it, before anything else is sent", async () => {
   const { db, read, reads, fail, other, follow, poll, connected } = await setup();
+  db.exec("INSERT INTO agent_rules(user_id,workspace_id,level) VALUES('alex','ws-prod','view')");
   const all = await follow();
   const own = await follow("own");
   await wait(2000);
   reads.mockImplementation((query) => {
     const page = read(query);
-    if (page.events.length) db.exec("UPDATE agent_rules SET level='none'");
+    if (page.events.length)
+      db.exec("UPDATE agent_rules SET level='none' WHERE workspace_id='ws-own'");
     return page;
   });
   const missed = await fail();
@@ -421,6 +412,9 @@ test("a connection ends with the rights behind it, before anything else is sent"
   expect(all.error()).toMatch(/turned off/);
   expect(all.ended).toBe(true);
   expect(connected()).toBe(0);
+
+  db.exec("DELETE FROM agent_access; DELETE FROM agent_rules");
+  expect((await follow()).error()).toMatch(/may not see any workspace/);
 });
 
 test("a long answer leaves out what the agent lost access to while it was read", async () => {
@@ -507,12 +501,12 @@ test("events wait while access from a group has ended with the browser sign-in",
   expect(stream.error()).toMatch(/returns when they open https:\/\/terroir\.test in a browser/);
   // Whether the workspace is hidden, missing or one of those that return.
   for (const name of ["own", "prod", "missing"])
-    expect((await poll(stream.cursor(), 1, name)).error, name).toBe(stream.error());
+    expect((await poll(stream.cursor(), 1, { workspace: name })).error, name).toBe(stream.error());
   // Nobody has to sign in for a workspace that does not need it, or for one
   // that is closed to agents anyway.
   db.exec("INSERT INTO agent_rules(user_id,workspace_id,level) VALUES('alex','ws-prod','view')");
   expect((await poll(stream.cursor())).error).toMatch(/in a browser/);
-  expect((await poll(stream.cursor(), 1, "prod")).heard).toEqual([]);
+  expect((await poll(stream.cursor(), 1, { workspace: "prod" })).heard).toEqual([]);
   db.exec("UPDATE agent_rules SET level='none' WHERE workspace_id='ws-own'");
   expect((await poll(stream.cursor())).heard).toEqual([]);
   db.exec("UPDATE agent_rules SET level='view' WHERE workspace_id='ws-own'");
@@ -523,7 +517,7 @@ test("events wait while access from a group has ended with the browser sign-in",
 test("recent activity lists the workspaces that an agent followed", async () => {
   const { db, fail, poll, follow, calls } = await setup();
   db.exec("INSERT INTO agent_rules(user_id,workspace_id,level) VALUES('alex','ws-prod','view')");
-  for (const name of ["own", "prod", "own"]) await poll(null, 1, name);
+  for (const name of ["own", "prod", "own"]) await poll(null, 1, { workspace: name });
   const rows = async () =>
     (await calls()).map(({ workspaceId, calls }) => [workspaceId, calls] as const);
   expect(await rows()).toEqual([

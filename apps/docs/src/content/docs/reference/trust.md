@@ -16,6 +16,7 @@ For example, a GitHub job with `plan` permission cannot download production stat
 | `read-outputs` or an approved consumer workspace | All current outputs, including sensitive values fetched individually. Output sharing alone excludes historical versions and raw state. |
 | Terroir token issued to GitHub Actions | One workspace within the granted scope. Even `apply` cannot download state, raw plan JSON or sensitive output values. |
 | Control plane and its deployers | The service can decrypt stored data. Anyone who can replace its code can exercise that access. |
+| Host allowed for [webhooks of agents](/workspaces/agents/#send-events-to-a-webhook) | The kind and time of run events, the IDs of the run and the workspace, and how much happened in the organization in between. No names, logs or values. |
 
 Marking a variable sensitive hides its saved value in the variable API. Terraform still receives the value during remote execution. A [consumer](/workspaces/variables/) can copy an output into its own state. Revoking a grant prevents future reads but cannot recall copies.
 

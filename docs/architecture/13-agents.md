@@ -24,8 +24,10 @@ The [handlers](../../apps/control-plane/src/identity/agents.ts) accept only a br
 | Control | Who | Notes |
 | --- | --- | --- |
 | Allow agents | Organization admins | Off after installation and after an upgrade. Policies stay when it is turned off. |
+| Webhook hosts | Organization admins | No host after installation, so agents cannot use [webhooks](#5-webhooks). |
 | My agents | The person | Independent of the admin's switch below |
 | A person's agents | Organization admins | An admin can turn them off, and only an admin can undo that. An admin cannot undo a person's own choice. |
+| A webhook | The agent and its person | The person can remove it on the page. Removing the host or turning agents off [ends it too](#52-delivery). |
 | Rules | The person | Nobody can widen the access of another person's agents. Admins can read all policies. |
 
 Removing a member deletes their policy, so a new invitation starts without agent access. Each change is in the audit log. A new level or switch position is recorded with it.
@@ -77,7 +79,7 @@ All agents of one person share a rate limit.
 
 ## 4. Events
 
-An agent can [follow runs](../../apps/control-plane/src/mcp/events.ts) instead of asking again and again. The server implements the Events extension of the protocol, with an open connection and with polling.
+An agent can [follow runs](../../apps/control-plane/src/mcp/events.ts) instead of asking again and again. The server implements the Events extension of the protocol, with an open connection, with polling and with [webhooks](#5-webhooks).
 
 | Event | When |
 | --- | --- |
@@ -91,14 +93,47 @@ An event holds the run ID and the workspace ID, nothing else. The agent reads th
 
 The [audit actor](../../apps/control-plane/src/events.ts) writes an event in the same transaction as the audit entry behind it, and keeps it for at least seven days. The cursor of an agent is a number in the audit log. After a pause the agent continues from its cursor. If events that it could see are already gone, the answer says so. The same event can arrive twice, always with the same ID.
 
-[One function](../../apps/control-plane/src/mcp/feed.ts) decides which events an agent gets. It reads the events first and then the switches, the person's rights and the policy, so nothing is sent that was taken away in between. A hidden workspace is refused like a missing one. The size of an answer depends only on events that the agent may see. The cursor grows with every audit entry, so an agent can tell that something else happened in the organization, but not what. On an open connection it moves only with an event for the agent, because the connection looks right after each run event and would show its time.
+[One function](../../apps/control-plane/src/mcp/feed.ts) decides which events an agent gets. It reads the events first and then the switches, the person's rights and the policy, so nothing is sent that was taken away in between. A hidden workspace is refused like a missing one. The size of an answer depends only on events that the agent may see. The cursor grows with every audit entry, so an agent can tell that something else happened in the organization, but not what. On an open connection it moves only with an event for the agent, because the connection looks right after each run event and would show its time. Timing can still show that run events happen somewhere: an open connection ends early in a very busy organization, and an event waits up to a second behind another one.
 
-A subscription to all workspaces leaves out the events that the agent may not see at that moment. If a rule or a right returns, an agent cannot count on getting them later. Access from an identity provider group is different, because it ends with every browser sign-in and usually returns the next day. While it is missing, a subscription is refused with a message that says so, and the agent continues from its cursor afterwards. Only one that names a workspace that the agent still sees goes on.
+A subscription to all workspaces leaves out the events that the agent may not see at that moment. If a rule or a right returns, an agent cannot count on getting them later. The subscription is refused once the agent may not see any workspace. Access from an identity provider group is different, because it ends with every browser sign-in and usually returns the next day. While it is missing, a subscription is refused with a message that says so, and the agent continues from its cursor afterwards. Only one that names a workspace that the agent still sees goes on.
 
 An open connection waits on [OrgHubDO](../../apps/control-plane/src/events.ts), which only signals that run events may exist. The connection also looks once a minute, so a lost signal causes a delay but no loss. When agents are turned off, the hub closes the connection at once. Otherwise it ends after an hour or just before the sign-in expires, and the client connects again. It also ends after 400 checks, because one request may query D1 only 1,000 times. Many events at once cause one check a second. One person's agents can hold 50 connections. A client that disappears frees its place with the next heartbeat, within 30 seconds.
 
 A followed event is recorded like a tool call, with its type and the chosen workspace but not each run. A refusal is recorded too, except for an unknown event type or invalid input. An idle connection adds no records.
 
-## 5. Webhooks (future)
+## 5. Webhooks
 
-This part is not implemented. The server will also send these events to webhooks on public hosts that an admin has listed.
+An agent that runs as a service can have the same events sent to an address of its own. The protocol library checks the request, asks the receiver to confirm it with a code and [signs](../../apps/control-plane/src/webhooks/post.ts) each message with the secret of the agent. It follows [Standard Webhooks](https://www.standardwebhooks.com/). A message holds what an event holds, so it reveals two IDs, the type and a time. Its own ID contains the number in the audit log, so a receiver can also tell how much happened in the organization between two messages.
+
+### 5.1 Where Terroir may send
+
+Terroir sends only to hosts that an admin has listed. An admin can list any public host name. No setting, variable or level lets a deployed installation send to an internal address. Several checks stand behind each other:
+
+| Check | Where | Refuses |
+| --- | --- | --- |
+| [Form of the host](../../apps/control-plane/src/webhooks/address.ts) | When an admin lists it, when an agent adds a webhook and before every request | IP addresses in any spelling, single words, `localhost`, names that end in `.internal`, `.local` or another reserved ending, and Terroir's own host |
+| [Form of the address](../../apps/control-plane/src/webhooks/address.ts) | When an agent adds a webhook and before every request | Everything but `https` on port 443, and a user name or password |
+| [List](../../apps/control-plane/src/webhooks/post.ts) | Before every request, from the primary database | A host that is not listed, or no longer. An entry covers exactly one host and none of its subdomains. |
+| Redirects | Every answer | A redirect counts as a failure and is never followed. |
+| Address behind the name | Cloudflare, when it connects | A name that resolves to a private, loopback or link-local address |
+
+A Worker cannot see which address a name resolves to, so Terroir cannot make the last check itself. Cloudflare [documents it](https://developers.cloudflare.com/workers/runtime-apis/fetch/) as always active for deployed Workers, whatever their compatibility flags. A lookup of our own before the request would prove nothing, because the answer can change in between. The documented list does not name some special ranges: `100.64.0.0/10`, `192.0.0.0/24`, `198.18.0.0/15`, `240.0.0.0/4` and the IPv6 forms that carry an IPv4 address. What protects these is that a Worker has no route into a private network unless someone adds a binding for one, and Terroir has none.
+
+A host in the same Cloudflare zone could otherwise be reached behind Access. The flag `global_fetch_strictly_public` in the [deployment configuration](../../tools/bootstrap/deploy-config.ts) sends such a request through the front door, like one from outside. Terroir refuses to send without the flag.
+
+A local stack never contacts a real host. Its development server [replaces](../../apps/control-plane/vite.config.ts) the one line that sends with a call to the receiver of a test. A build does not contain that code.
+
+### 5.2 Delivery
+
+[AgentWebhooksDO](../../apps/control-plane/src/webhooks/actor.ts) keeps all webhooks and sends one event after the other for each of them. At most five requests run at once, and at most two for one person, so a slow receiver does not hold up another person. The address and the secret are sealed like other secrets, because an address can contain a token. Pages, logs and the audit log show only the host.
+
+- **Rights.** Before every message it reads the list of hosts, the switches, the person's rights and the policy again. Removing a host ends its webhooks at once and without another request. If the access is gone, the receiver gets one last message that says so, without the workspace. A webhook for all workspaces ends when the agent may not see any. Until then it moves on past hidden events, as [described above](#4-events). While the access only waits for a new browser sign-in, a webhook keeps its place and sends nothing.
+- **Changes.** A change of access counts within a second, or within a minute if the signal for it was lost. A webhook can outlast a switch that is turned off and on again in that time.
+- **Workspace.** A webhook for one workspace stays with it when it is renamed. If another workspace has the name by the next renewal, the webhook ends and the agent gets a new one under its rights there.
+- **Order.** An event is sent again until the receiver answers with a success, always with the same ID. Only then follows the next one. `410` and `413` drop that one event. A receiver can get an event twice and has to compare the ID.
+- **Failures.** Terroir waits 5 seconds, 30 seconds, 2 minutes and 5 minutes. After the fifth failure in a row it pauses until the agent renews the webhook, and then continues where it stopped. An answer has to arrive within 5 seconds.
+- **Lifetime.** A webhook lasts one hour and the agent renews it. An agent that is gone leaves nothing behind.
+- **Gaps.** If events older than seven days were lost, the receiver gets a message that says so.
+- **Limits.** A person's agents can have 20 webhooks and add or renew 30 a minute.
+
+Adding and ending a webhook and every event are recorded like a tool call. The last message has no record of its own. The receiver's answer is never stored or shown, only its status code, so a webhook cannot be used to read from a host.
