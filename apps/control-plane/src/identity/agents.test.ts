@@ -101,9 +101,6 @@ test("a rule reports what its person may do in the workspaces that it covers", a
   const { api, db } = host();
   db.exec("INSERT INTO projects(id,name) VALUES('prj-empty','empty')");
   db.exec(
-    "UPDATE workspaces SET settings=json_set(settings,'$.autoApplyRunTrigger',json('true')) WHERE id='ws-prod'",
-  );
-  db.exec(
     "INSERT INTO run_triggers(id,source,destination,created) VALUES('rt-1','ws-own','ws-prod','')",
   );
   const rules = async (user: string) =>
@@ -114,10 +111,19 @@ test("a rule reports what its person may do in the workspaces that it covers", a
     api(user, "PUT", "/rules/" + target, { level });
   await set("owner", "prj-p", "approve");
   await set("owner", "prj-empty", "approve");
+  // Runs that the trigger starts wait for approval by default.
+  expect((await rules("owner"))["prj-p"]).toMatchObject({ limit: "approve", cascades: false });
+  db.exec(
+    "UPDATE workspaces SET settings=json_set(settings,'$.autoApplyRunTrigger',json('true')) WHERE id='ws-prod'",
+  );
   expect(await rules("owner")).toMatchObject({
     "prj-p": { limit: "approve", cascades: true },
     "prj-empty": { limit: "approve", cascades: false },
   });
+  // No rule reaches the workspace that manages Terroir itself.
+  db.exec("UPDATE workspaces SET name='platform-bootstrap' WHERE id='ws-own'");
+  expect((await rules("owner"))["prj-p"]).toMatchObject({ limit: "approve", cascades: false });
+  db.exec("UPDATE workspaces SET name='own' WHERE id='ws-own'");
   // The workspace with the trigger now has its own rule.
   await set("owner", "ws-own", "start");
   expect(await rules("owner")).toMatchObject({
@@ -135,6 +141,25 @@ test("a rule reports what its person may do in the workspaces that it covers", a
   }
   db.exec("DELETE FROM team_grants");
   expect((await rules("alex"))["ws-own"]).toMatchObject({ limit: "none", cascades: false });
+});
+
+test("a rule for a project without a workspace in reach reports the rights in a new workspace", async () => {
+  const { api, db } = host();
+  db.exec("DELETE FROM team_grants");
+  const limit = async () => {
+    await api("alex", "PUT", "/rules/prj-p", { level: "approve" });
+    return (await api("alex", "GET")).data.rules[0].limit;
+  };
+  const access = (rights: object) =>
+    db
+      .prepare("UPDATE teams SET attributes=json_set(attributes,'$.organization-access',json(?))")
+      .run(JSON.stringify(rights));
+  access({ "read-projects": true });
+  expect(await limit()).toBe("none");
+  db.exec("DELETE FROM workspaces");
+  expect(await limit()).toBe("none");
+  access({ "read-projects": true, "manage-workspaces": true });
+  expect(await limit()).toBe("approve");
 });
 
 test("admins see every policy, and a rule is deleted only for its own person", async () => {

@@ -22,7 +22,8 @@ async function flag(c: Ctx) {
 
 async function overview(c: Ctx) {
   const p = person(c);
-  const { projectIds, workspacePermissions, workspaceProjects } = await visibility(c.env, p);
+  const { projectIds, workspacePermissions, workspaceProjects, permissionsWhenAdded } =
+    await visibility(c.env, p);
   const [settings, access, rules, sources, own] = await c.var.db.batch<Record<string, unknown>>([
     c.var.db.prepare("SELECT agents_enabled FROM organization_settings"),
     c.var.db.prepare("SELECT off,blocked FROM agent_access WHERE user_id=?").bind(p.id),
@@ -51,15 +52,13 @@ async function overview(c: Ctx) {
     blocked: !!access.results[0]?.blocked,
     rules: policy.map(({ target, level }) => {
       const covered = reach(target);
+      const held = covered.map(([, permitted]) => permitted);
+      if (!held.length && projectIds.has(target)) held.push(permissionsWhenAdded(target));
       return {
         target,
         level,
         // What the person may do there. Their agents can never do more.
-        // A project rule that covers no workspace yet has nothing to compare.
-        limit:
-          !covered.length && projectIds.has(target)
-            ? "approve"
-            : agentLimit(covered.map(([, permitted]) => permitted)),
+        limit: agentLimit(held),
         cascades:
           level === "approve" &&
           covered.some(([id, permitted]) => permitted.has("apply") && cascading.has(id)),

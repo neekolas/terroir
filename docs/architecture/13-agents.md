@@ -15,7 +15,7 @@ A policy is a list of rules. Each rule names a project or a workspace and one le
 
 [`agentPermissions`](../../packages/rbac/src/index.ts) maps a level to capabilities. An agent gets the capabilities that both the level and the person's current rights allow. No level includes state, outputs or changing settings. Agents never reach the workspace that manages Terroir.
 
-A rule can name a level above the person's own rights. It then has no effect beyond those rights. The page says so where the person has less in every workspace that the rule covers.
+A rule can name a level above the person's own rights. It then has no effect beyond those rights. The page says so where the person has less in every workspace that the rule covers. If a project rule covers none that they can see, it compares their rights in a new workspace of that project.
 
 ## 2. Who can change what
 

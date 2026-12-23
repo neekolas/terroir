@@ -278,7 +278,7 @@ export function Agents() {
   return (
     <>
       <Head title="Agents" description="Choose what AI agents may do on your behalf." />
-      <Data result={loading || error ? { error } : result}>
+      <Data result={result}>
         {(data) => (
           <>
             {admin ? (
@@ -295,7 +295,9 @@ export function Agents() {
                 <p className="warning">An admin has to allow agents for this organization first.</p>
               )
             )}
-            <MyAgents data={data} />
+            <Data result={loading || error ? { error } : { data }}>
+              {(data) => <MyAgents data={data} />}
+            </Data>
             {admin && <Everyone />}
           </>
         )}
