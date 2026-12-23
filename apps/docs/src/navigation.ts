@@ -17,7 +17,7 @@ export const sections = [
       { slug: "workspaces/access", label: "Projects and permissions" },
       { slug: "workspaces/variables", label: "Variables and outputs" },
       { slug: "workspaces/automation", label: "Drift and triggers" },
-      { slug: "workspaces/agents", label: "AI agents" },
+      { slug: "workspaces/agents", label: "AI agents (MCP)" },
     ],
   },
   {
