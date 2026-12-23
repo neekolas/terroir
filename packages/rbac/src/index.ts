@@ -59,6 +59,28 @@ export function ciPermissions(scope: string): Capability[] {
   return permitted;
 }
 
+// What a person can allow their own agents to do, from least to most.
+export const agentLevels = ["none", "view", "start", "approve"] as const;
+export type AgentLevel = (typeof agentLevels)[number];
+
+// The most an agent can do at a level. It also never gets more than its person has.
+// State, outputs and settings are missing on purpose.
+export function agentPermissions(level: AgentLevel): Capability[] {
+  const permitted: Capability[] = [];
+  if (level === "none") return permitted;
+  permitted.push("read", "runs:read", "variables:read");
+  if (level !== "view") permitted.push("plan", "queue");
+  if (level === "approve") permitted.push("apply");
+  return permitted;
+}
+// The highest level that a person's own rights can fill in at least one workspace.
+export function agentLimit(workspaces: Set<Capability>[]): AgentLevel {
+  const some = (action: Capability) => workspaces.some((permitted) => permitted.has(action));
+  if (some("apply")) return "approve";
+  if (some("queue") || some("plan")) return "start";
+  return some("read") ? "view" : "none";
+}
+
 // The provider reads granular permissions even for fixed presets. Use the same
 // mapping on both the JSON:API representation and the authorization path.
 export function workspacePreset(access: unknown) {

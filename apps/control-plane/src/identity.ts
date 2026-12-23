@@ -3,6 +3,7 @@ import { registerOAuth } from "./identity/oauth";
 import { registerTrust } from "./identity/trust";
 import { registerTeams } from "./identity/teams";
 import { registerTokens } from "./identity/tokens";
+import { registerAgents } from "./identity/agents";
 
 export {
   authenticate,
@@ -25,4 +26,5 @@ export function registerIdentity(app: App) {
   registerTrust(app);
   registerTeams(app);
   registerTokens(app);
+  registerAgents(app);
 }

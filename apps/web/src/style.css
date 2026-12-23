@@ -121,6 +121,35 @@ button[aria-pressed="true"] {
   background: var(--hover);
   border-color: var(--sub);
 }
+button.switch,
+button.switch:hover:not(:disabled) {
+  position: relative;
+  width: 38px;
+  min-height: 22px;
+  padding: 0;
+  border-radius: 11px;
+  background: var(--elev);
+  flex: none;
+}
+button.switch:before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--sub);
+  transition: transform 120ms;
+}
+button.switch[aria-checked="true"],
+button.switch[aria-checked="true"]:hover:not(:disabled) {
+  background: var(--accent);
+  border-color: transparent;
+}
+button.switch[aria-checked="true"]:before {
+  background: white;
+  transform: translateX(16px);
+}
 button.primary {
   background: var(--fg);
   color: var(--canvas);

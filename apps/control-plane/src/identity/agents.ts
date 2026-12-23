@@ -1,0 +1,151 @@
+import { agentLevels, agentLimit, type AgentLevel, type Capability } from "@terroir-infra/rbac";
+import { fail, type App, type Ctx } from "../platform";
+import { dashboard } from "../ownership";
+import { payload } from "./common";
+import { requirePermission, visibility } from "./authorization";
+import { activeUserQuery } from "./lifecycle";
+
+type Rule = { target: string; level: AgentLevel };
+
+// Only the person decides what their agents may do, in their own browser session.
+function person(c: Ctx) {
+  if (!dashboard(c)) fail(403, "Manage agents from a browser session");
+  return c.var.principal;
+}
+async function flag(c: Ctx) {
+  const { enabled } = await payload(c);
+  if (typeof enabled !== "boolean") fail(422, "Expected true or false");
+  c.set("change", enabled ? "on" : "off");
+  return enabled;
+}
+
+async function overview(c: Ctx) {
+  const p = person(c);
+  await requirePermission(c, "read");
+  const { workspacePermissions, workspaceProjects } = await visibility(c.env, p);
+  const [settings, access, rules, sources] = await c.var.db.batch<Record<string, unknown>>([
+    c.var.db.prepare("SELECT agents_enabled FROM organization_settings"),
+    c.var.db.prepare("SELECT off,blocked FROM agent_access WHERE user_id=?").bind(p.id),
+    c.var.db
+      .prepare(
+        "SELECT coalesce(workspace_id,project_id) AS target,level FROM agent_rules WHERE user_id=?",
+      )
+      .bind(p.id),
+    // An approved run in one of these starts a run elsewhere that applies by itself.
+    c.var.db.prepare(`SELECT DISTINCT e.source FROM run_triggers e
+      JOIN workspaces d ON d.id=e.destination
+      WHERE json_extract(d.settings,'$.autoApplyRunTrigger')=1`),
+  ]);
+  const own = rules.results as Rule[];
+  const separate = new Set(own.map((r) => r.target));
+  const cascading = new Set(sources.results.map((r) => r.source as string));
+  const reach = (target: string): [string, Set<Capability>][] =>
+    [...workspacePermissions].filter(
+      ([id]) => id === target || (workspaceProjects.get(id) === target && !separate.has(id)),
+    );
+  return c.json({
+    enabled: !!settings.results[0]?.agents_enabled,
+    off: !!access.results[0]?.off,
+    blocked: !!access.results[0]?.blocked,
+    rules: own.map(({ target, level }) => {
+      const covered = reach(target);
+      return {
+        target,
+        level,
+        // What the person may do there. Their agents can never do more.
+        limit: agentLimit(covered.map(([, permitted]) => permitted)),
+        cascades:
+          level === "approve" &&
+          covered.some(([id, permitted]) => permitted.has("apply") && cascading.has(id)),
+      };
+    }),
+  });
+}
+
+async function setRule(c: Ctx) {
+  const p = person(c);
+  const target = c.req.param("target")!;
+  const { level } = await payload(c);
+  if (!agentLevels.includes(level as AgentLevel)) fail(422, "Unknown level");
+  c.set("change", level as string);
+  const { projectIds, workspaceIds } = await visibility(c.env, p);
+  const column = projectIds.has(target) ? "project_id" : "workspace_id";
+  if (column === "workspace_id" && !workspaceIds.has(target))
+    fail(404, "Project or workspace not found");
+  // Agents can never reach the workspace that manages Terroir itself.
+  const saved = await c.var.db
+    .prepare(`INSERT INTO agent_rules(user_id,${column},level)
+      SELECT u.id,?,? FROM (${activeUserQuery}) u
+      WHERE NOT EXISTS (SELECT 1 FROM workspaces WHERE id=? AND bootstrap=1)
+      ON CONFLICT(user_id,${column}) DO UPDATE SET level=excluded.level RETURNING level`)
+    .bind(target, level as string, p.id, target)
+    .first();
+  if (!saved) fail(422, "Agents cannot use this workspace");
+  return c.body(null, 204);
+}
+
+async function setSwitch(c: Ctx, userId: string, column: "off" | "blocked", enabled: boolean) {
+  const saved = await c.var.db
+    .prepare(`INSERT INTO agent_access(user_id,${column})
+      SELECT u.id,? FROM (${activeUserQuery}) u WHERE true
+      ON CONFLICT(user_id) DO UPDATE SET ${column}=excluded.${column} RETURNING user_id`)
+    .bind(Number(!enabled), userId)
+    .first();
+  if (!saved) fail(404, "Active member not found");
+  return c.body(null, 204);
+}
+
+export function registerAgents(app: App) {
+  app.get("/api/internal/agents", overview);
+  app.put("/api/internal/agents", async (c) => {
+    person(c);
+    const enabled = await flag(c);
+    await requirePermission(c, "admin");
+    await c.var.db
+      .prepare("UPDATE organization_settings SET agents_enabled=?")
+      .bind(Number(enabled))
+      .run();
+    return c.body(null, 204);
+  });
+  app.put("/api/internal/agents/mine", async (c) =>
+    setSwitch(c, person(c).id, "off", await flag(c)),
+  );
+  app.put("/api/internal/agents/rules/:target", setRule);
+  app.delete("/api/internal/agents/rules/:target", async (c) => {
+    const target = c.req.param("target");
+    await c.var.db
+      .prepare("DELETE FROM agent_rules WHERE user_id=? AND coalesce(workspace_id,project_id)=?")
+      .bind(person(c).id, target)
+      .run();
+    return c.body(null, 204);
+  });
+  app.get("/api/internal/agents/people", async (c) => {
+    person(c);
+    await requirePermission(c, "admin");
+    const { results } = await c.var.db
+      .prepare(`SELECT u.id,u.email,ifnull(a.off,0) AS off,ifnull(a.blocked,0) AS blocked,
+        (SELECT json_group_array(json_object('target',coalesce(r.workspace_id,r.project_id),'level',r.level))
+          FROM agent_rules r WHERE r.user_id=u.id) AS rules
+        FROM users u LEFT JOIN agent_access a ON a.user_id=u.id
+        WHERE u.disabled=0 AND (a.user_id IS NOT NULL
+          OR EXISTS (SELECT 1 FROM agent_rules r WHERE r.user_id=u.id))
+        ORDER BY u.email`)
+      .all<{ id: string; email: string; off: number; blocked: number; rules: string }>();
+    return c.json({
+      people: results.map((r) => ({
+        id: r.id,
+        email: r.email,
+        off: !!r.off,
+        blocked: !!r.blocked,
+        rules: JSON.parse(r.rules) as Rule[],
+      })),
+    });
+  });
+  // An admin can stop a person's agents, but never change what they may do.
+  app.put("/api/internal/agents/people/:id", async (c) => {
+    person(c);
+    const enabled = await flag(c);
+    await requirePermission(c, "admin");
+    return setSwitch(c, c.req.param("id"), "blocked", enabled);
+  });
+}

@@ -241,6 +241,50 @@ export function CheckBox({
     </label>
   );
 }
+// Saves at once. The control follows the stored value, not the click.
+export function Switch({
+  label,
+  on,
+  disabled,
+  change,
+}: {
+  label: string;
+  on: boolean;
+  disabled?: boolean;
+  change: (on: boolean) => Promise<unknown>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  return (
+    <>
+      {error && (
+        <p className="bad" role="alert">
+          {error}
+        </p>
+      )}
+      <button
+        type="button"
+        role="switch"
+        className="switch"
+        aria-label={label}
+        aria-checked={on}
+        aria-busy={busy}
+        disabled={disabled || busy}
+        onClick={async () => {
+          setBusy(true);
+          setError("");
+          try {
+            await change(!on);
+          } catch (e) {
+            setError(message(e));
+          }
+          refresh();
+          setBusy(false);
+        }}
+      />
+    </>
+  );
+}
 export function Select({
   label,
   name,
