@@ -1,11 +1,12 @@
 import { agentLevels, agentLimit, type AgentLevel, type Capability } from "@terroir-infra/rbac";
-import { agentActivity, agentsLastUsed } from "../events";
-import { fail, type App, type Ctx } from "../platform";
+import { agentActivity, agentsLastUsed, webhooks } from "../events";
+import { fail, type App, type Ctx, type Env } from "../platform";
 import { dashboard } from "../ownership";
 import { payload } from "./common";
 import { requirePermission, visibility } from "./authorization";
 import { activeUserQuery } from "./lifecycle";
 import { bootstrapName } from "../directory/input";
+import { publicHost } from "../webhooks/address";
 
 type Rule = { target: string; level: AgentLevel };
 
@@ -25,7 +26,9 @@ async function overview(c: Ctx) {
   const p = person(c);
   const { projectIds, workspacePermissions, workspaceProjects, permissionsWhenAdded } =
     await visibility(c.env, p);
-  const [settings, access, rules, sources, own] = await c.var.db.batch<Record<string, unknown>>([
+  const [settings, access, rules, sources, own, hosts] = await c.var.db.batch<
+    Record<string, unknown>
+  >([
     c.var.db.prepare("SELECT agents_enabled FROM organization_settings"),
     c.var.db.prepare("SELECT off,blocked FROM agent_access WHERE user_id=?").bind(p.id),
     c.var.db
@@ -38,7 +41,9 @@ async function overview(c: Ctx) {
       JOIN workspaces d ON d.id=e.destination
       WHERE json_extract(d.settings,'$.autoApplyRunTrigger')=1`),
     c.var.db.prepare("SELECT id FROM workspaces WHERE bootstrap=1"),
+    c.var.db.prepare("SELECT host FROM agent_webhook_hosts"),
   ]);
+  const listed = new Set(hosts.results.map((r) => r.host as string));
   for (const { id } of own.results) workspacePermissions.delete(id as string);
   const policy = rules.results as Rule[];
   const separate = new Set(policy.map((r) => r.target));
@@ -47,7 +52,10 @@ async function overview(c: Ctx) {
     [...workspacePermissions].filter(
       ([id]) => id === target || (workspaceProjects.get(id) === target && !separate.has(id)),
     );
+  const receivers = await webhooksOf(c.env, p.id);
   return c.json({
+    // Skips one that is about to end because its host is gone from the list.
+    webhooks: receivers && receivers.filter(({ host }) => listed.has(host)),
     address: c.env.MCP_ACCESS_AUD ? c.env.APP_ORIGIN + "/mcp" : null,
     enabled: !!settings.results[0]?.agents_enabled,
     off: !!access.results[0]?.off,
@@ -67,6 +75,16 @@ async function overview(c: Ctx) {
       };
     }),
   });
+}
+
+// The switches on the page have to work even if this does not.
+async function webhooksOf(env: Env, id: string) {
+  try {
+    return await webhooks(env).list(id);
+  } catch (e) {
+    console.error("Webhooks unavailable", (e as Error).name);
+    return null;
+  }
 }
 
 async function setRule(c: Ctx) {
@@ -118,6 +136,7 @@ async function activity(c: Ctx) {
       ...call,
       runId: /^run-[A-Za-z0-9]{16,64}$/.test(target) ? target : undefined,
       workspaceId: workspaceId && workspaceIds.has(workspaceId) ? workspaceId : undefined,
+      host: call.tool.startsWith("webhook_") ? target : undefined,
     })),
     next,
   });
@@ -146,6 +165,43 @@ export function registerAgents(app: App) {
       .prepare("DELETE FROM agent_rules WHERE user_id=? AND coalesce(workspace_id,project_id)=?")
       .bind(person(c).id, target)
       .run();
+    return c.body(null, 204);
+  });
+  // The person's own webhooks. The agent that added one can add it again.
+  app.delete("/api/internal/agents/webhooks/:id", async (c) => {
+    if (!(await webhooks(c.env).remove(c.req.param("id"), person(c).id)))
+      fail(404, "Webhook not found");
+    return c.body(null, 204);
+  });
+  app.get("/api/internal/agents/webhook-hosts", async (c) => {
+    person(c);
+    await requirePermission(c, "admin");
+    const { results } = await c.var.db
+      .prepare("SELECT host FROM agent_webhook_hosts ORDER BY host")
+      .all<{ host: string }>();
+    return c.json({ hosts: results.map(({ host }) => host) });
+  });
+  app.put("/api/internal/agents/webhook-hosts/:host", async (c) => {
+    person(c);
+    await requirePermission(c, "admin");
+    const host = publicHost(c.req.param("host"));
+    if (!host) fail(422, "Enter a public host name, such as hooks.example.com");
+    if (host === new URL(c.env.APP_ORIGIN).host) fail(422, "Terroir cannot call itself");
+    await c.var.db
+      .prepare("INSERT OR IGNORE INTO agent_webhook_hosts(host) VALUES(?)")
+      .bind(host)
+      .run();
+    return c.body(null, 204);
+  });
+  app.delete("/api/internal/agents/webhook-hosts/:host", async (c) => {
+    person(c);
+    await requirePermission(c, "admin");
+    const host = publicHost(c.req.param("host")) ?? "";
+    await c.var.db.prepare("DELETE FROM agent_webhook_hosts WHERE host=?").bind(host).run();
+    // Without this they end with their next check, unless the host is back by then.
+    await webhooks(c.env)
+      .endHost(host)
+      .catch(() => console.warn("Webhooks of a removed host not ended yet"));
     return c.body(null, 204);
   });
   app.get("/api/internal/agents/people", async (c) => {

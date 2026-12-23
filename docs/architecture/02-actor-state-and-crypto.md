@@ -21,6 +21,7 @@ Use the [registered bindings](../../tools/bootstrap/deploy-config.ts) and their 
 | [RunnerDO](../../apps/control-plane/src/runner.ts) · `RUNNERS` | `runner:<phase>:<runId>` | Own the execution attempt, container, dispatch record and bounded recovery channel for one plan or apply. |
 | [OrgHubDO](../../apps/control-plane/src/events.ts) · `ORG_HUB` | `org-hub:primary` | Track a change sequence and hibernatable sockets of browsers and agents. |
 | [AuditSinkDO](../../apps/control-plane/src/events.ts) · `AUDIT` | `audit-sink:shard-0` | Own mutation intents, pending events, the sealed batch and archive cursor. Keep seven days of tool calls and run events for [agents](13-agents.md). |
+| [AgentWebhooksDO](../../apps/control-plane/src/webhooks/actor.ts) · `AGENT_WEBHOOKS` | `agent-webhooks:primary` | Own the [webhooks of agents](13-agents.md#5-webhooks), their place in the run events and the retries. |
 
 [Workspace and run adapters](../../apps/control-plane/src/platform.ts) use stable IDs. State version and configuration IDs encode their workspace. Resolve the parent and check both access and the stored identity. GitHub Actions exchanges proof against workspace or project policy, so there is no repository actor.
 

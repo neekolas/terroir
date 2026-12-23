@@ -58,7 +58,20 @@ An agent does not have to ask again and again. If its client supports the Events
 - a run starts, waits for approval, fails or completes
 - a drift check finds changes that were made outside Terraform.
 
-It can follow one workspace or all that it may see, and leave out runs that never apply. After a break of up to seven days it catches up on what it missed. If you take away its access to a workspace for a while, it can miss the runs from that time. If your own access comes from groups of your identity provider, the agent stops hearing about those workspaces when your browser sign-in ends. It catches up after you open Terroir again.
+It can follow one workspace or all that it may see, and leave out runs that never apply. After a break of up to seven days it catches up on what it missed. If you take away its access to a workspace for a while, it can miss the runs from that time. If some of your access comes from groups of your identity provider, the agent hears nothing after your browser sign-in ends, and catches up when you open Terroir again. Only an agent that follows a single workspace goes on, if you have access to that one without a group.
+
+### Send events to a webhook
+
+An agent that runs as a service can have events sent to an address of its own. It adds the webhook itself, but only for a host that an admin allows. At first there is none.
+
+1. As an admin, open **Agents** and choose **Allow host** under **Webhook hosts**.
+2. Enter the exact host name, such as `hooks.example.com`. Subdomains need their own entry.
+
+Every public host name is possible. Terroir never sends to an internal address, and no setting changes that. It refuses IP addresses and internal names such as `localhost` or `*.internal`, uses only `https` on port 443, and follows no redirects. Cloudflare refuses the connection if a public name points to a private address.
+
+A message contains the kind of event, the time, the IDs of the run and the workspace, and a number that grows with all activity in the organization. The agent reads the rest from Terroir with its own rights. Everyone’s agents can use an allowed host, so allow only hosts that you trust with this information.
+
+Your own webhooks are listed on the **Agents** page, where you can remove them. If a receiver fails five times in a row, Terroir pauses until the agent renews the webhook. It continues with the event that failed.
 
 ## Check what agents did
 
@@ -73,8 +86,10 @@ The history of a run shows who started, approved or canceled it, and through whi
 | Your own agents | Turn off **My agents** |
 | The agents of one person, as an admin | Turn them off under **Everyone’s agents**. The person cannot turn them back on. |
 | All agents, as an admin | Turn off **Allow agents**. The rules stay for later. |
+| One webhook | Remove it under **Webhooks**. An agent that is still connected can add it again. |
+| All webhooks to a host, as an admin | Remove the host under **Webhook hosts** |
 
-Each switch takes effect with the agent’s next request. An apply that is already running continues. To disconnect a single agent, remove the server in that agent.
+Each switch takes effect with the agent’s next request, and before the next message to a webhook. An apply that is already running continues. To disconnect a single agent, remove the server in that agent. Its webhooks can continue for up to an hour, so remove them under **Webhooks** as well.
 
 Removing a member in **Permissions** also stops their agents and deletes their rules.
 
@@ -85,4 +100,5 @@ Removing a member in **Permissions** also stops their agents and deletes their r
 | The **Agents** page shows no address, or the sign-in page never opens | [Upgrade Terroir](/operations/upgrade/). The upgrade adds the sign-in for agents, also if someone deleted its Access application. [Legacy installations](/operations/legacy/) do not support agents. |
 | Cloudflare rejects the redirect address | [Allow it](#allow-an-agent-that-runs-on-the-web) |
 | The sign-in works, but every request is refused | Sign in to Terroir in the browser once with the same account. Then check the switches on the **Agents** page. |
+| The agent cannot add a webhook | An admin has to allow the exact host. The receiver has to be reachable from the internet over `https` and answer within 5 seconds. |
 | The agent finds no workspaces | Add access on the **Agents** page, and check that you can open the workspace yourself |

@@ -8,6 +8,7 @@ import { runTasks } from "./mcp/tasks";
 import { may, registerTools } from "./mcp/tools";
 import { renewal, settingsUrl, type Session } from "./mcp/view";
 import { fail, type App, type Principal } from "./platform";
+import { anyListedHost } from "./webhooks/post";
 
 function instructions(s: Session) {
   const { env, agent, visible } = s;
@@ -53,6 +54,7 @@ export function registerMcp(app: App) {
       .clone()
       .json()
       .catch(() => undefined);
+    const method = String((body as { method?: unknown } | undefined)?.method);
     const claimed: Principal = { ...person, agent: reportedName(body) };
     const agent = await revalidate(env, claimed);
     if (!agent) {
@@ -71,15 +73,21 @@ export function registerMcp(app: App) {
           visible: await visibility(env, agent),
         };
         const { tasks, follow } = runTasks(session);
+        const { events, guard } = runEvents(session, {
+          // Until an admin allows a host, nobody can receive one.
+          offersWebhooks: method.startsWith("events/") && (await anyListedHost(env)),
+          disconnect: () => void handler.close(),
+        });
         const server = new McpServer(
           { name: "terroir", title: "Terroir", version: env.TERROIR_VERSION },
           {
-            extensions: [tasks, runEvents(session, () => void handler.close())],
+            extensions: [tasks, events],
             instructions: instructions(session),
             capabilities: { tools: { listChanged: false } },
           },
         );
         registerTools(server, session, follow);
+        guard(server);
         return server;
       },
       {

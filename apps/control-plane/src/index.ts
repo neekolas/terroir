@@ -25,6 +25,7 @@ export { VariableSetDO } from "./variables";
 export { RunnerDO } from "./runner";
 export { GatewayAuthority } from "./gateway";
 export { AuditSinkDO, OrgHubDO } from "./events";
+export { AgentWebhooksDO } from "./webhooks/actor";
 
 // Browser and bearer clients share handlers, never authentication paths.
 const app = new Hono<AppEnv>({

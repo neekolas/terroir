@@ -17,9 +17,21 @@ function host() {
     ('alex','alex@example.test','alex-sub'),('owner','owner@example.test','owner-sub')`);
   db.exec("INSERT INTO team_memberships VALUES('deployers','alex')");
   const calls = [
-    { seq: 3, outcome: "ok", target: "run-aaaaaaaaaaaaaaaa", workspaceId: "ws-own" },
-    { seq: 2, outcome: "refused", target: "acme", workspaceId: "ws-prod" },
-    { seq: 1, outcome: "refused", target: "run-things", workspaceId: null },
+    {
+      seq: 3,
+      tool: "get_run",
+      outcome: "ok",
+      target: "run-aaaaaaaaaaaaaaaa",
+      workspaceId: "ws-own",
+    },
+    { seq: 2, tool: "get_workspace", outcome: "refused", target: "acme", workspaceId: "ws-prod" },
+    {
+      seq: 1,
+      tool: "webhook_added",
+      outcome: "refused",
+      target: "hooks.example.org",
+      workspaceId: null,
+    },
   ];
   const at = "2026-12-01T00:00:00.000Z";
   const audit = {
@@ -29,10 +41,14 @@ function host() {
     ],
     agentActivity: (id: string) => ({ calls: id === "alex" ? calls : [], next: null }),
   };
-  Object.assign(env, { AUDIT: { getByName: () => audit } });
+  const webhooks = { list: (): object[] => [], remove: () => false };
+  Object.assign(env, {
+    AUDIT: { getByName: () => audit },
+    AGENT_WEBHOOKS: { getByName: () => webhooks },
+  });
   const api = async (user: string, method: string, path = "", data?: unknown) =>
     call("browser:" + user, method, "/api/internal/agents" + path, data);
-  return { api, call, db, env };
+  return { api, call, db, env, webhooks };
 }
 
 test("each level adds to the one before and none reaches state, outputs or settings", () => {
@@ -60,12 +76,27 @@ test("an API token cannot change what agents may do", async () => {
     ["GET", "/people", undefined],
     ["GET", "/activity", undefined],
     ["PUT", "/people/alex", { enabled: false }],
+    ["DELETE", "/webhooks/sub-1", undefined],
+    ["GET", "/webhook-hosts", undefined],
+    ["PUT", "/webhook-hosts/hooks.example.org", undefined],
+    ["DELETE", "/webhook-hosts/hooks.example.org", undefined],
   ] as const)
     expect(
       (await call("admin-user", method, "/api/internal/agents" + path, data)).status,
       method + path,
     ).toBe(403);
   expect((await api("alex", "GET")).data).toMatchObject({ enabled: false, blocked: false });
+});
+
+test("a person can still turn agents off while the webhooks cannot be read", async () => {
+  const { api, webhooks } = host();
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  webhooks.list = () => {
+    throw new Error("Overloaded");
+  };
+  expect((await api("alex", "PUT", "/mine", { enabled: false })).status).toBe(204);
+  expect((await api("alex", "GET")).data).toMatchObject({ off: true, webhooks: null });
+  vi.restoreAllMocks();
 });
 
 test("neither a person nor an admin can turn agents back on that the other one turned off", async () => {
@@ -204,9 +235,15 @@ test("activity is a person's own and names no workspace that is hidden from the 
   const { api } = host();
   const activity = async (user: string) => (await api(user, "GET", "/activity")).data.calls;
   expect(await activity("alex")).toEqual([
-    { seq: 3, outcome: "ok", runId: "run-aaaaaaaaaaaaaaaa", workspaceId: "ws-own" },
-    { seq: 2, outcome: "refused" },
-    { seq: 1, outcome: "refused" },
+    {
+      seq: 3,
+      tool: "get_run",
+      outcome: "ok",
+      runId: "run-aaaaaaaaaaaaaaaa",
+      workspaceId: "ws-own",
+    },
+    { seq: 2, tool: "get_workspace", outcome: "refused" },
+    { seq: 1, tool: "webhook_added", outcome: "refused", host: "hooks.example.org" },
   ]);
   expect(await activity("admin-user")).toEqual([]);
 });

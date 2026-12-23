@@ -5,6 +5,7 @@ import type { RunDO, RunWorkflow } from "./runs";
 import type { VariableSetDO } from "./variables";
 import type { RunnerDO } from "./runner";
 import type { OrgHubDO, AuditSinkDO } from "./events";
+import type { AgentWebhooksDO } from "./webhooks/actor";
 
 export type Permission = import("@terroir-infra/rbac").Capability;
 export interface Principal {
@@ -59,6 +60,7 @@ export interface Env {
   RUNNERS: DurableObjectNamespace<RunnerDO>;
   ORG_HUB: DurableObjectNamespace<OrgHubDO>;
   AUDIT: DurableObjectNamespace<AuditSinkDO>;
+  AGENT_WEBHOOKS: DurableObjectNamespace<AgentWebhooksDO>;
   TOKEN_LIMIT: RateLimit;
   RUN_LIMIT: RateLimit;
   MCP_LIMIT: RateLimit;

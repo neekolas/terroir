@@ -3,6 +3,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { text as body } from "node:stream/consumers";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
@@ -16,6 +18,7 @@ const {
   TERROIR_AGENT_JWT: agentJwt,
   TERROIR_ORG: org,
   TERROIR_TMP: tmp,
+  TERROIR_MOCK_PORT: receiverPort,
 } = process.env as Record<string, string>;
 assert.equal(new URL(origin).hostname, "127.0.0.1");
 
@@ -83,9 +86,14 @@ async function configure(id: string, terraform: string) {
 }
 
 const answers: string[] = [];
-async function connect(jwt = agentJwt, version = "2026-07-28", followRuns = true) {
+async function connect(
+  jwt = agentJwt,
+  version = "2026-07-28",
+  followRuns = true,
+  webhook?: { url: string },
+) {
   const tasks = new TasksClientExtension();
-  const events = new EventsClientExtension();
+  const events = new EventsClientExtension({ webhook });
   const client = new Client(
     { name: "check", title: "Check\u202e agent", version: "1.0" },
     {
@@ -129,7 +137,7 @@ async function connect(jwt = agentJwt, version = "2026-07-28", followRuns = true
   async function listen(
     name: string,
     filter: Json = {},
-    delivery: "push" | "poll" = "push",
+    delivery: "push" | "poll" | "webhook" = "push",
     cursor: string | null = null,
   ) {
     const subscription = await events.subscribe({ name, arguments: filter, delivery, cursor });
@@ -436,6 +444,107 @@ assert.deepEqual(
 for (const { delay } of [created, waiting, completed, drifted].flatMap(({ heard }) => heard))
   assert(delay < 5000, "An event took " + delay + " ms");
 
+// Webhooks go to the hosts that an admin listed. The local stack sends them all
+// to this receiver, with the host that it would have called.
+const hook = "https://hooks.example.com/agent?key=address-key";
+const receiving = await connect(agentJwt, "2026-07-28", true, { url: hook });
+const accept = receiving.events.createWebhookHandler();
+type Post = { host: string; path: string; id: string; body: Json; status: number };
+let posts: Post[] = [];
+let answer: "agent" | "refuse" | "redirect" = "agent";
+const receiver = createServer(async (req, res) => {
+  const raw = await body(req);
+  const headers = new Headers(req.headers as Record<string, string>);
+  const reply =
+    answer === "agent"
+      ? await accept(new Request(origin + req.url, { method: "POST", headers, body: raw }))
+      : answer === "refuse"
+        ? new Response("no")
+        : new Response(null, { status: 307, headers: { Location: "/elsewhere" } });
+  posts.push({
+    host: headers.get("x-webhook-host")!,
+    path: req.url!,
+    id: headers.get("webhook-id")!,
+    body: JSON.parse(raw),
+    status: reply.status,
+  });
+  res.writeHead(reply.status, Object.fromEntries(reply.headers)).end(await reply.text());
+}).listen(Number(receiverPort), "127.0.0.1");
+receiver.unref();
+const hosts = "agents/webhook-hosts/";
+for (const host of [
+  "localhost",
+  "intranet",
+  "127.0.0.1",
+  "2130706433",
+  "[::1]",
+  "metadata.google.internal",
+  "hooks.example.com:8443",
+  new URL(origin).host,
+])
+  await dashboard(hosts + encodeURIComponent(host), "PUT", undefined, 422);
+const byHook = (name: string, filter?: Json) => receiving.listen(name, filter, "webhook");
+await assert.rejects(byHook("run.created"));
+await dashboard(hosts + "other.example.com", "PUT", undefined, 204);
+await receiving.events.list();
+await rejected(byHook("run.created"), /admin can allow its host/);
+assert.equal(posts.length, 0);
+await dashboard(hosts + "HOOKS.example.com", "PUT", undefined, 204);
+answer = "refuse";
+await assert.rejects(byHook("run.created"));
+assert.deepEqual(
+  posts.map(({ body }) => body.type),
+  ["verification"],
+);
+answer = "agent";
+await rejected(byHook("run.created", { workspace: "db" }), /^Workspace not found/);
+const hooked = await byHook("run.created");
+posts = [];
+await apiRun(db);
+const sent = await apiRun(web, { "plan-only": true });
+await until(() => hooked.heard.length > 0, "webhook");
+assert.deepEqual(heard(hooked), [sent]);
+assert(hooked.heard[0].delay < 5000);
+assert.deepEqual(
+  posts.map(({ host, path, status }) => ({ host, path, status })),
+  [{ host: "hooks.example.com", path: "/agent?key=address-key", status: 200 }],
+);
+// A redirect is a failure. The same message comes again after five seconds.
+answer = "redirect";
+posts = [];
+const late = await apiRun(web, { "plan-only": true });
+await until(() => posts.length > 0, "redirected webhook");
+const showsWebhooks = async () => (await dashboard("agents")).webhooks as Json[];
+await sleep(500);
+const [shown] = await showsWebhooks();
+assert.deepEqual([shown.host, shown.state, shown.error], ["hooks.example.com", "retrying", "307"]);
+answer = "agent";
+await until(() => hooked.heard.length > 1, "repeated webhook");
+assert.deepEqual(heard(hooked), [sent, late]);
+assert.deepEqual(
+  posts.map(({ path }) => path),
+  ["/agent?key=address-key", "/agent?key=address-key"],
+);
+assert.equal(posts[0].id, posts[1].id);
+// The page ends one webhook, and a host that is no longer listed ends all of its.
+await byHook("run.failed");
+posts = [];
+await dashboard("agents/webhooks/" + shown.id, "DELETE", undefined, 204);
+await until(() => posts.length > 0, "last webhook");
+assert.equal(posts[0].body.type, "terminated");
+assert.deepEqual(
+  (await showsWebhooks()).map(({ type }) => type),
+  ["run.failed"],
+);
+posts = [];
+await dashboard(hosts + "hooks.example.com", "DELETE", undefined, 204);
+assert.deepEqual(await showsWebhooks(), []);
+await agent.follow((await apiRun(jobs)) + ".plan");
+await sleep(1000);
+assert.equal(posts.length, 0);
+await dashboard(hosts + "hooks.example.com", "PUT", undefined, 204);
+await byHook("run.completed");
+
 // A run can bring its own variables. Agents hear that it does, not which values.
 const own = await apiRun(web, {
   "plan-only": true,
@@ -463,6 +572,8 @@ await rejected(agent.call("list_workspaces"), /turned off/);
 await rejected(agent.tasks.get(planTask), /turned off/);
 for (const { ended } of [created, waiting, completed, drifted])
   assert.match((await ended).message, /turned off/);
+await until(() => posts.at(-1)?.body.type === "terminated", "end of the webhook");
+assert.deepEqual(await showsWebhooks(), []);
 let state: string;
 do {
   await sleep(300);
@@ -510,3 +621,10 @@ record("agent.get_run_log", first, 200);
 record("agent.events", "run.created", 200);
 record("agent.events", "run.created", 403);
 record("agent.events", "run.failed", 404);
+for (const status of [200, 403, 502]) record("agent.webhook_added", "hooks.example.com", status);
+assert.deepEqual(
+  recorded.filter((e) => e.action === "agent.webhook_ended").map((e) => e.details.reason),
+  ["access", "host", "removed"],
+);
+assert(!JSON.stringify(events).includes("address-key"));
+await receiving.client.close();

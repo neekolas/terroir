@@ -87,6 +87,7 @@ const worker = {
   WORKER_NAME: process.env.TERROIR_LANE,
   MAX_BODY_BYTES: process.env.TERROIR_TEST_MAX_BODY_BYTES,
   TERROIR_INSPECTOR_PORT: process.env.TERROIR_INSPECTOR_PORT,
+  TERROIR_MOCK_PORT: process.env.TERROIR_MOCK_PORT,
   D1_DATABASE_ID: "00000000-0000-4000-8000-000000000001",
   ACCESS_TEAM_DOMAIN: issuer,
   // Do not inherit another lane's mock identity provider. Only a test driver

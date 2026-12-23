@@ -44,6 +44,9 @@ function sink(env: Env) {
 function hub(env: Env) {
   return env.ORG_HUB.getByName("org-hub:primary");
 }
+export function webhooks(env: Env) {
+  return env.AGENT_WEBHOOKS.getByName("agent-webhooks:primary");
+}
 
 // Tells an agent's action from one of its person. The name is the agent's own claim.
 const through = ({ kind, agent }: Principal): Row => (kind === "agent" ? { agent } : {});
@@ -130,13 +133,13 @@ export async function recordDenial(
   await sink(env).recordRepeated(auditEvent(actor, action, target, details));
 }
 
-// One tool call. An agent may ask for the same run every few seconds.
+// One tool call, or one event. An agent may ask for the same run every few seconds.
 export async function recordAgentCall(
   env: Env,
   actor: Principal,
   tool: string,
   target: string,
-  details: { status: number; workspaceId?: string },
+  details: { status: number; workspaceId?: string; reason?: string },
 ) {
   await sink(env).recordRepeated(auditEvent(actor, "agent." + tool, target, details));
 }
@@ -151,6 +154,7 @@ type RunEventQuery = {
   after: string | null;
   workspaceId?: string;
   skipPlanOnly?: boolean;
+  since?: string;
   limit: number;
 };
 // Does not know who asks. The caller leaves out what they may not see.
@@ -291,8 +295,13 @@ export class OrgHubDO extends DurableObject<Env> {
       target: "organization",
     });
     const checks = new Map<string, Promise<Principal | null>>();
-    await Promise.all(
-      this.ctx.getWebSockets().map(async (socket) => {
+    // Webhooks check their rights again after every change, like the sockets.
+    const wake = webhooks(this.env)
+      .wake()
+      .catch(() => console.warn("Webhook signal unavailable"));
+    await Promise.all([
+      wake,
+      ...this.ctx.getWebSockets().map(async (socket) => {
         try {
           const p = socket.deserializeAttachment() as Principal;
           const key = JSON.stringify([p.kind, p.id, p.scope]);
@@ -304,7 +313,7 @@ export class OrgHubDO extends DurableObject<Env> {
           socket.close(1011, "Reconnect");
         }
       }),
-    );
+    ]);
   }
   async webSocketMessage(socket: WebSocket, message: string | ArrayBuffer) {
     if (message !== "ping") return socket.close(1008, "Unsupported message");
@@ -400,34 +409,36 @@ export class AuditSinkDO extends DurableObject<Env> {
   // The events share the numbers of the audit log, which only grow. So a cursor
   // stays valid when the oldest events are gone, and `gone` tells which
   // workspaces lost some since then.
-  runEvents({ type, after, workspaceId, skipPlanOnly, limit }: RunEventQuery) {
+  runEvents({ type, after, workspaceId, skipPlanOnly, since = "", limit }: RunEventQuery) {
     const { sql, kv } = this.ctx.storage;
     const last = kv.get<number>("last") ?? 0;
     const start = after === null || !/^\d{1,15}$/.test(after) ? NaN : Number(after);
     if (!(start <= last)) {
       const unknown = after !== null;
-      return { events: [], gone: [], unknown, cursor: String(last), hasMore: false };
+      return { events: [], gone: [], unknown, start: last, cursor: String(last), hasMore: false };
     }
     const which = [start, type, workspaceId ?? null, Number(!skipPlanOnly)];
     const events = sql
       .exec<RunEvent>(
         `SELECT seq,type,at,run,workspace FROM run_events
-          WHERE seq>? AND type=? AND workspace=coalesce(?,workspace) AND plan_only<=?
+          WHERE seq>? AND type=? AND workspace=coalesce(?,workspace) AND plan_only<=? AND at>=?
           ORDER BY seq LIMIT ?`,
         ...which,
+        since,
         limit,
       )
       .toArray();
     const gone = sql
-      .exec<{ workspace: string }>(
-        `SELECT DISTINCT workspace FROM run_events_gone
-          WHERE seq>? AND type=? AND workspace=coalesce(?,workspace) AND plan_only<=?`,
+      .exec<{ workspace: string; seq: number }>(
+        `SELECT workspace,max(seq) AS seq FROM run_events_gone
+          WHERE seq>? AND type=? AND workspace=coalesce(?,workspace) AND plan_only<=?
+          GROUP BY workspace`,
         ...which,
       )
       .toArray();
     const hasMore = events.length === limit;
     const cursor = String(hasMore ? events.at(-1)!.seq : last);
-    return { events, gone, unknown: false, cursor, hasMore };
+    return { events, gone, unknown: false, start, cursor, hasMore };
   }
   private pruneRunEvents() {
     const { sql } = this.ctx.storage;

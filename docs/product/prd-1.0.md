@@ -20,6 +20,7 @@ The [implementation contracts](../architecture/09-implementation-contracts.md) d
 | One organization, projects, workspaces, direct and inherited team grants, remote and local execution | Multi-tenant hosting, billing, external agent pools |
 | GitHub Actions with inbound OIDC and separate plan and apply conditions | GitHub App, inbound webhooks, native VCS connections, policy sets, run tasks, cost estimation |
 | Managed Cloudflare workload identity with AWS and Google Cloud | Anthropic, OpenAI and custom credential exchanges |
+| [AI agents over MCP](../architecture/13-agents.md) with the rights that each person gives their own agents, run events and webhooks to listed public hosts | Filtering events by project |
 | Per-object encryption, single active root key, independent seed escrow and offline recovery | Automatic key rotation |
 
 ## 3. A usable installation

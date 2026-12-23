@@ -49,7 +49,7 @@ The plugin generates per-app `.cloudflare/types/index.d.ts` and build output und
 
 | Binding | Runtime owner |
 | --- | --- |
-| `PROJECTS`, `WORKSPACES`, `RUNS`, `VARIABLE_SETS`, `RUNNERS`, `ORG_HUB`, `AUDIT` | Seven SQLite Durable Objects. [The entrypoint](../../apps/control-plane/src/index.ts) re-exports ProjectDO, WorkspaceDO, RunDO, VariableSetDO, RunnerDO, OrgHubDO and AuditSinkDO. Use the existing address helpers for each object. |
+| `PROJECTS`, `WORKSPACES`, `RUNS`, `VARIABLE_SETS`, `RUNNERS`, `ORG_HUB`, `AUDIT`, `AGENT_WEBHOOKS` | Eight SQLite Durable Objects. [The entrypoint](../../apps/control-plane/src/index.ts) re-exports ProjectDO, WorkspaceDO, RunDO, VariableSetDO, RunnerDO, OrgHubDO, AuditSinkDO and AgentWebhooksDO. Use the existing address helpers for each object. |
 | `RUN_WORKFLOW` | One RunWorkflow dispatches a phase by run ID, phase and receipt ID. RunDO persists approval and reconciles results by alarm. A separate [minute trigger](../../apps/control-plane/src/automation.ts) checks due schedules. |
 | `DB` | D1 directory, identity and configuration. Bind the database name and UUID. Use the [schema migrations](../../apps/control-plane/migrations/). Authorization reads start at the primary even with read replication enabled. |
 | `STATE_BUCKET`, `ARTIFACTS_BUCKET`, `AUDIT_BUCKET` | Separate R2 stores for state and recovery evidence, run artifacts, and audit history. `STATE_BUCKET_NAME` participates in authenticated object identity. |

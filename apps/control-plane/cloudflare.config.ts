@@ -9,6 +9,11 @@ export default defineConfig(({ mode, isPreview }) => {
   const { worker, containers } = controlConfig(process.env, version, local);
   return {
     containers: [...containers],
-    worker: { ...worker, triggers: [...worker.triggers], entrypoint },
+    worker: {
+      ...worker,
+      compatibilityFlags: [...worker.compatibilityFlags],
+      triggers: [...worker.triggers],
+      entrypoint,
+    },
   };
 });

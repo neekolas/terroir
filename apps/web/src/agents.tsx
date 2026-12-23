@@ -2,11 +2,34 @@ import { useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { Plus } from "lucide-react";
 import { api, text, useOrg, useRead, when } from "./api";
-import { Action, Badge, CopyButton, Data, Head, Panel, Switch, Table, useSaved } from "./ui";
+import {
+  Action,
+  Badge,
+  CopyButton,
+  Data,
+  ErrorBox,
+  Head,
+  Panel,
+  Switch,
+  Table,
+  useSaved,
+} from "./ui";
 
 type Level = "none" | "view" | "start" | "approve";
 type Rule = { target: string; level: Level };
+type Webhook = {
+  id: string;
+  host: string;
+  agent: string;
+  type: string;
+  workspaceId?: string;
+  skipPlanOnly?: boolean;
+  state: "active" | "retrying" | "paused";
+  error: string | null;
+  deliveredAt: string | null;
+};
 type Overview = {
+  webhooks: Webhook[] | null;
   address: string | null;
   enabled: boolean;
   off: boolean;
@@ -28,6 +51,7 @@ type Call = {
   agent: string;
   tool: string;
   runId?: string;
+  host?: string;
   workspaceId?: string;
   outcome: "ok" | "refused" | "failed";
 };
@@ -63,7 +87,20 @@ const tools: Record<string, string> = {
   cancel_run: "Cancel run",
   approve_run: "Approve run",
   events: "Follow run events",
+  webhook_added: "Add webhook",
+  webhook_ended: "End webhook",
   unknown_tool: "Unknown tool",
+};
+const events: Record<string, string> = {
+  "run.created": "Run created",
+  "run.needs_approval": "Run needs approval",
+  "run.failed": "Run failed",
+  "run.completed": "Run completed",
+  "workspace.drift_detected": "Drift found",
+};
+const failures: Record<string, string> = {
+  connection_refused: "No connection",
+  timeout: "No answer in time",
 };
 const toggle = (path: string) => (enabled: boolean) => api("/agents" + path, "PUT", { enabled });
 
@@ -255,6 +292,97 @@ function MyAgents({ data }: { data: Overview }) {
   );
 }
 
+function Webhooks({ rows }: { rows: Webhook[] }) {
+  const { names } = useTargets();
+  return (
+    <Panel title="Webhooks">
+      <Table headers={["Host", "Event", "Workspace", "Status", "Actions"]}>
+        {rows.map((row) => (
+          <tr key={row.id}>
+            <td>
+              <strong>{row.host}</strong>
+              <p>{row.agent}</p>
+            </td>
+            <td>
+              {events[row.type] ?? row.type}
+              {row.skipPlanOnly && <p>Without plan-only runs</p>}
+            </td>
+            <td>
+              {row.workspaceId ? (names.get(row.workspaceId)?.name ?? row.workspaceId) : "All"}
+            </td>
+            <td>
+              {row.state !== "active" && <Badge status={row.state} />}
+              {row.error && <p>{failures[row.error] ?? "Answered " + row.error}</p>}
+              <p>{row.deliveredAt ? "Last sent " + when(row.deliveredAt) : "Nothing sent yet"}</p>
+            </td>
+            <td>
+              <Action
+                label="Remove"
+                danger
+                title={"Remove webhook to " + row.host + "?"}
+                submit={() => api("/agents/webhooks/" + row.id, "DELETE")}
+              >
+                <p>An agent that is still connected can add it again.</p>
+              </Action>
+            </td>
+          </tr>
+        ))}
+      </Table>
+    </Panel>
+  );
+}
+
+function WebhookHosts() {
+  const result = useRead<{ hosts: string[] }>("/agents/webhook-hosts");
+  return (
+    <Panel
+      title="Webhook hosts"
+      tools={
+        <Action
+          label={
+            <>
+              <Plus />
+              Allow host
+            </>
+          }
+          title="Allow host"
+          save="Allow"
+          submit={(f) =>
+            api("/agents/webhook-hosts/" + encodeURIComponent(text(f, "host").trim()), "PUT")
+          }
+        >
+          <label>
+            Host
+            <input name="host" required placeholder="hooks.example.com" />
+          </label>
+          <p>Everyone’s agents can then have run events sent there.</p>
+        </Action>
+      }
+    >
+      <Data
+        result={{ data: result.data?.hosts, error: result.error }}
+        empty="Agents cannot use webhooks until you allow a host"
+      >
+        {(hosts) =>
+          hosts.map((host) => (
+            <div key={host} className="line spread">
+              <strong className="grow">{host}</strong>
+              <Action
+                label="Remove"
+                danger
+                title={"Remove " + host + "?"}
+                submit={() => api("/agents/webhook-hosts/" + host, "DELETE")}
+              >
+                <p>Webhooks to this host end.</p>
+              </Action>
+            </div>
+          ))
+        }
+      </Data>
+    </Panel>
+  );
+}
+
 function Activity() {
   const { names } = useTargets();
   const [history, set] = useState<number[]>([]);
@@ -280,6 +408,7 @@ function Activity() {
                   <td>
                     {tools[row.tool] ?? row.tool}
                     {row.calls > 1 && " (" + row.calls + " times)"}
+                    {row.host && <code className="sub">{row.host}</code>}
                     {runId && (
                       <code className="sub">
                         {workspaceId ? <Link to={path + "/runs/" + runId}>{runId}</Link> : runId}
@@ -403,6 +532,14 @@ export function Agents() {
             <Data result={loading || error ? { error } : { data }}>
               {(data) => <MyAgents data={data} />}
             </Data>
+            {data.webhooks ? (
+              data.webhooks.length > 0 && !loading && !error && <Webhooks rows={data.webhooks} />
+            ) : (
+              <Panel title="Webhooks">
+                <ErrorBox error="Webhooks could not be loaded" />
+              </Panel>
+            )}
+            {admin && <WebhookHosts />}
             {admin && <Everyone />}
             {!loading && !error && <Activity />}
           </>
