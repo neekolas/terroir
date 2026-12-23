@@ -187,7 +187,7 @@ test("an upgrade adds one sign-in for agents, also after it was interrupted or s
   expect(app).toMatchObject({
     oauth_configuration: {
       dynamic_client_registration: { allow_any_on_loopback: true, allowed_uris: [] },
-      grant: { access_token_lifetime: "15m", session_duration: "168h" },
+      grant: { access_token_lifetime: "15m", session_duration: "8760h" },
     },
   });
   // Another command holds the installation. There is nothing to add, so go on.

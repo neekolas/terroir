@@ -235,9 +235,11 @@ test("a receiver gets every event once and in order, whatever it answered in bet
           }
           return reply;
         });
+      let ends = Date.now() + lifetimeMs;
       const renewed = async () => {
         failures = 0;
         expect(await renew()).not.toBeNull();
+        ends = Date.now() + lifetimeMs;
       };
       use("ok");
       await fail();
@@ -250,8 +252,8 @@ test("a receiver gets every event once and in order, whatever it answered in bet
         else if (step === "restart") restart();
         else if (typeof step === "string") use(step);
         else {
+          if (Date.now() + step >= ends) await renewed();
           vi.advanceTimersByTime(step);
-          if (step === 300_000) await renewed();
         }
         await tick();
         expect(accepted).toEqual(published.slice(0, accepted.length));
@@ -259,10 +261,11 @@ test("a receiver gets every event once and in order, whatever it answered in bet
       use("missing");
       published.push(await fail());
       await renewed();
-      for (let i = 0; i < 9; i++) {
+      for (const wait of [...waits.slice(1), 300_000, 300_000]) {
         await tick();
-        vi.advanceTimersByTime(300_000);
+        vi.advanceTimersByTime(wait);
       }
+      await tick();
       expect(failures).toBe(5);
       use("ok");
       await renewed();
@@ -522,10 +525,11 @@ test("a renewal ends a pause at once and tells how sending went", async () => {
   await start();
   await fail();
   respond(() => new Response(null, { status: 500 }));
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 5; i++) {
     await tick();
     vi.advanceTimersByTime(300_000);
   }
+  await tick();
   expect(list()).toMatchObject([{ state: "paused", error: "500" }]);
   expect(posts).toHaveLength(5);
   respond(() => new Response());

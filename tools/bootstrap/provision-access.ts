@@ -115,8 +115,9 @@ const agentSignIn = {
       allow_any_on_loopback: true,
       allowed_uris: [],
     },
-    // Access checks its policies again whenever it renews the short token.
-    grant: { access_token_lifetime: "15m", session_duration: "168h" },
+    // A person signs in once a year. Access checks its policies again whenever it
+    // renews the short token, so that one decides how soon a removal counts.
+    grant: { access_token_lifetime: "15m", session_duration: "8760h" },
   },
 };
 const people: Record<string, { name: string; aud: string }> = {

@@ -38,7 +38,9 @@ type Message = { webhook: Webhook; target: Target; key: string; body: object; po
 // When a webhook has to be checked again.
 type Check = { person: string; at: number; running: boolean; slow: boolean };
 
-export const lifetimeMs = 60 * 60_000;
+// Terroir does not hear of a sign-in that ends in Cloudflare. The agent can renew
+// until its token expires, 15 minutes at most, so its webhooks end within an hour.
+export const lifetimeMs = 30 * 60_000;
 const perPerson = 20;
 const newPerMinute = 30;
 // After the last wait, sending pauses until the agent renews the webhook.
