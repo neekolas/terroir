@@ -149,7 +149,7 @@ function installation() {
     ],
     ["/zones", () => [{ name: "example.org", id: zone, account: { id: account } }]],
     ["/access/organizations", () => ({ auth_domain: team })],
-    ["/access/identity_providers", () => [{ id: idp, name: "idp", type: "github" }]],
+    ["/access/identity_providers", () => [{ id: idp, name: "idp", type: "okta" }]],
     ["/secrets_store/stores", () => [{ id: store, name: "s" }]],
     ["/d1/database", () => [{ name: "tf-directory", uuid }]],
     [

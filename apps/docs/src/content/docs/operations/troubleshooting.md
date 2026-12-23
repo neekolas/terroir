@@ -11,9 +11,10 @@ Check **State versions** and any associated run before retrying. A timeout or HT
 
 | Symptom | Next step |
 | --- | --- |
-| Emailed codes do not count as MFA | Add an identity provider that reports MFA in Cloudflare Zero Trust, or [allow sign-in without MFA](/reference/setup/#sign-in-without-mfa). |
-| The members policy does not match `mfa` | Compare `mfa` in `terroir.json` with the members policy in Access. [Correct the one that is wrong](/reference/setup/#sign-in-without-mfa). |
-| Several identity providers match | Select a provider that reports MFA, unless you opted out, and repeat `install` with `--idp ID`. |
+| No identity provider reports MFA | Your project requires MFA. Add a provider [that counts](/reference/setup/#what-counts-as-mfa) in Cloudflare Zero Trust, or set `"mfa": "optional"` in `terroir.json`. |
+| Access says your account does not have access | Check that you signed in with the owner's email. If the project requires MFA, check that your provider [reports it](/reference/setup/#what-counts-as-mfa). |
+| The members policy does not match `mfa` | Compare `mfa` in `terroir.json` with the members policy in Access. [Correct the one that is wrong](/reference/setup/#change-the-setting-later). |
+| Several identity providers match | Repeat `install` with `--idp ID`. If you require MFA, select a provider that reports it. |
 | The deployment preview changed | Recheck the target, files and cloud resources. A new digest needs separate review. |
 | Status reports `deployed` | Keep the updated project. Run `install` interactively as owner. This continues setup without repeating a recorded deployment. |
 | The owner login cannot return | Use the same computer for browser and CLI, with an available local port from 10000 through 10010. For remote agents, use [owner handoff](/start/agents/). |

@@ -81,7 +81,7 @@ test("agents sign in as the members do, with an audience of their own", async ()
   }
 });
 
-test("emailed codes are accepted only by an installation that opted out of MFA", async () => {
+test("an installation that requires MFA accepts only providers that report it", async () => {
   const pin = { type: "onetimepin", id: hex(5), name: "" };
   const github = { type: "github", id: hex(6), name: "GitHub" };
   const choose = async (providers: object[], mfa?: Installation["mfa"], idp?: string) => {
@@ -97,14 +97,20 @@ test("emailed codes are accepted only by an installation that opted out of MFA",
     const input = { ...config, mfa } as Installation;
     return (await discover(api as unknown as Cloudflare, input, { idp })).idp;
   };
+  const cloudflare = { type: "cloudflare", id: hex(7), name: "Cloudflare" };
+  const okta = { type: "okta", id: hex(8), name: "Okta" };
   for (const mfa of [undefined, "required"] as const) {
-    await expect(choose([pin], mfa)).rejects.toThrow('set "mfa" to "optional"');
-    await expect(choose([pin, github], mfa, pin.id)).rejects.toThrow("do not count as MFA");
-    expect(await choose([pin, github], mfa)).toBe(github.id);
+    for (const provider of [pin, github, cloudflare]) {
+      await expect(choose([provider], mfa)).rejects.toThrow('set "mfa" to "optional"');
+      await expect(choose([provider, okta], mfa, provider.id)).rejects.toThrow("reports it");
+    }
+    expect(await choose([pin, github, cloudflare, okta], mfa)).toBe(okta.id);
   }
   expect(await choose([pin], "optional")).toBe(pin.id);
-  expect(await choose([pin, github], "optional", pin.id)).toBe(pin.id);
-  await expect(choose([pin, github], "optional")).rejects.toThrow("Choose --idp ID");
+  // Codes are used beside another provider only if the operator selects them.
+  expect(await choose([pin, cloudflare], "optional")).toBe(cloudflare.id);
+  expect(await choose([pin, cloudflare], "optional", pin.id)).toBe(pin.id);
+  await expect(choose([cloudflare, github], "optional")).rejects.toThrow("Choose --idp ID");
 });
 
 test("an installed policy must match the MFA setting", async () => {
