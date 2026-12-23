@@ -9,7 +9,7 @@ import { openSecret, sealSecret } from "../artifacts";
 import { recordAgentCall, type RunEventType } from "../events";
 import { occurrence, visibleEvents, type Filter } from "../mcp/feed";
 import type { Env, Principal } from "../platform";
-import { listedHost, post, sign } from "./post";
+import { listedHost, post, sign, within } from "./post";
 
 type Webhook = {
   id: string;
@@ -32,6 +32,10 @@ type Webhook = {
   error: string | null;
 };
 type Target = Pick<WebhookSubscriptionRecord, "url" | "secret" | "previousSecret">;
+type Message = { webhook: Webhook; target: Target; key: string; body: object; position: number };
+// When a webhook has to be checked again. `slow` tells how its receiver was last
+// time.
+type Check = { person: string; at: number; running: boolean; slow: boolean };
 
 export const lifetimeMs = 60 * 60_000;
 const perPerson = 20;
@@ -45,6 +49,9 @@ const pauseMs = 1_000;
 // Cloudflare makes a seventh request wait, and that would use up its time limit.
 const requests = 5;
 const requestsPerPerson = 2;
+// The other places stay free for receivers that answer fast.
+const requestsToSlow = 3;
+const slowMs = 1_000;
 // Both secrets sign for this long after a change, as in the SDK.
 const changeoverMs = 5 * 60_000;
 
@@ -69,14 +76,12 @@ function category(error: string | null): DeliveryStatus["lastError"] {
 
 // Keeps the webhooks of all agents and sends to them. The SDK checks and
 // confirms a new webhook. alarm() starts each check. A webhook has at most one
-// at a time, so its events stay in order, and a slow receiver holds up nobody
-// but its own person.
+// at a time, so its events stay in order.
 export class AgentWebhooksDO extends DurableObject<Env> {
   private minute = 0;
   private added = new Map<string, number>();
-  // After a restart both are empty, and every webhook is checked at once.
-  private due = new Map<string, number>();
-  private running = new Map<string, string>();
+  // One for each webhook. After a restart every webhook is checked at once.
+  private checks = new Map<string, Check>();
   private signaled = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -84,6 +89,7 @@ export class AgentWebhooksDO extends DurableObject<Env> {
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS webhooks(id TEXT PRIMARY KEY, person TEXT NOT NULL, agent TEXT NOT NULL, type TEXT NOT NULL, args TEXT NOT NULL, filter TEXT NOT NULL, host TEXT NOT NULL, sealed TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, position INTEGER NOT NULL, failures INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0, delivered_at INTEGER, error TEXT)",
     );
+    for (const { id, person } of this.rows("1")) this.expect(id, 0, person);
   }
   private rows(where: string, ...params: SqlStorageValue[]) {
     return this.ctx.storage.sql
@@ -151,7 +157,8 @@ export class AgentWebhooksDO extends DurableObject<Env> {
     );
     try {
       await this.record(this.rows("id=?", id)[0], "webhook_added");
-      await this.check(id);
+      this.expect(id, Date.now(), agent.id);
+      await this.plan();
     } catch (e) {
       this.drop(id, createdAt);
       throw e;
@@ -172,7 +179,8 @@ export class AgentWebhooksDO extends DurableObject<Env> {
       from,
       id,
     );
-    await this.check(id);
+    this.expect(id, Date.now());
+    await this.plan();
     const { position, delivered_at: delivered, error } = webhook;
     const deliveryStatus: DeliveryStatus = {
       active: !paused(webhook),
@@ -219,63 +227,96 @@ export class AgentWebhooksDO extends DurableObject<Env> {
 
   // Something changed: a run, or what someone may do.
   async wake() {
-    if (this.signaled > Date.now()) return;
-    this.signaled = Math.max(Date.now(), this.signaled + pauseMs);
-    for (const { id } of this.rows("1")) this.expect(id, this.signaled);
+    const now = Date.now();
+    if (this.signaled <= now) this.signaled = Math.max(now, this.signaled + pauseMs);
+    // Also if that time was known. A check for an earlier signal can be over.
+    for (const id of this.checks.keys()) this.expect(id, this.signaled);
     await this.plan();
   }
-  private check(id: string) {
-    this.expect(id, Date.now());
-    return this.plan();
-  }
-  private expect(id: string, at: number) {
-    this.due.set(id, Math.min(at, this.due.get(id) ?? 0));
+  // Only a new webhook passes its person.
+  private expect(id: string, at: number, person?: string) {
+    const check = this.checks.get(id);
+    if (check) check.at = Math.min(check.at, at);
+    else if (person) this.checks.set(id, { person, at, running: false, slow: false });
   }
   // The webhook that may start next, and when.
   private next() {
-    const running = [...this.running.values()];
+    const all = [...this.checks].map(([id, check]) => ({ id, check }));
+    const running = all.flatMap(({ check }) => (check.running ? [check] : []));
     if (running.length >= requests) return;
-    const [first] = this.rows("1")
-      .filter(({ id }) => !this.running.has(id))
-      .filter(({ person }) => running.filter((p) => p === person).length < requestsPerPerson)
-      .map(({ id, person }) => ({ id, person, at: this.due.get(id) ?? 0 }))
-      .toSorted((a, b) => a.at - b.at);
+    const slowOnes = running.filter(({ slow }) => slow).length;
+    const [first] = all
+      .filter(({ check }) => !check.running && !(check.slow && slowOnes >= requestsToSlow))
+      .filter(
+        ({ check }) =>
+          running.filter(({ person }) => person === check.person).length < requestsPerPerson,
+      )
+      .toSorted((a, b) => a.check.at - b.check.at);
     return first;
   }
   // Runs after every change to what is due or running, so the alarm never waits
   // for one that cannot start yet.
   private async plan() {
     const { storage } = this.ctx;
-    if (!this.rows("1 LIMIT 1").length) return storage.deleteAlarm();
+    if (!this.checks.size) return storage.deleteAlarm();
     const now = Date.now();
-    await storage.setAlarm(Math.max(now, Math.min(this.next()?.at ?? Infinity, now + checkMs)));
+    const at = this.next()?.check.at ?? Infinity;
+    await storage.setAlarm(Math.max(now, Math.min(at, now + checkMs)));
   }
   override async alarm() {
-    // Set the next check before any I/O, so that it survives an outage.
-    await this.ctx.storage.setAlarm(Date.now() + checkMs);
-    for (let next; (next = this.next()) && next.at <= Date.now();) this.start(next);
+    for (let next; (next = this.next()) && next.check.at <= Date.now();)
+      this.start(next.id, next.check);
+    // Nothing has waited for an answer yet, so the next check survives an outage.
     await this.plan();
   }
-  private start({ id, person }: { id: string; person: string }) {
-    this.running.set(id, person);
-    this.due.set(id, Infinity);
-    const work = this.deliver(id)
+  private start(id: string, check: Check) {
+    check.running = true;
+    check.at = Infinity;
+    const work = this.deliver(id, check)
       .catch((e) => {
         console.error("Webhook check failed", (e as Error).name);
         return Infinity;
       })
       .then((at) => {
         const now = Date.now();
-        this.running.delete(id);
+        check.running = false;
         // Behind all others that wait already.
         this.expect(id, Math.min(Math.max(at, now), now + checkMs));
-        if (!this.rows("id=?", id).length) this.due.delete(id);
+        if (!this.rows("id=?", id).length) this.checks.delete(id);
         return this.plan();
       });
     this.ctx.waitUntil(work);
   }
   // Sends the next event and returns when it has to run again, 0 for at once.
-  private async deliver(id: string): Promise<number> {
+  private async deliver(id: string, check: Check): Promise<number> {
+    const message = await within(this.prepare(id));
+    if (typeof message === "number") return message;
+    const { webhook, target, key, body, position } = message;
+    const { created, expires, failures } = webhook;
+    // Canceled or removed in the meantime.
+    if (!this.rows("id=? AND created=?", id, created).length) return 0;
+    const began = Date.now();
+    const error = await this.send(webhook, target, key, body);
+    check.slow = Date.now() - began > slowMs;
+    // A receiver that answers 410 or 413 never wants this one.
+    if (!error || ["410", "413"].includes(error)) {
+      this.move(webhook, position, { error });
+      return 0;
+    }
+    const retryAt = Date.now() + (waits[failures] ?? 0);
+    // Nothing to note if the agent renewed or canceled it in the meantime.
+    this.ctx.storage.sql.exec(
+      "UPDATE webhooks SET failures=failures+1,retry_at=?,error=? WHERE id=? AND created=? AND expires=?",
+      retryAt,
+      error,
+      id,
+      created,
+      expires,
+    );
+    return retryAt;
+  }
+  // Finds and records the next message, or returns when to look again.
+  private async prepare(id: string): Promise<number | Message> {
     const [webhook] = this.rows("id=?", id);
     if (!webhook) return Infinity;
     if (webhook.expires <= Date.now()) {
@@ -303,17 +344,7 @@ export class AgentWebhooksDO extends DurableObject<Env> {
     if (paused(webhook)) return Infinity;
     if (webhook.retry_at > Date.now()) return webhook.retry_at;
     const [event] = page.events;
-    let message: { key: string; body: object; position: number };
-    if (page.truncated) {
-      // Some events are gone. The agent has to look for itself.
-      const cursor = String(page.start);
-      const key = `gap_${webhook.created}_${cursor}`;
-      message = { key, body: { type: "gap", cursor }, position: page.start };
-    } else if (event) {
-      const { seq } = event;
-      const body = { ...occurrence(event), name: type, cursor: String(seq) };
-      message = { key: String(seq), body, position: seq };
-    } else {
+    if (!event && !page.truncated) {
       this.move(webhook, Number(page.cursor));
       return Infinity;
     }
@@ -321,23 +352,15 @@ export class AgentWebhooksDO extends DurableObject<Env> {
       status: 200,
       workspaceId: filter.workspaceId,
     });
-    const error = await this.send(webhook, target, message.key, message.body);
-    // A receiver that answers 410 or 413 never wants this one.
-    if (!error || ["410", "413"].includes(error)) {
-      this.move(webhook, message.position, { error });
-      return 0;
+    if (page.truncated) {
+      // Some events are gone. The agent has to look for itself.
+      const cursor = String(page.start);
+      const key = `gap_${webhook.created}_${cursor}`;
+      return { webhook, target, key, body: { type: "gap", cursor }, position: page.start };
     }
-    const retryAt = Date.now() + (waits[webhook.failures] ?? 0);
-    // Nothing to note if the agent renewed or canceled it in the meantime.
-    this.ctx.storage.sql.exec(
-      "UPDATE webhooks SET failures=failures+1,retry_at=?,error=? WHERE id=? AND created=? AND expires=?",
-      retryAt,
-      error,
-      id,
-      webhook.created,
-      webhook.expires,
-    );
-    return retryAt;
+    const { seq } = event;
+    const body = { ...occurrence(event), name: type, cursor: String(seq) };
+    return { webhook, target, key: String(seq), body, position: seq };
   }
   private move(webhook: Webhook, to: number, sent?: { error: string | null }) {
     const { id, created, position, delivered_at } = webhook;
@@ -384,7 +407,7 @@ export class AgentWebhooksDO extends DurableObject<Env> {
   }
   private drop(id: string, created: number, expires = Number.MAX_SAFE_INTEGER) {
     const { sql } = this.ctx.storage;
-    return !!sql
+    const dropped = sql
       .exec(
         "DELETE FROM webhooks WHERE id=? AND created=? AND expires<=? RETURNING id",
         id,
@@ -392,6 +415,9 @@ export class AgentWebhooksDO extends DurableObject<Env> {
         expires,
       )
       .toArray().length;
+    // A check that runs still counts, also if the same webhook is added again.
+    if (dropped && !this.checks.get(id)?.running) this.checks.delete(id);
+    return !!dropped;
   }
   // True only for the call that really ended it.
   private async end(webhook: Webhook, reason: string) {

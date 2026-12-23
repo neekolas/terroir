@@ -46,9 +46,11 @@ export async function visibleEvents(
     for (const [id, rights] of workspacePermissions) if (rights.has("runs:read")) seen.add(id);
     const covered =
       workspaceId === undefined ? !!seen.size && !signInEnded.size : seen.has(workspaceId);
-    // Moving on now would lose what happens until the person signs in again.
-    // A hidden workspace and a missing one get this answer too.
-    if (!covered) return { refused: signInEnded.size ? "sign-in" : "workspace" };
+    // Moving on now would lose what happens until the person signs in again. An
+    // agent gets this answer also for a hidden workspace and a missing one.
+    const waits =
+      continuing && workspaceId !== undefined ? signInEnded.has(workspaceId) : !!signInEnded.size;
+    if (!covered) return { refused: waits ? "sign-in" : "workspace" };
     const visible = ({ workspace }: { workspace: string }) => seen.has(workspace);
     first ??= page;
     // Again for the pages before, because rights can end between two pages.

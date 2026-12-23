@@ -6,6 +6,15 @@ import { send } from "./fetch";
 const timeoutMs = 5000;
 const answerLength = 4096;
 
+// An internal call that never answers would hold a webhook forever.
+export async function within<T>(work: Promise<T>, ms = 30_000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new DOMException("No answer", "TimeoutError")), ms);
+  });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
 // The host, if an admin listed exactly this one. Read again for every request.
 export async function listedHost(env: Env, url: string) {
   const host = webhookHost(url);
@@ -46,7 +55,7 @@ export async function post(
 ): Promise<WebhookSendOutcome> {
   if (!Cloudflare.compatibilityFlags.global_fetch_strictly_public)
     throw new Error("Webhooks need global_fetch_strictly_public");
-  if (!(await listedHost(env, url))) return { error: "connection_refused" };
+  if (!(await within(listedHost(env, url)))) return { error: "connection_refused" };
   try {
     const response = await send(new URL(url).href, {
       method: "POST",

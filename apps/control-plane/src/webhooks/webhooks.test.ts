@@ -94,18 +94,19 @@ test("no spelling of an internal address can be a webhook host", () => {
 const alex: Principal = { kind: "agent", id: "alex", name: "alex", owner: false, agent: "Helper" };
 const sam: Principal = { ...alex, id: "sam", name: "sam" };
 const kim: Principal = { ...alex, id: "kim", name: "kim" };
+const pat: Principal = { ...alex, id: "pat", name: "pat" };
 const secret = (n: number) => "whsec_" + Buffer.alloc(32, n).toString("base64");
 const address = "https://hooks.example.org/agent?key=address-key";
 type Post = { url: string; headers: Headers; id: string; redirect: string; body: Body };
 type Body = { type?: string; data?: { run: string }; error?: { code: number }; challenge?: string };
 
-// All three let agents view "own", but not "prod".
+// All of them let agents view "own", but not "prod".
 async function setup(filter = {}) {
   const access = { access: "write" };
   const api = teamApi(registerAgents, { deployers: { own: access, prod: access } });
   const { db, env, call } = api;
   env.APP_ORIGIN = "https://tf.example.org";
-  for (const user of ["alex", "sam", "kim"])
+  for (const user of ["alex", "sam", "kim", "pat"])
     db.exec(`INSERT INTO users(id,email,subject) VALUES('${user}','${user}@example.test','${user}-sub');
       INSERT INTO team_memberships VALUES('deployers','${user}');
       INSERT INTO agent_rules(user_id,workspace_id,level) VALUES('${user}','ws-own','view')`);
@@ -125,12 +126,16 @@ async function setup(filter = {}) {
     if (due) await hooks.alarm();
     return due;
   };
+  // Everything that has to happen without waiting.
+  const work = async () => {
+    for (let i = 0; i < 100 && (await step()); i++) await settled();
+    await settled();
+  };
   const tick = async () => {
     await settled();
     // Checks after a change are a second apart.
     vi.advanceTimersByTime(1000);
-    for (let i = 0; i < 100 && (await step()); i++) await settled();
-    await settled();
+    await work();
   };
   let runs = 0;
   const person: Principal = { kind: "user", id: "alex", name: "alex", owner: false };
@@ -154,7 +159,7 @@ async function setup(filter = {}) {
     const { cursor } = await readRunEvents(env, { type: "run.failed", after, limit: 1 });
     await hooks.add(record(changes), agent, filter, Number(after ?? cursor));
   };
-  const renew = (changes = {}) => hooks.renew(record(changes));
+  const renew = (from?: number) => hooks.renew(record(), from);
   // An assertion in here would look like a receiver that is down.
   const posts: Post[] = [];
   let confirmed = 0;
@@ -183,8 +188,8 @@ async function setup(filter = {}) {
   };
   const respond = (next: typeof answer) => (answer = next);
   const list = () => hooks.list("alex");
-  const now = { hooks: () => hooks, confirmed: () => confirmed };
-  const act = { restart, step, tick, fail, start, renew, subscribe, respond };
+  const now = { hooks: () => hooks, confirmed: () => confirmed, alarm };
+  const act = { restart, step, work, tick, fail, start, renew, subscribe, respond };
   return { db, env, call, sink, posts, list, ...now, ...act };
 }
 const heard = (posts: Post[]) => posts.map(({ body }) => body.data?.run ?? body.type);
@@ -193,6 +198,7 @@ test("a receiver gets every event once and in order, whatever it answered in bet
   const answers = {
     ok: () => new Response(null, { status: 204 }),
     broken: () => new Response(null, { status: 500 }),
+    missing: () => new Response(null, { status: 404 }),
     moved: () => new Response(null, { status: 307, headers: { Location: "https://10.0.0.1/" } }),
     gone: () => {
       throw new TypeError("Network connection lost");
@@ -250,7 +256,7 @@ test("a receiver gets every event once and in order, whatever it answered in bet
         await tick();
         expect(accepted).toEqual(published.slice(0, accepted.length));
       }
-      use("broken");
+      use("missing");
       published.push(await fail());
       await renewed();
       for (let i = 0; i < 9; i++) {
@@ -325,6 +331,9 @@ test("a webhook ends as soon as its agent loses access, and only then says goodb
     expect(JSON.stringify(s.posts.map(({ body }) => body))).not.toContain("own");
     expect(s.list(), name).toEqual([]);
     expect(await s.renew(), name).toBeNull();
+    vi.advanceTimersByTime(60_000);
+    await s.tick();
+    expect(s.alarm(), name).toBeNull();
   }
 });
 
@@ -356,72 +365,255 @@ test("a webhook waits while the access of its person only needs a new sign-in", 
   expect(heard(posts)).toEqual([first, missed]);
 });
 
-test("the slow receivers of one person do not hold up another person", async () => {
+test("a webhook for a workspace ends even if another one needs a new sign-in", async () => {
+  const { db, start, tick, posts, list } = await setup({ workspaceId: "ws-own" });
+  db.exec(`DELETE FROM team_memberships; UPDATE teams SET groups_json='["ops"]';
+    UPDATE users SET groups_json='["ops"]',groups_expiry=unixepoch()+60;
+    INSERT INTO agent_rules(user_id,workspace_id,level) VALUES('alex','ws-prod','view')`);
+  await start();
+  await tick();
+  db.exec("UPDATE users SET groups_expiry=0; DELETE FROM agent_rules WHERE workspace_id='ws-own'");
+  vi.advanceTimersByTime(60_000);
+  await tick();
+  expect(heard(posts)).toEqual(["terminated"]);
+  expect(list()).toEqual([]);
+});
+
+test("slow receivers do not hold up the webhooks of other people", async () => {
   const { fail, start, step, tick, posts, respond } = await setup();
-  const waiting: (() => void)[] = [];
+  let waiting: (() => void)[] = [];
   const url = "https://hooks.example.org/slow";
-  respond((post) =>
+  const slow = (post: Post) =>
     post.url === url
-      ? new Promise((resolve) => waiting.push(() => resolve(new Response())))
-      : new Response(),
-  );
+      ? new Promise<Response>((resolve) => waiting.push(() => resolve(new Response())))
+      : new Response();
+  respond(slow);
+  const work = async () => {
+    for (let i = 0; i < 30; i++) {
+      await step();
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+  };
   // Publishes an event and returns the requests that it causes.
   const next = async () => {
     const before = posts.length;
     await fail();
     vi.advanceTimersByTime(1000);
-    for (let i = 0; i < 30; i++) {
-      await step();
-      await new Promise((resolve) => setTimeout(resolve, 1));
-    }
+    await work();
     const sent = posts.slice(before).map(({ id }) => id.split("_")[1]);
     return sent.toSorted().join("");
+  };
+  const finish = () => {
+    for (const done of waiting) done();
+    waiting = [];
   };
   await start(null, { id: "a", url });
   expect(await next()).toBe("a");
   // The same webhook never gets two events at once.
   expect(await next()).toBe("");
   for (const id of ["b", "c", "d"]) await start(null, { id, url });
-  await start(null, { id: "s", principal: "sam" }, sam);
-  expect(await next()).toBe("bs");
-  expect(await next()).toBe("s");
+  await start(null, { id: "p", principal: "pat" }, pat);
+  expect(await next()).toBe("bp");
+  expect(await next()).toBe("p");
   // Three people with two slow receivers each would need six requests.
-  await start(null, { id: "t", principal: "sam", url }, sam);
-  await start(null, { id: "u", principal: "sam", url }, sam);
-  await start(null, { id: "k", principal: "kim", url }, kim);
-  await start(null, { id: "l", principal: "kim", url }, kim);
-  expect(await next()).toMatch(/^(klt|ktu|ltu)$/);
+  for (const id of ["t", "u"]) await start(null, { id, principal: "sam", url }, sam);
+  for (const id of ["k", "l"]) await start(null, { id, principal: "kim", url }, kim);
+  await next();
+  expect(waiting).toHaveLength(5);
+  while (waiting.length) {
+    vi.advanceTimersByTime(2000);
+    finish();
+    await work();
+  }
+  // From now on they do not get all places.
+  expect(await next()).toMatch(/^[a-l]{1,3}p[tu]{0,2}$/);
+  expect(waiting).toHaveLength(3);
+  expect(await next()).toBe("p");
+  // Once they are fast again, they do.
   respond(() => new Response());
-  for (const done of waiting) done();
+  finish();
+  await tick();
+  respond(slow);
+  await next();
+  expect(waiting).toHaveLength(5);
+  respond(() => new Response());
+  finish();
   await tick();
   const count = (id: string) => posts.filter((post) => post.id.startsWith(`msg_${id}_`)).length;
-  expect(["a", "b", "c", "d", "s", "t", "u", "k", "l"].map(count)).toEqual([
-    5, 3, 3, 3, 3, 1, 1, 1, 1,
+  expect(["a", "b", "c", "d", "p", "t", "u", "k", "l"].map(count)).toEqual([
+    8, 6, 6, 6, 6, 4, 4, 4, 4,
   ]);
 });
 
 test("many changes at once cause few checks", async () => {
-  const { sink, fail, start, step, tick, posts } = await setup();
+  const { sink, fail, start, work, tick, posts } = await setup();
   await start();
   await tick();
   const reads = vi.spyOn(sink, "runEvents");
   const expected = [];
   for (let i = 0; i < 20; i++) {
     expected.push(await fail());
-    await step();
+    await work();
   }
   expect(reads.mock.calls.length).toBeLessThan(3);
-  await tick();
-  // The next change is noticed as fast as the first one.
-  expected.push(await fail());
   await tick();
   expect(heard(posts)).toEqual(expected);
 });
 
+test("every change is noticed at once, or a second after the one before", async () => {
+  const { sink, hooks, start, fail, work, tick, posts } = await setup();
+  await start();
+  const expected: string[] = [];
+  const next = async (wait: typeof work) => {
+    expected.push(await fail());
+    await wait();
+    expect(heard(posts)).toEqual(expected);
+  };
+  await tick();
+  vi.advanceTimersByTime(5000);
+  await next(work);
+  // Two changes before the first of them is noticed, and one right after.
+  vi.advanceTimersByTime(5000);
+  await hooks().wake();
+  await hooks().wake();
+  await work();
+  await next(tick);
+  // Between the read and the end of a check.
+  vi.advanceTimersByTime(5000);
+  const read = sink.runEvents.bind(sink);
+  vi.spyOn(sink, "runEvents").mockImplementationOnce((query) => {
+    const page = read(query);
+    void fail().then((id) => expected.push(id));
+    return page;
+  });
+  await hooks().wake();
+  await work();
+  await tick();
+  expect(heard(posts)).toEqual(expected);
+});
+
+test("a check that failed or never ended is repeated, and nothing is sent without a record", async () => {
+  for (const [name, broken] of [
+    ["runEvents", () => Promise.reject(new Error("Down"))],
+    ["runEvents", () => new Promise(() => {})],
+    ["recordRepeated", () => Promise.reject(new Error("Down"))],
+    ["recordRepeated", () => new Promise(() => {})],
+  ] as const) {
+    const { sink, start, fail, step, tick, posts } = await setup();
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await start();
+    await tick();
+    const event = await fail();
+    vi.advanceTimersByTime(1000);
+    vi.spyOn(sink, name).mockImplementationOnce(broken as never);
+    await step();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(posts).toEqual([]);
+    vi.advanceTimersByTime(60_000);
+    await tick();
+    expect(heard(posts), name).toEqual([event]);
+  }
+});
+
+test("a renewal ends a pause at once and tells how sending went", async () => {
+  const { start, renew, fail, work, tick, posts, list, respond } = await setup();
+  await start();
+  await fail();
+  respond(() => new Response(null, { status: 500 }));
+  for (let i = 0; i < 6; i++) {
+    await tick();
+    vi.advanceTimersByTime(300_000);
+  }
+  expect(list()).toMatchObject([{ state: "paused", error: "500" }]);
+  expect(posts).toHaveLength(5);
+  respond(() => new Response());
+  const { deliveryStatus } = (await renew())!;
+  expect(deliveryStatus).toMatchObject({ active: false, lastError: "http_5xx" });
+  await work();
+  expect(posts).toHaveLength(6);
+  expect((await renew())!.deliveryStatus).toMatchObject({ active: true, lastError: null });
+});
+
+test("what an agent does during a request is not undone when it ends", async () => {
+  const { hooks, sink, start, renew, fail, step, tick, posts, list, respond } = await setup();
+  const during = (act: () => Promise<unknown>, status: number) =>
+    respond(async () => {
+      respond(() => new Response());
+      vi.advanceTimersByTime(1);
+      await act();
+      return new Response(null, { status });
+    });
+  const first = await fail();
+  await start();
+  const second = await fail();
+  // Without a wait, because the renewal is newer than the failure.
+  during(() => renew(), 500);
+  await tick();
+  expect(heard(posts.splice(0))).toEqual([second, second]);
+  // The agent wants to hear the first event too.
+  const third = await fail();
+  during(() => renew(0), 200);
+  await tick();
+  expect(heard(posts.splice(0))).toEqual([third, first, second, third]);
+  // Another process of the agent does, too.
+  await start("0");
+  await tick();
+  expect(heard(posts.splice(0))).toEqual([first, second, third]);
+
+  // It ends the webhook and adds it again.
+  const again = async () => {
+    await hooks().cancel("sub-1", "alex");
+    vi.advanceTimersByTime(1);
+    await start();
+  };
+  const record = sink.recordRepeated.bind(sink);
+  const recording = vi.spyOn(sink, "recordRepeated");
+  // While the next event is recorded, or an older request to end it.
+  for (const act of [fail, () => hooks().remove("sub-1", "alex")]) {
+    recording.mockImplementationOnce(async (event) => {
+      record(event);
+      await again();
+    });
+    await act();
+    await tick();
+    expect(posts).toEqual([]);
+    expect(list()).toHaveLength(1);
+  }
+  // While an event is on its way. The next one still waits for that request.
+  let accept!: () => void;
+  respond(() => new Promise((resolve) => (accept = () => resolve(new Response()))));
+  const fourth = await fail();
+  vi.advanceTimersByTime(1000);
+  await step();
+  await vi.waitFor(() => expect(posts).toHaveLength(1));
+  await again();
+  const fifth = await fail();
+  vi.advanceTimersByTime(1000);
+  await step();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(heard(posts)).toEqual([fourth]);
+  respond(() => new Response());
+  accept();
+  await tick();
+  expect(heard(posts)).toEqual([fourth, fifth]);
+});
+
+test("a webhook that could not be recorded is not added", async () => {
+  const { sink, start, fail, tick, posts, list } = await setup();
+  vi.spyOn(sink, "recordRepeated").mockRejectedValueOnce(new Error("Down"));
+  await expect(start()).rejects.toThrow("Down");
+  await fail();
+  await tick();
+  expect(list()).toEqual([]);
+  expect(posts).toEqual([]);
+});
+
 test("an agent can renew a webhook until it has ended", async () => {
-  const { sink, start, renew, fail, tick, posts } = await setup();
+  const { sink, start, renew, fail, tick, posts, list } = await setup();
   await start();
   vi.advanceTimersByTime(lifetimeMs);
+  expect(list()).toEqual([]);
   const record = sink.recordRepeated.bind(sink);
   vi.spyOn(sink, "recordRepeated").mockImplementationOnce(async (event) => {
     record(event);
@@ -531,7 +723,8 @@ test("a person's agents can only add so many webhooks, and reach no one else's",
 });
 
 test("only an admin changes the list of hosts, and removing one ends its webhooks", async () => {
-  const { call, start, fail, tick, posts, list, subscribe, confirmed } = await setup();
+  const s = await setup();
+  const { call, hooks, start, fail, tick, posts, list, subscribe, confirmed } = s;
   const path = "/api/internal/agents/webhook-hosts";
   const host = path + "/hooks.example.org";
   const status = async (user: string, method: string, to: string) =>
@@ -558,6 +751,14 @@ test("only an admin changes the list of hosts, and removing one ends its webhook
   await tick();
   expect(list()).toEqual([]);
   expect(posts).toEqual([]);
+  // The next check ends them if this did not.
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  vi.spyOn(hooks(), "endHost").mockRejectedValueOnce(new Error("Down"));
+  await start();
+  expect(await status("admin-user", "DELETE", host)).toBe(204);
+  vi.advanceTimersByTime(60_000);
+  await tick();
+  expect(list()).toEqual([]);
 });
 
 test("a receiver hears that events are gone, and then gets the ones that are left", async () => {
@@ -622,4 +823,14 @@ test("a request to a receiver ends after five seconds", async () => {
   // Cloudflare answers with 530 if a name leads to a private address.
   receive = () => new Response("error code: 1016", { status: 530 });
   expect(await post(env, address, {}, "{}")).toEqual({ error: "connection_refused" });
+});
+
+test("an answer without an end does not hold up anything", async () => {
+  const { env } = await setup();
+  const canceled = vi.fn();
+  const pull = (stream: ReadableStreamDefaultController) =>
+    stream.enqueue(new TextEncoder().encode("x".repeat(1000)));
+  receive = () => new Response(new ReadableStream({ pull, cancel: canceled }));
+  expect(await post(env, address, {}, "{}")).toEqual({ status: 200, body: "x".repeat(4096) });
+  expect(canceled).toHaveBeenCalledTimes(1);
 });

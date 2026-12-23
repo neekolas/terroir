@@ -58,7 +58,7 @@ An agent does not have to ask again and again. If its client supports the Events
 - a run starts, waits for approval, fails or completes
 - a drift check finds changes that were made outside Terraform.
 
-It can follow one workspace or all that it may see, and leave out runs that never apply. After a break of up to seven days it catches up on what it missed. If you take away its access to a workspace for a while, it can miss the runs from that time. If your own access comes from groups of your identity provider, the agent stops hearing about those workspaces when your browser sign-in ends. It catches up after you open Terroir again.
+It can follow one workspace or all that it may see, and leave out runs that never apply. After a break of up to seven days it catches up on what it missed. If you take away its access to a workspace for a while, it can miss the runs from that time. If some of your access comes from groups of your identity provider, the agent hears nothing after your browser sign-in ends, and catches up when you open Terroir again. Only an agent that follows a single workspace goes on, if you have access to that one without a group.
 
 ### Send events to a webhook
 
