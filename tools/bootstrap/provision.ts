@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { Halt, probe, workers, type Bindings } from "./probes.ts";
+import { Halt, probe, Unready, workers, type Bindings } from "./probes.ts";
 import {
   accessIds,
   access,
@@ -209,8 +209,14 @@ async function findDomain(api: Cloudflare, base: string, hostname: string) {
   return results[0] as Domain | undefined;
 }
 
+// Custom domains have a longer ID than other resources.
+function domainId(value: string | undefined) {
+  ensure(value && /^[a-f0-9]{32,64}$/.test(value), "Invalid custom domain ID.");
+  return value;
+}
+
 function validateDomain(d: Domain, c: Installation, cloud: Cloud, env: Bindings) {
-  cloudId(d.id);
+  domainId(d.id);
   ensure(
     d.hostname === c.hostname &&
       d.zone_id === cloud.zone &&
@@ -261,7 +267,8 @@ async function expose(
         await probe(env);
         break;
       } catch (e) {
-        if (e instanceof Halt || Date.now() >= deadline) throw e;
+        const definite = e instanceof Halt && !(e instanceof Unready);
+        if (definite || Date.now() >= deadline) throw e;
         await delay(2500);
       }
     }
@@ -452,7 +459,7 @@ export async function teardownPlan(config: Installation, token: string): Promise
       cloud.account +
       ". Confirm recoverable backups before removing anything.",
     "Enable maintenance and drain all work. Confirm the reviewed account and resource IDs in Cloudflare.",
-    "Detach " + config.hostname + " (" + cloudId(log.get("domain")) + ") and verify DNS removal.",
+    "Detach " + config.hostname + " (" + domainId(log.get("domain")) + ") and verify DNS removal.",
     "Remove " +
       env.WORKER_NAME +
       " and " +

@@ -29,6 +29,9 @@ export function cloudflare(token: string) {
         body: JSON.stringify(body),
       });
       status = response.status;
+      // Some deletions confirm without a body.
+      if (method === "DELETE" && response.status === 204)
+        return { success: true, result: undefined as T };
       if (response.ok) {
         const data = await response.json<Result<T>>();
         if (data?.success === true && data.result !== undefined) return data;
