@@ -1,5 +1,8 @@
 export type Bindings = Record<string, string>;
 export class Halt extends Error {}
+// The service answered with a server error. A new hostname can do that until
+// Cloudflare has distributed the Worker, so a caller may try again.
+export class Unready extends Halt {}
 
 // Only curated messages cross the CLI boundary. A failed response can contain
 // bearer credentials or state, even when the request itself was anonymous.
@@ -18,8 +21,15 @@ export async function request(url: string, token?: string, body?: unknown) {
   });
 }
 
-async function get<T>(url: string, token?: string) {
+async function reach(url: string, token?: string) {
   const response = await request(url, token);
+  if (response.status >= 500)
+    throw new Unready("The service is unavailable. Check the Worker. HTTP " + response.status);
+  return response;
+}
+
+async function get<T>(url: string, token?: string) {
+  const response = await reach(url, token);
   if (response.status !== 200)
     throw new Halt(
       "Service check failed. Check the route and operator login. HTTP " + response.status,
@@ -81,8 +91,8 @@ export async function probe(env: Bindings, report: (message: string) => void = c
   const discovery = await get<{ "tfe.v2": string; "login.v1": { authz: string; token: string } }>(
     origin + "/.well-known/terraform.json",
   );
-  const ping = await request(origin + "/api/v2/ping");
-  const denied = await request(origin + "/api/v2/account/details", "invalid");
+  const ping = await reach(origin + "/api/v2/ping");
+  const denied = await reach(origin + "/api/v2/account/details", "invalid");
   if (
     discovery["tfe.v2"] !== "/api/v2/" ||
     discovery["login.v1"]?.authz !== "/oauth/authorize" ||
@@ -94,7 +104,7 @@ export async function probe(env: Bindings, report: (message: string) => void = c
   )
     throw new Halt("Check Terraform discovery, ping and application bearer authentication.");
   for (const path of ["/", "/oauth/authorize", "/api/internal/session", "/ws/"]) {
-    const result = await request(origin + path);
+    const result = await reach(origin + path);
     const location = result.headers.get("location");
     if (
       result.status !== 302 ||
@@ -107,7 +117,7 @@ export async function probe(env: Bindings, report: (message: string) => void = c
   }
   if (env.MCP_ACCESS_AUD) {
     // Access answers programs with its own 401. Only Terroir sends "errors".
-    const result = await request(origin + "/mcp");
+    const result = await reach(origin + "/mcp");
     const body = await result.json<{ errors?: unknown } | null>().catch(() => null);
     if (result.status < 300 || body?.errors)
       throw new Halt(

@@ -2,11 +2,16 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, test, vi } from "vitest";
 import { probe, Halt } from "./probes.ts";
 import { journal } from "./provision-api.ts";
-import { addAgentSignIn, deploymentBindings, teardownPlan } from "./provision.ts";
+import { addAgentSignIn, deploymentBindings, provision, teardownPlan } from "./provision.ts";
 import type { Installation } from "./scaffold.ts";
 import { digest } from "./upgrade-api.ts";
 
-vi.mock("./vault.ts", () => ({ checkVault: async () => {}, provisionVault: async () => {} }));
+vi.mock("node:timers/promises", () => ({ setTimeout: async () => {} }));
+vi.mock("./vault.ts", () => ({
+  checkVault: async () => {},
+  provisionVault: async () => ({ fingerprint: hex(6, 64), pqName: "x", hmacName: "x" }),
+}));
+vi.mock("./scaffold.ts", () => ({ writeInstallation: () => {} }));
 afterEach(() => vi.unstubAllGlobals());
 
 // A second agent can have an old review open when the first one finishes
@@ -47,11 +52,29 @@ type Item = { id: string; aud: string; domain?: string; [key: string]: unknown }
 type Body = { sql: string; params: string[] } & Record<string, unknown>;
 const hex = (n: number, size = 32) => n.toString(16).padStart(size, "0");
 
+// A protected installation as an anonymous visitor sees it.
+function visit(path: string, team: string) {
+  if (path === "/.well-known/terraform.json")
+    return Response.json({
+      "tfe.v2": "/api/v2/",
+      "login.v1": { authz: "/oauth/authorize", token: "/oauth/token" },
+    });
+  if (path === "/api/v2/ping")
+    return new Response(null, { status: 204, headers: { "TFP-API-Version": "2.7" } });
+  if (path === "/api/v2/account/details")
+    return Response.json({ errors: [{ status: "401" }] }, { status: 401 });
+  return new Response(null, { status: 302, headers: { Location: `https://${team}/` } });
+}
+
 // A Cloudflare account with an installation from before agents.
 function installation() {
   const db = new DatabaseSync(":memory:");
   const [host, uuid] = ["tf.example.org", "00000000-0000-4000-8000-000000000001"];
-  const [account, zone, idp, store, domain] = [1, 2, 3, 4, 5].map((n) => hex(n));
+  const [account, zone, idp, store] = [1, 2, 3, 4].map((n) => hex(n));
+  // Cloudflare gives custom domains a longer ID than everything else.
+  const domain = hex(5, 40);
+  let attached = true;
+  let visitor = (path: string) => visit(path, team);
   const team = "acme.cloudflareaccess.com";
   const fingerprint = hex(6, 64);
   const config: Installation = {
@@ -131,8 +154,20 @@ function installation() {
     ["/d1/database", () => [{ name: "tf-directory", uuid }]],
     [
       "/workers/domains",
-      () => [{ hostname: host, id: domain, service: "tf-control-plane", zone_id: zone }],
+      (method) => {
+        const it = { hostname: host, id: domain, service: "tf-control-plane", zone_id: zone };
+        if (method === "PUT") attached = true;
+        return method === "PUT" ? it : attached ? [it] : [];
+      },
     ],
+    [
+      "/workers/domains/" + domain,
+      (method) => {
+        if (method === "DELETE") attached = false;
+        return new Response(null, { status: 204 });
+      },
+    ],
+    ["/dns_records", () => []],
     ["/workers/routes", () => []],
     ["/r2/buckets", () => ({ buckets: buckets.map((name) => ({ name, creation_date: created })) })],
     ["/access/policies", () => policies],
@@ -143,18 +178,34 @@ function installation() {
         name,
         deployed_on: created,
         subdomain: { enabled: false, previews_enabled: false },
-        references: { domains: name === "tf-control-plane" ? [{ hostname: host }] : [] },
+        references: {
+          domains: name === "tf-control-plane" && attached ? [{ hostname: host }] : [],
+        },
       }),
     ]),
   ];
   vi.stubGlobal("fetch", async (url: string, { method = "GET", body }: RequestInit = {}) => {
-    const { pathname } = new URL(url);
+    const { hostname, pathname } = new URL(url);
+    if (hostname === host) return visitor(pathname);
     const answer = answers.find(([path]) => pathname.endsWith(path));
     if (!answer) throw new Error("Unexpected request " + pathname);
     const result = answer[1](method, JSON.parse(String(body ?? "{}")), pathname);
-    return Response.json({ success: true, result });
+    return result instanceof Response ? result : Response.json({ success: true, result });
   });
   return {
+    // Everything is deployed, but the hostname is not attached yet.
+    async expose(answer: (path: string, usual: Response) => Response) {
+      db.exec("DELETE FROM terroir_installation WHERE key='domain'");
+      attached = false;
+      visitor = (path) => answer(path, visit(path, team));
+      const { deployed: _, ...cloud } = config.cloud!;
+      const options = { dryRun: false, releaseDigest: "x", confirm: async () => {} };
+      const fresh = { ...config, cloud };
+      return provision("", fresh, "token", { ...options, deploy: async () => {} }).then(
+        () => ({ attached, error: "" }),
+        (e: Error) => ({ attached, error: e.message }),
+      );
+    },
     apps,
     agents: () => apps.filter((app) => app.domain === host + "/mcp"),
     stopAt: (key: string) => (broken = key),
@@ -213,28 +264,28 @@ test("an upgrade adds one sign-in for agents, also after it was interrupted or s
   await expect(a.upgrade()).rejects.toThrow("Missing Access application");
 });
 
+test("an install keeps a hostname that needs a moment to start", async () => {
+  let failures = 3;
+  const slow = (_: string, usual: Response) =>
+    failures-- > 0 ? new Response("error code: 1104", { status: 500 }) : usual;
+  expect(await installation().expose(slow)).toEqual({ attached: true, error: "" });
+});
+
+test("an install detaches a hostname that Access does not protect", async () => {
+  const open = (path: string, usual: Response) => (path === "/" ? new Response("console") : usual);
+  const { attached, error } = await installation().expose(open);
+  expect(attached).toBe(false);
+  expect(error).toContain("Closed the new route");
+});
+
 test("the checks after a deployment notice that agents have no sign-in", async () => {
   const origin = "https://tf.example.org";
   const env = { APP_ORIGIN: origin, ACCESS_TEAM_DOMAIN: "acme.cloudflareaccess.com" };
-  const redirect = () =>
-    new Response(null, {
-      status: 302,
-      headers: { Location: `https://${env.ACCESS_TEAM_DOMAIN}/` },
-    });
+  const redirect = () => visit("/", env.ACCESS_TEAM_DOMAIN);
   const check = async (mcp: Response) => {
     vi.stubGlobal("fetch", async (url: string) => {
       const path = url.slice(origin.length);
-      if (path === "/mcp") return mcp;
-      if (path === "/.well-known/terraform.json")
-        return Response.json({
-          "tfe.v2": "/api/v2/",
-          "login.v1": { authz: "/oauth/authorize", token: "/oauth/token" },
-        });
-      if (path === "/api/v2/ping")
-        return new Response(null, { status: 204, headers: { "TFP-API-Version": "2.7" } });
-      if (path === "/api/v2/account/details")
-        return Response.json({ errors: [{ status: "401" }] }, { status: 401 });
-      return redirect();
+      return path === "/mcp" ? mcp : visit(path, env.ACCESS_TEAM_DOMAIN);
     });
     const warnings: string[] = [];
     const reached = await probe({ ...env, MCP_ACCESS_AUD: "a" }, (m) => warnings.push(m)).then(
