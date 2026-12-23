@@ -4,13 +4,13 @@ import { Hono } from "hono";
 import { SignJWT } from "jose";
 import { afterEach, expect, test, vi } from "vitest";
 import { directorySchema } from "../../../tests/d1";
-import { AuditSinkDO } from "./events";
+import { AuditSinkDO, recordAgentCall } from "./events";
 import { newToken } from "./identity/credentials";
 import { registerOAuth } from "./identity/oauth";
 import { registerTrust } from "./identity/trust";
 import worker from "./index";
 import { network } from "./limits";
-import { ApiError, type AppEnv, type Env } from "./platform";
+import { ApiError, type AppEnv, type Env, type Principal } from "./platform";
 import { authorizeExecutor } from "./runs/model";
 
 vi.mock("cloudflare:workers", () => ({
@@ -142,6 +142,58 @@ test("repeated anonymous denials leave two events, and none once the address is 
   });
   expect(events.prepare("SELECT * FROM denials").all()).toEqual([]);
   expect(alarm()).not.toBeNull();
+});
+
+test("a person sees what their own agents did for seven days, with repeated calls counted", async () => {
+  using events = new DatabaseSync(":memory:");
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { actor } = sink(events);
+  const env = { ORG_NAME: "acme", AUDIT: { getByName: () => actor } } as unknown as Env;
+  const agent = (id: string): Principal => ({
+    kind: "agent",
+    id,
+    name: id,
+    owner: false,
+    agent: "Helper",
+  });
+  const settle = async () => {
+    vi.advanceTimersByTime(61_000);
+    // Archiving needs R2. Stop there, after the repeats were counted.
+    await actor.alarm().catch(() => {});
+  };
+  for (let i = 0; i < 5; i++)
+    await recordAgentCall(env, agent("alex"), "get_run", "run-a", { status: 200 });
+  await recordAgentCall(env, agent("sam"), "get_run", "run-a", { status: 200 });
+  const last = new Date().toISOString();
+  await settle();
+  await recordAgentCall(env, agent("alex"), "approve_run", "run-a", { status: 403 });
+  expect(actor.agentActivity("alex")).toMatchObject({
+    calls: [
+      { tool: "approve_run", target: "run-a", status: 403, calls: 1, agent: "Helper" },
+      { tool: "get_run", status: 200, calls: 5 },
+    ],
+    next: null,
+  });
+  expect(actor.agentActivity("sam").calls).toMatchObject([{ calls: 1, at: last }]);
+
+  vi.advanceTimersByTime(6 * 86400_000);
+  for (let i = 0; i < 40; i++)
+    await recordAgentCall(env, agent("alex"), "get_run", "run-" + i, { status: 200 });
+  const first = actor.agentActivity("alex");
+  const rest = actor.agentActivity("alex", first.next!);
+  const targets = [...first.calls, ...rest.calls].map((call) => call.target);
+  expect(targets).toEqual([
+    ...Array.from({ length: 40 }, (_, i) => "run-" + (39 - i)),
+    "run-a",
+    "run-a",
+  ]);
+  expect(rest.next).toBeNull();
+
+  vi.advanceTimersByTime(86400_000);
+  expect(actor.agentsLastUsed().map((row) => row.person)).toEqual(["alex"]);
+  expect(actor.agentActivity("sam").calls).toEqual([]);
+  await settle();
+  expect(events.prepare("SELECT count(*) AS n FROM agent_calls").get()).toEqual({ n: 40 });
 });
 
 test("a GitHub job without a rule gets one answer for existing and missing workspaces", async () => {

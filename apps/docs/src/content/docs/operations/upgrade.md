@@ -33,6 +33,8 @@ Review generated file changes. Keep your resources in `workspaces.tf` or separat
 
 ## Review the plan
 
+Before the maintenance starts, an upgrade from a release without [AI agents](/workspaces/agents/) adds one Access application to your Cloudflare account, for the path `/mcp`. It has the same policy as the dashboard. Agents stay off until an admin allows them.
+
 The service pauses ordinary work and drains writers. The CLI deploys the core, refreshes generated files and admits one bootstrap run. The normal UI stays paused. Check the reported upgrade ID, run ID and plan alongside the reviewed configuration diff. Pay attention to changes in access, workspace identities and [cloud grants](/runs/credentials/). Even a run without resource changes can need approval.
 
 If you stopped at the prompt or ran without a terminal, the owner can approve separately. Use the reviewed run ID and the same directory.

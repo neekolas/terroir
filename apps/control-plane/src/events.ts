@@ -113,6 +113,10 @@ export async function recordAgentCall(
   await sink(env).recordRepeated(auditEvent(actor, "agent." + tool, target, details));
 }
 
+export const agentActivity = (env: Env, person: string, before?: number) =>
+  sink(env).agentActivity(person, before);
+export const agentsLastUsed = (env: Env) => sink(env).agentsLastUsed();
+
 // These public endpoints have no authenticated middleware intent. Reserve
 // a neutral event before consuming a one-time proof. Only a committed mint
 // may supply the success action. A lost reply leaves the outcome unknown.
@@ -250,6 +254,10 @@ export class OrgHubDO extends DurableObject<Env> {
   }
 }
 
+// What a person sees of their own agents. The audit log keeps all of it.
+const activity = { days: 7, rows: 10000, page: 25 };
+const activitySince = () => new Date(Date.now() - activity.days * 86400000).toISOString();
+
 function objectKey(segment: number) {
   return "audit/v1/" + String(segment).padStart(16, "0") + ".json";
 }
@@ -272,6 +280,12 @@ export class AuditSinkDO extends DurableObject<Env> {
     );
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS denials(key TEXT PRIMARY KEY, started INTEGER NOT NULL, repeats INTEGER NOT NULL, body TEXT NOT NULL)",
+    );
+    ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS agent_calls(seq INTEGER PRIMARY KEY, event_id TEXT NOT NULL UNIQUE, person TEXT NOT NULL, at TEXT NOT NULL, calls INTEGER NOT NULL, body TEXT NOT NULL)",
+    );
+    ctx.storage.sql.exec(
+      "CREATE INDEX IF NOT EXISTS agent_calls_person ON agent_calls(person, seq)",
     );
   }
   private async arm() {
@@ -297,16 +311,66 @@ export class AuditSinkDO extends DurableObject<Env> {
     ]);
     this.ctx.storage.transactionSync(() => {
       const { sql } = this.ctx.storage;
-      if (
-        sql
-          .exec("UPDATE denials SET repeats=repeats+1 WHERE key=? RETURNING repeats", key)
-          .toArray().length
-      )
+      const [repeated] = sql
+        .exec<{ body: string }>(
+          "UPDATE denials SET repeats=repeats+1 WHERE key=? RETURNING body",
+          key,
+        )
+        .toArray();
+      if (repeated) {
+        const { id: first } = JSON.parse(repeated.body) as Event;
+        sql.exec("UPDATE agent_calls SET calls=calls+1,at=? WHERE event_id=?", event.at, first);
         return;
+      }
       const body = JSON.stringify({ ...event, details });
       sql.exec("INSERT INTO denials VALUES(?,?,0,?)", key, Date.now(), body);
       this.append(event);
+      if (details.agent)
+        sql.exec(
+          "INSERT INTO agent_calls(event_id,person,at,calls,body) VALUES(?,?,?,1,?)",
+          event.id,
+          event.actor,
+          event.at,
+          body,
+        );
     });
+  }
+  agentActivity(person: string, before = Number.MAX_SAFE_INTEGER) {
+    const rows = this.ctx.storage.sql
+      .exec<{ seq: number; at: string; calls: number; body: string }>(
+        `SELECT seq,at,calls,body FROM agent_calls WHERE person=? AND seq<? AND at>=?
+          ORDER BY seq DESC LIMIT ${activity.page + 1}`,
+        person,
+        before,
+        activitySince(),
+      )
+      .toArray();
+    const calls = rows.slice(0, activity.page).map(({ at, calls, body }) => {
+      const { id, action, target, details } = JSON.parse(body) as Event;
+      const { agent, workspaceId, status } = details as {
+        agent: string;
+        workspaceId?: string;
+        status: number;
+      };
+      return { id, at, calls, agent, tool: action.slice(6), target, workspaceId, status };
+    });
+    return { calls, next: rows.length > activity.page ? rows[activity.page - 1].seq : null };
+  }
+  agentsLastUsed() {
+    return this.ctx.storage.sql
+      .exec<{ person: string; at: string }>(
+        "SELECT person,MAX(at) AS at FROM agent_calls WHERE at>=? GROUP BY person",
+        activitySince(),
+      )
+      .toArray();
+  }
+  // Rows arrive in order, so a few of the oldest are enough each time.
+  private pruneAgentCalls() {
+    this.ctx.storage.sql.exec(
+      `DELETE FROM agent_calls WHERE seq IN (SELECT seq FROM agent_calls ORDER BY seq LIMIT 500)
+        AND (at<? OR seq<=(SELECT MAX(seq) FROM agent_calls)-${activity.rows})`,
+      activitySince(),
+    );
   }
   private closeDenials() {
     this.ctx.storage.transactionSync(() => {
@@ -394,6 +458,7 @@ export class AuditSinkDO extends DurableObject<Env> {
       .toArray())
       this.finish(row.event_id, "unknown");
     this.closeDenials();
+    this.pruneAgentCalls();
     const unsettled = () =>
       sql.exec("SELECT 1 FROM intents UNION ALL SELECT 1 FROM denials LIMIT 1").toArray().length >
       0;

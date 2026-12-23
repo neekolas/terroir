@@ -105,6 +105,15 @@ export async function probe(env: Bindings) {
         "Expected a Cloudflare Access redirect on " + path + ". Review Access policies.",
       );
   }
+  if (env.MCP_ACCESS_AUD) {
+    // Access answers programs with its own 401. Only Terroir sends "errors".
+    const result = await request(origin + "/mcp");
+    const body = await result.json<{ errors?: unknown } | null>().catch(() => null);
+    if (result.status < 300 || body?.errors)
+      throw new Halt(
+        "Expected a Cloudflare Access sign-in on /mcp. Review the Access application for agents.",
+      );
+  }
 }
 
 export async function emptyWorkspace(env: Bindings, token: string, expected?: string) {

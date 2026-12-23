@@ -38,7 +38,9 @@ The [server](../../apps/control-plane/src/mcp.ts) is one address, `/mcp`. It spe
 
 ### 3.1 Sign-in
 
-`/mcp` belongs to its own Cloudflare Access application with Managed OAuth. Cloudflare registers the agent, shows the consent page and keeps the tokens. Terroir gets the same signed assertion as from a browser, with a different audience in `MCP_ACCESS_AUD`. [Each audience](../../apps/control-plane/src/identity/common.ts) works only at its own address. The console refuses the sign-in of an agent, and `/mcp` refuses the one of a browser, a request with an `Origin` header and every Terraform token. Without `MCP_ACCESS_AUD`, or if it equals `ACCESS_AUD`, no agent can connect. The installer does not create this application yet.
+`/mcp` belongs to its own Cloudflare Access application with Managed OAuth. Cloudflare registers the agent, shows the consent page and keeps the tokens. Terroir gets the same signed assertion as from a browser, with a different audience in `MCP_ACCESS_AUD`. [Each audience](../../apps/control-plane/src/identity/common.ts) works only at its own address. The console refuses the sign-in of an agent, and `/mcp` refuses the one of a browser, a request with an `Origin` header and every Terraform token. Without `MCP_ACCESS_AUD`, or if it equals `ACCESS_AUD`, no agent can connect.
+
+The [installer](../../tools/bootstrap/provision-access.ts) creates this application with the members policy, the same identity provider and an audience that it records in the installation journal. An upgrade adds it to an older installation before the maintenance starts. Installations from the legacy installer have none. Out of the box it admits agents that redirect to the local computer. An operator can add the redirect addresses of hosted agents in Cloudflare, and later commands accept that change. They stop if the policy, the identity provider or the audience changed.
 
 An agent's sign-in cannot create a member or refresh their groups. Its person has to sign in with a browser first. Rights that come from identity provider groups end when that browser sign-in ends.
 
@@ -67,6 +69,8 @@ Text in logs, errors, messages and names can come from anyone who can change a c
 ### 3.4 Records
 
 Every tool call is in the audit log under the person, with the name that the agent gives itself. Nothing is decided by that name. A reading tool returns nothing if its record cannot be written. Calls that are refused before a tool runs, such as an unknown tool or invalid input, are recorded too. Equal calls are [counted](../../apps/control-plane/src/events.ts) for a minute instead of stored one by one. Changes also have the usual entry of the API request behind them. A run shows who started and decided it, and through which agent. The public API names only the person.
+
+The same record feeds *Recent activity* on the Agents page. The [audit actor](../../apps/control-plane/src/events.ts) keeps seven days of tool calls, at most 10,000, next to the events it has not archived yet. A person sees only their own agents there. A hidden workspace and a missing one both show as refused.
 
 All agents of one person share a rate limit.
 

@@ -26,6 +26,7 @@ Cloudflare Access protects the browser and the consent page for `terraform login
 | Credential | Lifetime and scope |
 | --- | --- |
 | Browser session | The generated Access application sets an eight-hour session. Group grants expire with the signed assertion. |
+| [AI agent](/workspaces/agents/) | A sign-in through Cloudflare Access lasts seven days, and Access checks its policy again every 15 minutes. It works only at `/mcp`. Terroir checks the person’s access and their rules for agents on every request. |
 | Terroir installer | Browser sign-in grants the Terroir CLI owner access for up to one hour, without team or organization token management. The CLI keeps this login in memory. |
 | Terraform CLI or personal token | Up to 90 days. `terraform login` stores the token on the caller’s machine. Sign in again in the browser to refresh group grants. |
 | Team or organization token | Two years by default. Set an explicit expiry. Team tokens inherit team grants. Organization tokens administer ordinary workspaces. |

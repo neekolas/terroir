@@ -200,7 +200,10 @@ async function upgradePlatform(
   const workspaceId = await installedWorkspace(owner, config.id, config.cloud.fingerprint);
   const connection = { ...owner, workspaceId };
   const token = await cloudToken();
-  const bindings = await deploymentBindings(config, token);
+  const report = (message: string) => {
+    if (!input.json) console.error(message);
+  };
+  const bindings = await deploymentBindings(config, token, report);
   const vault = join(root, ".terroir");
   if (!existsSync(vault)) mkdirSync(vault, { mode: 0o700 });
   ensure(lstatSync(vault).isDirectory(), "Use a regular .terroir directory for upgrade progress.");
@@ -230,9 +233,7 @@ async function upgradePlatform(
                 " --resume",
             )
         : undefined,
-    report(message) {
-      if (!input.json) console.error(message);
-    },
+    report,
     async prepare() {
       if (!input.resume) archive(root);
       await workers(bindings, token, "attached");

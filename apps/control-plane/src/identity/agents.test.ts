@@ -12,10 +12,17 @@ vi.mock("cloudflare:workers", () => ({
 
 // Alex may approve runs in "own" and has no access to "prod".
 function host() {
-  const { call, db } = teamApi(registerAgents, { deployers: { own: { access: "write" } } });
+  const { call, db, env } = teamApi(registerAgents, { deployers: { own: { access: "write" } } });
   db.exec(`INSERT INTO users(id,email,subject) VALUES
     ('alex','alex@example.test','alex-sub'),('owner','owner@example.test','owner-sub')`);
   db.exec("INSERT INTO team_memberships VALUES('deployers','alex')");
+  const calls = [200, 403, 404, 409].map((status) => ({ target: "acme", status }));
+  const at = "2026-12-01T00:00:00.000Z";
+  const audit = {
+    agentsLastUsed: () => [{ person: "alex", at }],
+    agentActivity: (id: string) => ({ calls: id === "alex" ? calls : [], next: null }),
+  };
+  Object.assign(env, { AUDIT: { getByName: () => audit } });
   const api = async (user: string, method: string, path = "", data?: unknown) =>
     call("browser:" + user, method, "/api/internal/agents" + path, data);
   return { api, call, db };
@@ -44,6 +51,7 @@ test("an API token cannot change what agents may do", async () => {
     ["PUT", "/rules/ws-own", { level: "approve" }],
     ["DELETE", "/rules/ws-own", undefined],
     ["GET", "/people", undefined],
+    ["GET", "/activity", undefined],
     ["PUT", "/people/alex", { enabled: false }],
   ] as const)
     expect(
@@ -175,10 +183,23 @@ test("admins see every policy, and a rule is deleted only for its own person", a
       email: "alex@example.test",
       off: false,
       blocked: true,
+      lastUsed: "2026-12-01T00:00:00.000Z",
       rules: [{ target: "ws-own", level: "approve" }],
     },
     { id: "owner", email: "owner@example.test", off: true, blocked: false, rules: [] },
   ]);
+});
+
+test("activity is a person's own and does not tell a hidden workspace from a missing one", async () => {
+  const { api } = host();
+  const activity = async (user: string) => (await api(user, "GET", "/activity")).data.calls;
+  expect(await activity("alex")).toEqual([
+    { outcome: "ok" },
+    { outcome: "refused" },
+    { outcome: "refused" },
+    { outcome: "failed" },
+  ]);
+  expect(await activity("admin-user")).toEqual([]);
 });
 
 test("a member who is removed and invited again starts without agent access", async () => {

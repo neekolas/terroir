@@ -155,7 +155,7 @@ async function failure(s: Session, { id, run, apply }: FoundRun) {
   if (run.status !== "errored") return;
   const phase = run["status-timestamps"]["confirmed-at"] ? "apply" : "plan";
   if (phase === "apply" && !apply?.["status-timestamps"]["started-at"])
-    return { phase, note: "The run was approved, but the apply never started." };
+    return { phase, note: "The apply never started." };
   try {
     return { phase, text: await failureText(s.env, s.agent, id, phase) };
   } catch (e) {

@@ -66,6 +66,7 @@ function bindings(c: Installation, cloud: Cloud, log: Journal) {
   return {
     ...names(c, cloud),
     ACCESS_AUD: required("aud"),
+    ...(log.get("mcpAud") ? { MCP_ACCESS_AUD: required("mcpAud") } : {}),
     D1_DATABASE_ID: cloud.db,
     TERROIR_KEY_FINGERPRINT: fingerprint,
     SECRETS_STORE_ID: cloud.store,
@@ -361,7 +362,7 @@ export async function provision(
       );
       await log.put(name, result.creation_date);
     }
-    await access(api, config, cloud, log, true);
+    await access(api, config, cloud, log, !log.get("domain"));
     const keys = await provisionVault(
       config,
       token,
@@ -398,10 +399,26 @@ export async function provision(
   }
 }
 
-export async function deploymentBindings(config: Installation, token: string): Promise<Bindings> {
-  const { cloud, log } = await prepare(cloudflare(token), config, {}, token);
-  ensure(cloud.deployed && log.get("domain"), "Finish installation before upgrading.");
+export async function deploymentBindings(
+  config: Installation,
+  token: string,
+  report: (message: string) => void,
+): Promise<Bindings> {
+  const api = cloudflare(token);
+  const { cloud, current: log } = await prepare(api, config, {}, token);
+  ensure(log && cloud.deployed && log.get("domain"), "Finish installation before upgrading.");
   await checkVault(config, token, cloud.account, cloud.store, log, "");
+  // This only adds a sign-in in front of one path. It is safe while the
+  // installed release is still running, and a repeated upgrade finds it.
+  if (!log.get("mcpAud")) {
+    report("Adding the Access application for agents at " + config.hostname + "/mcp.");
+    await log.lease();
+    try {
+      await access(api, config, cloud, log, true);
+    } finally {
+      await log.release();
+    }
+  }
   const env = bindings(config, cloud, log);
   await workers(env, token, "attached");
   return env;

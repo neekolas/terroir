@@ -30,11 +30,9 @@ function reportedName(body: unknown) {
   const info = (body as { params?: { _meta?: Record<string, unknown> } } | null)?.params?._meta?.[
     "io.modelcontextprotocol/clientInfo"
   ] as { name?: unknown; title?: unknown; version?: unknown } | undefined;
-  const name = [info?.title || info?.name, info?.version]
-    .filter((part) => typeof part === "string")
-    .join(" ")
-    .replace(/[\p{C}\p{Z}]+/gu, " ")
-    .trim();
+  const clean = (part: unknown) =>
+    typeof part === "string" ? part.replace(/[\p{C}\p{Z}]+/gu, " ").trim() : "";
+  const name = [clean(info?.title) || clean(info?.name), clean(info?.version)].join(" ").trim();
   return [...name].slice(0, 64).join("") || "Unnamed agent";
 }
 

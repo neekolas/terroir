@@ -6,7 +6,7 @@ Use the [installation guide](../../apps/docs/src/content/docs/start/install.md) 
 
 | Owner | Resources and operations |
 | --- | --- |
-| [Installer](../../apps/cli/src/cli.ts) | Account discovery, storage, Access policy, hostname, migrations, secrets bindings, Workers, runner and gateway. Use temporary deployment credentials and keep them outside Terraform. |
+| [Installer](../../apps/cli/src/cli.ts) | Account discovery, storage, Access policies and applications, hostname, migrations, secrets bindings, Workers, runner and gateway. Use temporary deployment credentials and keep them outside Terraform. |
 | Terroir | Initial organization, owner and reserved project and workspace. Restrict initial execution to the owner and the admitted bootstrap run. Publish encrypted state and recovery evidence before releasing the next writer. |
 | [Generated root](../../tools/bootstrap/scaffold-template.ts) | Import the organization. Read the reserved workspace as a data source. Publish its ID and the gateway manifest. Pin Terraform 1.17.3, TFE 0.84.0 and REST API 2.0.1. |
 | [Organization configuration](../../infra/examples/small-org.tf.example) | Declare projects, workspaces, teams, grants, variables, schedules and triggers. Add repository rules after the initial verification. |
