@@ -21,6 +21,7 @@ The installer manages the Cloudflare deployment. The first Terraform run happens
 - [Continue a legacy installation](apps/docs/src/content/docs/operations/legacy.md) if the original CLI created a private sibling directory.
 - [Model an organization in Terraform](infra/examples/README.md). Link projects, teams and workspaces by reference. Put GitHub trust on the workspace it governs.
 - [Configure GitHub Actions](actions/README.md). Set separate rules for plan and apply per workspace. A plan can read state and execute provider code. Restrict the workflow and source code that may request a proof.
+- [Let AI agents work in Terroir](apps/docs/src/content/docs/workspaces/agents.md). They connect over MCP to find out why a run failed, and start or approve runs if you allow it.
 - [Upgrade the service](apps/docs/src/content/docs/operations/upgrade.md). Plan for downtime while the CLI drains work, deploys the core and runs one owner-approved bootstrap change.
 - [Recover state offline](apps/cli/README.md#recover-bootstrap-state-from-r2). Keep an independent head digest and the seed escrow separate from storage access. Test recovery before relying on it.
 - [Trace a transition](docs/architecture/10-state-machines.md). A stopped apply can leave infrastructure changed even when no checkpoint arrived.
