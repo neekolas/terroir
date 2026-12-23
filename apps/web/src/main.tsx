@@ -23,7 +23,6 @@ import {
   Layers,
   Menu,
   Moon,
-  Orbit,
   Play,
   Search,
   Settings,
@@ -35,6 +34,7 @@ import {
 } from "lucide-react";
 import "@fontsource-variable/inter/index.css";
 import "@fontsource-variable/jetbrains-mono/index.css";
+import beret from "../../docs/public/beret.svg";
 import "./style.css";
 import {
   Directory,
@@ -474,7 +474,7 @@ function Shell({ session, sync }: { session: Session; sync: Sync }) {
       >
         <div className="brand">
           <Link to="/workspaces" onClick={() => open(false)}>
-            <Orbit />
+            <img src={beret} alt="" />
             terroir
           </Link>
           <button

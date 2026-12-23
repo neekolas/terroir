@@ -352,11 +352,16 @@ dialog .columns {
   letter-spacing: -0.7px;
   font-weight: 675;
 }
-.brand svg {
-  width: 23px;
-  height: 23px;
-  color: var(--green);
-  stroke-width: 2.1;
+.brand img {
+  width: 26px;
+  height: 26px;
+  padding: 2px;
+  border-radius: 6px;
+  background: #fcf9f1;
+}
+.light .brand img {
+  padding: 0;
+  background: none;
 }
 .rail {
   padding: 16px 12px;

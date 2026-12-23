@@ -71,7 +71,8 @@ if (published) {
     ...readdirSync(resolve(root, assets))
       .sort()
       .map((file) => {
-        if (!/^[a-zA-Z0-9_-]+\.(js|css|woff2)$/.test(file)) throw new Error("Unexpected web asset");
+        if (!/^[a-zA-Z0-9_-]+\.(js|css|svg|woff2)$/.test(file))
+          throw new Error("Unexpected web asset");
         return assets + "/" + file;
       }),
   ]) {
