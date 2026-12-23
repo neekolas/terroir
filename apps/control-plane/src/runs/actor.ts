@@ -577,7 +577,13 @@ export class RunDO extends DurableObject<Env> {
         !due &&
         (r.pendingCreateEvent || r.pendingPlanEvent || r.decisions?.some((d) => !d.published))
       ) {
-        await this.publishDecisions();
+        // A missing entry for the start does not hold up the run. Everything
+        // after it is published only once that entry exists.
+        const early = !r.pendingPlanEvent && !r.decisions?.length;
+        await this.publishDecisions().catch((e) => {
+          if (!early) throw e;
+          console.warn("Run start not published yet", (e as Error).name);
+        });
         r = this.current();
         if (r.stop) {
           await this.finishStopped(r);

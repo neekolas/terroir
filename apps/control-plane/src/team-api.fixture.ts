@@ -43,7 +43,10 @@ export function teamApi(
     prepare(sql: string) {
       const stmt = db.prepare(sql);
       const bind = (...args: SQLInputValue[]) => ({
-        first: () => stmt.get(...args) ?? null,
+        first: (column?: string) => {
+          const row = stmt.get(...args);
+          return (column ? row?.[column] : row) ?? null;
+        },
         run: () => stmt.run(...args),
         all: () => ({
           results: stmt.all(...args),

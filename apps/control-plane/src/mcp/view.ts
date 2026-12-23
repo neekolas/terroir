@@ -64,8 +64,12 @@ export const workspaceId = (env: Env, name: string) =>
     .bind(name)
     .first<string>("id");
 
-export const unseen = ({ env, agent }: Session, what: "Run" | "Workspace") =>
-  `${what} not found. Agents only see the workspaces that ${agent.name} chose at ${settingsUrl(env)}.`;
+// Rights from an identity provider group last as long as the browser sign-in.
+export const renewal = ({ env, agent }: Session) =>
+  `Some access of ${agent.name} ended with their sign-in to Terroir. It returns when they open ${env.APP_ORIGIN} in a browser.`;
+export const unseen = (s: Session, what: "Run" | "Workspace") =>
+  `${what} not found. Agents only see the workspaces that ${s.agent.name} chose at ${settingsUrl(s.env)}.` +
+  (s.visible.signInEnded.size ? " " + renewal(s) : "");
 
 const verbs = {
   "plans:read": "see planned changes",

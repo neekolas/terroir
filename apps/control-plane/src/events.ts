@@ -30,7 +30,13 @@ const runEventTypes: Record<string, RunEventType> = {
   "run.force_canceled": "run.completed",
   "run.discarded": "run.completed",
 };
-type RunEvent = { seq: number; type: RunEventType; at: string; run: string; workspace: string };
+export type RunEvent = {
+  seq: number;
+  type: RunEventType;
+  at: string;
+  run: string;
+  workspace: string;
+};
 
 function sink(env: Env) {
   return env.AUDIT.getByName("audit-sink:shard-0");
@@ -232,7 +238,7 @@ export async function finishMutation(
   }
 }
 
-const agentConnections = 100;
+const agentConnections = 50;
 
 // A socket advertises only that a fresh, permission-filtered snapshot is
 // available. No entity names, membership data or payloads cross this channel.
@@ -453,6 +459,7 @@ export class AuditSinkDO extends DurableObject<Env> {
   }
   // Equal calls within a minute are one row. A hidden workspace and a missing
   // one are the same outcome here, so the count does not tell them apart either.
+  // The target of a followed event is its type, so the workspace counts as well.
   private addAgentCall({ actor, at, action, target, details }: Event) {
     const { sql } = this.ctx.storage;
     const { agent, workspaceId, status } = details as {
@@ -463,7 +470,8 @@ export class AuditSinkDO extends DurableObject<Env> {
     const outcome = status === 200 ? "ok" : [403, 404].includes(status) ? "refused" : "failed";
     const call = [actor, agent, action.slice("agent.".length), target, outcome];
     const minuteAgo = new Date(Date.parse(at) - 60_000).toISOString();
-    const same = "person=? AND agent=? AND tool=? AND target=? AND outcome=? AND started>?";
+    const same =
+      "person=? AND agent=? AND tool=? AND target=? AND outcome=? AND started>? AND (outcome<>'ok' OR workspaceId IS ?)";
     if (
       sql
         .exec(
@@ -472,6 +480,7 @@ export class AuditSinkDO extends DurableObject<Env> {
           at,
           ...call,
           minuteAgo,
+          workspaceId ?? null,
         )
         .toArray().length
     )

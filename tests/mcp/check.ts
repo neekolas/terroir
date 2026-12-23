@@ -263,6 +263,7 @@ assert.deepEqual(
   ].map((name) => [name, "poll", "push"]),
 );
 const created = await agent.listen("run.created");
+const applicable = await agent.listen("run.created", { skip_plan_only: true });
 const waiting = await agent.listen("run.needs_approval", { workspace: "web" });
 const failed = await agent.listen("run.failed", {}, "poll");
 const completed = await agent.listen("run.completed", { skip_plan_only: true });
@@ -393,6 +394,12 @@ const clock = await workspace("clock", staging);
 await configure(clock, 'output "now" { value = plantimestamp() }\n');
 const baseline = await apiRun(clock);
 await agent.follow(baseline + ".apply");
+const still = await workspace("still", staging);
+await configure(still, 'output "same" { value = 1 }\n');
+const settled = await apiRun(still);
+await agent.follow(settled + ".apply");
+const { runId: quiet } = await dashboard(`drift/${still}/check`, "POST", undefined, 202);
+await agent.follow(quiet + ".plan");
 const { runId: check } = await dashboard(`drift/${clock}/check`, "POST", undefined, 202);
 await until(() => drifted.heard.length > 0, "drift");
 await until(() => failed.heard.length > 0, "poll");
@@ -405,12 +412,16 @@ assert.deepEqual(heard(created), [
   applying,
   destroy,
   baseline,
+  settled,
+  quiet,
   check,
 ]);
+assert.deepEqual(heard(applicable), [first, second, applying, destroy, baseline, settled]);
+await applicable.subscription.cancel();
 assert.deepEqual(heard(waiting), [first, second, destroy]);
 assert.deepEqual(heard(failed), [broken.value.run]);
 await failed.subscription.cancel();
-assert.deepEqual(heard(completed), [first, second, applying, destroy, baseline]);
+assert.deepEqual(heard(completed), [first, second, applying, destroy, baseline, settled]);
 assert.deepEqual(heard(drifted), [check]);
 const { eventId, name, data } = waiting.heard[0];
 assert.deepEqual(
@@ -466,6 +477,7 @@ await until(() => resumed.heard.length > 0, "missed event");
 assert.deepEqual(heard(resumed), [missed]);
 await resumed.subscription.cancel();
 assert.deepEqual(heard(created).slice(-2), [own, third]);
+assert.deepEqual(heard(drifted), [check]);
 const stopped = await agent.follow(third + ".apply");
 assert.equal(stopped.value.failed_phase, "apply");
 await dashboard("agents/rules/" + staging, "DELETE", undefined, 204);

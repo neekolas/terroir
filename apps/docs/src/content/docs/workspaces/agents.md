@@ -58,7 +58,7 @@ An agent does not have to ask again and again. If its client supports the Events
 - a run starts, waits for approval, fails or completes
 - a drift check finds changes that were made outside Terraform.
 
-It can follow one workspace or all that it may see, and leave out runs that never apply. After a break of up to seven days it catches up on what it missed.
+It can follow one workspace or all that it may see, and leave out runs that never apply. After a break of up to seven days it catches up on what it missed. If you take away its access to a workspace for a while, it does not hear about the runs from that time.
 
 ## Check what agents did
 

@@ -4,6 +4,7 @@ import { Hono } from "hono";
 import { SignJWT } from "jose";
 import { afterEach, expect, test, vi } from "vitest";
 import { directorySchema } from "../../../tests/d1";
+import { actorState } from "./actor.fixture";
 import { audit, AuditSinkDO, readRunEvents, recordAgentCall, type RunEventType } from "./events";
 import { newToken } from "./identity/credentials";
 import { registerOAuth } from "./identity/oauth";
@@ -35,27 +36,8 @@ const production = `INSERT INTO workspaces(id,name,project_id,settings)
     "assessmentsEnabled":false}' FROM projects LIMIT 1`;
 
 function sink(db: DatabaseSync) {
-  const values = new Map<string, unknown>();
-  let alarm: number | null = null;
-  const storage = {
-    kv: {
-      get: (key: string) => values.get(key),
-      put: (key: string, value: unknown) => values.set(key, value),
-      delete: (key: string) => values.delete(key),
-    },
-    sql: {
-      exec(text: string, ...params: SQLInputValue[]) {
-        const rows = db.prepare(text).all(...params);
-        return { toArray: () => rows };
-      },
-    },
-    transactionSync: (fn: () => unknown) => fn(),
-    getAlarm: async () => alarm,
-    setAlarm: async (at: number) => void (alarm = at),
-    deleteAlarm: async () => void (alarm = null),
-  };
-  const actor = new AuditSinkDO({ storage } as unknown as DurableObjectState, {} as unknown as Env);
-  return { actor, alarm: () => alarm };
+  const { ctx, alarm } = actorState(db);
+  return { actor: new AuditSinkDO(ctx, {} as unknown as Env), alarm };
 }
 
 function directory(db: DatabaseSync, audit: AuditSinkDO, allowed = () => true) {
@@ -257,7 +239,8 @@ test("an agent that comes back gets every run event once, or is told that some a
   await publish("planned", "run-waiting");
   await publish("planned_and_finished", "run-drift", { planOnly: true, drift: true });
   await publish("planned_and_finished", "run-plan", { planOnly: true });
-  await publish("applied", "run-applied");
+  const ends = ["applied", "canceled", "force_canceled", "discarded"];
+  for (const end of ends) await publish(end, "run-" + end);
   const all = [0, 1, 2, 3, 4, 5, 6].map((i) => "run-" + i);
   const failed = await follow("run.failed", start.after);
   expect(failed.runs).toEqual([...all, "run-other"]);
@@ -265,8 +248,9 @@ test("an agent that comes back gets every run event once, or is told that some a
   expect((await follow("run.failed", start.after, { workspaceId: "ws-a" })).runs).toEqual(all);
   const since = (type: RunEventType, filter = {}) => follow(type, start.after, filter);
   expect((await since("run.needs_approval")).runs).toEqual(["run-waiting"]);
-  expect((await since("run.completed")).runs).toEqual(["run-drift", "run-plan", "run-applied"]);
-  expect((await since("run.completed", { skipPlanOnly: true })).runs).toEqual(["run-applied"]);
+  const finished = ends.map((end) => "run-" + end);
+  expect((await since("run.completed")).runs).toEqual(["run-drift", "run-plan", ...finished]);
+  expect((await since("run.completed", { skipPlanOnly: true })).runs).toEqual(finished);
   expect((await since("workspace.drift_detected", { skipPlanOnly: true })).runs).toEqual([
     "run-drift",
   ]);

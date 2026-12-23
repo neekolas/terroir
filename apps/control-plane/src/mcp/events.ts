@@ -1,17 +1,18 @@
 import { EventsError, EventsExtension } from "@modelcontextprotocol/server/ext/events";
 import * as z from "zod";
-import { followRunEvents, readRunEvents, recordAgentCall, type RunEventType } from "../events";
-import { revalidate, visibility } from "../identity";
+import { followRunEvents, recordAgentCall, type RunEventType } from "../events";
 import type { Env, Principal } from "../platform";
+import { visibleEvents } from "./feed";
 import { workspaceName } from "./tools";
-import { settingsUrl, unseen, workspaceId, type Session } from "./view";
+import { renewal, settingsUrl, unseen, workspaceId, type Session } from "./view";
 
 const about: Record<RunEventType, string> = {
   "run.created": "Someone or something started a run.",
   "run.needs_approval": "The plan of a run waits for a decision.",
   "run.failed":
     "A plan or an apply failed. A failed apply may have changed part of the infrastructure. get_run returns the error.",
-  "run.completed": "A run was applied, found nothing to change, or was canceled or discarded.",
+  "run.completed":
+    "A run was applied, found nothing to change, or was canceled or discarded, or a plan-only run finished.",
   "workspace.drift_detected":
     "A drift check found changes that were made outside Terraform. The run is that check.",
 };
@@ -35,36 +36,18 @@ const payload = z.object({
 // A lost signal delays an event until the next check, and never loses it.
 const checkMs = 60_000;
 const retryMs = 5_000;
-// The agent connects again and continues from its cursor.
+// Many events at once cause one check.
+const pauseMs = 1_000;
+// The agent connects again and continues from its cursor. One request may query
+// D1 1,000 times, and each check does so at least twice.
 const connectionMs = 60 * 60_000;
-
-type Filter = { workspaceId?: string; skipPlanOnly?: boolean };
-
-// The only place that decides which events an agent gets. The rights are read
-// after the events, so nothing is sent that was taken away in between.
-async function visibleEvents(
-  env: Env,
-  agent: Principal,
-  type: RunEventType,
-  filter: Filter,
-  after: string | null,
-  limit: number,
-) {
-  const page = await readRunEvents(env, { type, after, limit, ...filter });
-  const [live, { workspacePermissions }] = await Promise.all([
-    revalidate(env, agent),
-    visibility(env, agent),
-  ]);
-  if (!live) return { refused: "agent" as const };
-  const sees = (id: string) => !!workspacePermissions.get(id)?.has("runs:read");
-  if (filter.workspaceId && !sees(filter.workspaceId)) return { refused: "workspace" as const };
-  return { ...page, events: page.events.filter((event) => sees(event.workspace)) };
-}
+const checksPerConnection = 400;
 
 // Tells an open connection when to look again.
 class Signal {
   private socket: WebSocket | null = null;
   private news = false;
+  private checked = 0;
   private wake?: () => void;
   constructor(
     private env: Env,
@@ -105,7 +88,10 @@ class Signal {
       });
       clearTimeout(timer);
     }
+    const pause = this.checked + pauseMs - Date.now();
+    if (pause > 0) await new Promise((resolve) => setTimeout(resolve, pause));
     this.news = false;
+    this.checked = Date.now();
   }
 }
 
@@ -121,33 +107,36 @@ export function runEvents(s: Session, disconnect: () => void) {
   let signal: Signal | undefined;
   let failed = false;
   let more = false;
+  let checks = 0;
   let selected: string | undefined;
 
-  async function refuse(status: 403 | 404, type: string): Promise<never> {
-    await recordAgentCall(env, agent, "events", type, { status, workspaceId: selected });
-    throw status === 403
-      ? new EventsError(
-          "forbidden",
-          `Agents of ${agent.name} are turned off. They or an admin can turn them on at ${settingsUrl(env)}.`,
-        )
-      : new EventsError("notFound", unseen(s, "Workspace"));
-  }
+  const record = (type: RunEventType, status: number) =>
+    recordAgentCall(env, agent, "events", type, { status, workspaceId: selected || undefined });
+  const refusals = {
+    agent: () =>
+      new EventsError(
+        "forbidden",
+        `Agents of ${agent.name} are turned off. They or an admin can turn them on at ${settingsUrl(env)}.`,
+      ),
+    "sign-in": () => new EventsError("forbidden", renewal(s) + " Then continue from your cursor."),
+    workspace: () => new EventsError("notFound", unseen(s, "Workspace")),
+  };
   async function read(
     type: RunEventType,
     args: { workspace?: string; skip_plan_only?: boolean },
     cursor: string | null,
     limit: number,
   ) {
-    if (args.workspace && !selected) {
-      selected = (await workspaceId(env, args.workspace)) ?? undefined;
-      if (!selected) return refuse(404, type);
-    }
+    // An unknown name costs as much time as a hidden workspace.
+    if (args.workspace) selected ??= (await workspaceId(env, args.workspace)) ?? "";
     const filter = { workspaceId: selected, skipPlanOnly: args.skip_plan_only };
     const page = await visibleEvents(env, agent, type, filter, cursor, limit);
-    if ("refused" in page) return refuse(page.refused === "agent" ? 403 : 404, type);
+    if ("refused" in page) {
+      await record(type, page.refused === "workspace" ? 404 : 403);
+      throw refusals[page.refused]();
+    }
     // Nothing leaves without a record. An idle connection adds none.
-    if (cursor === null || page.events.length)
-      await recordAgentCall(env, agent, "events", type, { status: 200, workspaceId: selected });
+    if (cursor === null || page.events.length) await record(type, 200);
     return page;
   }
 
@@ -161,15 +150,21 @@ export function runEvents(s: Session, disconnect: () => void) {
         try {
           // The first answer confirms the connection, so only later ones wait.
           if (mode === "push" && signal) {
+            if (++checks > checksPerConnection) {
+              disconnect();
+              return { events: [], cursor };
+            }
             if (!more) await signal.next(failed);
             if (ended.aborted) return { events: [], cursor };
           } else if (mode === "push") {
             signal = new Signal(env, agent, ended);
-            if (!(await signal.connect()))
+            if (!(await signal.connect())) {
+              await record(type, 429);
               throw new EventsError(
                 "resourceExhausted",
                 `Agents of ${agent.name} have too many open event connections.`,
               );
+            }
             const expiry = Number(agent.scope!.slice("access:".length)) * 1000;
             setTimeout(disconnect, Math.min(connectionMs, expiry - Date.now() - 1000));
           }
