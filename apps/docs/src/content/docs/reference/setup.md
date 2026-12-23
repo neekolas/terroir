@@ -5,7 +5,7 @@ description: Prepare a Cloudflare account, choose a vault and understand which c
 
 ## Prepare the account
 
-Choose a Cloudflare account with Workers, Workflows, Containers, D1, R2, Secrets Store and Zero Trust enabled. You need a free hostname in a zone you administer. Avoid overlapping DNS entries, Worker routes and Access applications. Configure an Access identity provider that reports MFA, or [allow sign-in without it](#sign-in-without-mfa). Confirm the first owner controls the email address and keep independent administrator access to the account.
+Choose a Cloudflare account with Workers, Workflows, Containers, D1, R2, Secrets Store and Zero Trust enabled. You need a free hostname in a zone you administer. Avoid overlapping DNS entries, Worker routes and Access applications. Configure an Access identity provider. To enforce MFA, choose [one that reports it](#require-mfa). Confirm the first owner controls the email address and keep independent administrator access to the account.
 
 ## Authorize deployment
 
@@ -20,17 +20,39 @@ Choose a Cloudflare account with Workers, Workflows, Containers, D1, R2, Secrets
 
 Use the hidden prompt or inject `CLOUDFLARE_API_TOKEN` through a trusted environment. Check the selected account and identity provider before confirming. If several match, repeat the command with `--account` and `--idp` set to the intended IDs. Revoke the temporary token at Cloudflare after deployment, including after an interrupted deployment. Closing the shell only ends your local session.
 
-## Sign in without MFA
+## Require MFA
 
-By default the Access policy admits only sign-ins with MFA. Codes that Access sends by email do not count as MFA, and neither does an identity provider that does not report it to Access. To allow them, opt out when you create the project.
+New projects set `"mfa": "optional"` in `terroir.json`. Access then admits the owner through any identity provider you configured, and it is up to that provider whether it asks for a second factor. **With emailed codes, anyone who can read the owner's email can sign in** and reach your state and secrets. The installer uses emailed codes only if the account has no other provider or you select them with `--idp ID`.
+
+To admit only sign-ins with MFA, choose `required` when you create the project, or change the line before you run `install`.
 
 ```sh
-npx @terroir-infra/cli@0.0.1 init ./platform --mfa optional
+npx @terroir-infra/cli@0.0.1 init ./platform --mfa required
 ```
 
-In an existing project, set `"mfa": "optional"` in `terroir.json` before you run `install`. **Anyone who can read the owner's email can then sign in with an emailed code** and reach your state and secrets. If the account has several identity providers, select one with `--idp ID`.
+### What counts as MFA
 
-To change the setting after installation, edit `mfa` in `terroir.json` and the members policy in Access together. For `required`, the policy requires the authentication method `mfa`. For `optional`, it requires nothing. Upgrades stop while the two differ. The identity provider stays the one you installed with.
+With `required`, Access checks what the identity provider reports about the sign-in. Turning on MFA at a provider that does not report it is not enough. The person is refused even after using a second factor.
+
+| Identity provider | Can satisfy `required` |
+| --- | --- |
+| Okta, Microsoft Entra ID | Yes, if the person used MFA to sign in |
+| Generic OIDC, generic SAML 2.0 | Yes, if the provider sends the authentication method `mfa` |
+| Cloudflare account | No. In our test on 23 December 2026, Access refused an account with two-factor turned on, because the sign-in did not report it |
+| Emailed codes (one-time PIN) | No |
+| GitHub, Google and any other type | No |
+
+The list of providers comes from [Cloudflare's documentation](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/mfa-requirements/#identity-provider-based-mfa). The installer stops if you require MFA and the provider is not in it. It cannot check what an OIDC or SAML provider sends, so use **Test** beside the provider in Zero Trust and look for `mfa` in the `amr` values.
+
+The second factor itself can be an authenticator app, a security key or anything else the provider accepts, as long as it reports `mfa`. The rule looks for that value, so a provider should not send only a specific method such as `otp` or `hwk`.
+
+### Ask for a second factor with any provider
+
+Access can also [ask for a second factor itself](https://developers.cloudflare.com/cloudflare-one/access-controls/access-settings/independent-mfa/), whichever provider you use. It accepts authenticator apps, security keys and biometrics. Keep `"mfa": "optional"` and turn it on for the account in Zero Trust. We have not tested this with Terroir yet.
+
+### Change the setting later
+
+After installation, edit `mfa` in `terroir.json` and the members policy in Access together. For `required`, the policy requires the authentication method `mfa`. For `optional`, it requires nothing. Upgrades stop while the two differ. The identity provider stays the one you installed with, so check that it can satisfy `required` first. A project without an `mfa` line counts as `required`.
 
 ## Choose a recovery vault
 

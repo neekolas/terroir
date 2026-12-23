@@ -15,6 +15,9 @@ export function cloudId(value: string | undefined) {
   );
   return value;
 }
+// The only types for which Access can enforce the authentication method "mfa":
+// https://developers.cloudflare.com/cloudflare-one/access-controls/policies/mfa-requirements/
+const reportsMfa = new Set(["okta", "azureAD", "oidc", "saml"]);
 export const mfaRequired = (config: Installation) => config.mfa !== "optional";
 
 export async function discover(
@@ -66,11 +69,17 @@ export async function discover(
     candidates.length > 0,
     "No matching Access identity provider. Check --idp and Zero Trust settings.",
   );
-  const choices = candidates.filter((p) => p.type !== "onetimepin" || !mfaRequired(config));
+  // Someone can already sign in to a deployed installation, so do not stop it.
+  const reported = mfaRequired(config) && !pin?.deployed;
+  const suitable = candidates.filter((p) => !reported || reportsMfa.has(p.type));
   ensure(
-    choices.length > 0,
-    'Emailed codes do not count as MFA, which this installation requires. Add an Access identity provider that reports MFA, or set "mfa" to "optional" in terroir.json to allow sign-in without it.',
+    suitable.length > 0,
+    'This installation requires MFA, but no selected Access identity provider reports it. Okta, Microsoft Entra ID, generic OIDC and generic SAML can. Cloudflare, emailed codes, GitHub and Google cannot. Add one that can, or set "mfa" to "optional" in terroir.json.',
   );
+  // Emailed codes are the weakest sign-in. Use them only if nothing else is
+  // configured, or if the operator selects them.
+  const others = suitable.filter((p) => p.type !== "onetimepin");
+  const choices = others.length ? others : suitable;
   if (choices.length > 1)
     throw new Halt(
       "Choose --idp ID from " +
@@ -156,8 +165,8 @@ interface Policy extends Identified {
 }
 
 // After setup, owners can admit colleagues through Access. Keep the owner and
-// chosen IdP mandatory, and MFA unless the installation opted out. Never widen
-// the machine bypass.
+// chosen IdP mandatory, and MFA if the installation requires it. Never
+// widen the machine bypass.
 function roster(entries: unknown[], owner: string) {
   const email = { email: { email: owner } };
   return (

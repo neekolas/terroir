@@ -19,7 +19,8 @@ export interface Installation {
   owner: string;
   recovery: "infisical" | "external" | "file" | "cloudflare-only";
   vault?: { project: string; environment: string; path: string };
-  // Whether Access admits only sign-ins with MFA. Without a value it does.
+  // Whether Access admits only sign-ins with MFA. Without a value it does,
+  // because projects from before this setting were installed that way.
   mfa?: "required" | "optional";
   cloud?: {
     account: string;
@@ -374,7 +375,7 @@ export async function initialize(
         recovery === "cloudflare-only",
       "Choose --recovery cloudflare-only, infisical, external or file.",
     );
-    const mfa = flags.mfa?.trim() ?? "required";
+    const mfa = flags.mfa?.trim() ?? "optional";
     check(mfa === "required" || mfa === "optional", "Choose --mfa required or optional.");
     config = {
       id,

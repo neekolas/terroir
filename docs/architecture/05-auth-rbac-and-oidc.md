@@ -39,7 +39,7 @@ The [control plane](../../apps/control-plane/src/artifacts.ts) uses the Secrets 
 
 ### 3.1 Protected and bypassed paths
 
-The [installer](../../apps/docs/src/content/docs/start/install.md) protects the hostname with a self-hosted Access application. Its initial allow policy selects the configured owner, a single IdP and MFA. An operator can drop the MFA rule with `mfa` in `terroir.json`. Add a domain only if every eligible address may join.
+The [installer](../../apps/docs/src/content/docs/start/install.md) protects the hostname with a self-hosted Access application. Its initial allow policy selects the configured owner and a single IdP. It also requires MFA if `mfa` in `terroir.json` is `required` or missing. Add a domain only if every eligible address may join.
 
 Use these exact machine exceptions. A Bypass policy skips the interactive login step. The Worker still applies the check in the last column.
 
