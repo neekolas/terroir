@@ -24,6 +24,7 @@ const org = "terroir";
 const issuer = "http://" + ip + ":" + process.env.TERROIR_WEB_PORT;
 const email = "owner@localhost.test";
 const audience = "terroir-local";
+const agentAudience = "terroir-local-agents";
 const random = () => randomBytes(32).toString("base64url");
 const epoch = () => Math.floor(Date.now() / 1000);
 const root = resolve("apps/control-plane");
@@ -37,7 +38,7 @@ const key = {
   kid: "local",
   use: "sig",
 };
-function jwt() {
+function jwt(aud = audience) {
   const part = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
   const input =
     part({ kid: key.kid, alg: key.alg, typ: "JWT" }) +
@@ -46,7 +47,7 @@ function jwt() {
       sub: "local-owner",
       email,
       iss: issuer,
-      aud: audience,
+      aud,
       iat: epoch(),
       exp: epoch() + 7200,
     });
@@ -95,6 +96,7 @@ const worker = {
       ? "http://" + ip + ":" + process.env.TERROIR_MOCK_PORT + "/github"
       : issuer + "/github",
   ACCESS_AUD: audience,
+  MCP_ACCESS_AUD: agentAudience,
   OWNER_EMAIL: email,
   ORG_NAME: org,
   PQ_KEK_PRIV_V1: seed,
@@ -250,6 +252,7 @@ try {
       ...base,
       TERROIR_MOCK_PORT: process.env.TERROIR_MOCK_PORT,
       TERROIR_ACCESS_JWT: assertion,
+      TERROIR_AGENT_JWT: jwt(agentAudience),
       TERROIR_LOCAL_LOGIN: origin + login,
       TERROIR_TOKEN: token.data.attributes.token,
       TERROIR_BOOT_TOKEN: boot,

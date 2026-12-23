@@ -46,6 +46,7 @@ Use these exact machine exceptions. A Bypass policy skips the interactive login 
 | Path | Access | Application behavior |
 | --- | --- | --- |
 | UI, assets, `/oauth/authorize`, `/api/internal/*`, `/ws/*` | Allow | Access gates static assets. Consent, APIs and socket upgrades verify the assertion. Browser mutations and upgrades require the configured origin. |
+| `/mcp` | Allow, by a second application | The assertion of that application, then the [agent policy](13-agents.md). The console refuses this assertion. |
 | `/.well-known/terraform.json`, `/api/v2/ping` | Bypass | Public discovery and version metadata only. Ping falls under the v2 rule. |
 | `/oauth/token` | Bypass | Authorization code and PKCE verifier |
 | `/api/v2/*`, `/api/v1/admin/*` | Bypass | Bearer identity, route and target grants, except public ping |

@@ -18,6 +18,7 @@ Run `pnpm dev` and keep it running. When it is ready it prints a temporary owner
 | Change | Command |
 | --- | --- |
 | State, locks or recovery | `pnpm integration node tests/state/check.ts` |
+| Agents and the MCP server | `pnpm integration node tests/mcp/check.ts` |
 | CLI sign-in | `pnpm integration node tests/cli/check.ts login` |
 | Local execution | `pnpm integration node tests/cli/check.ts local` |
 | Runs, plans or logs | `pnpm integration node tests/cli/check.ts remote` |

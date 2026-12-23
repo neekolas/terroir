@@ -29,7 +29,7 @@ test("each level adds to the one before and none reaches state, outputs or setti
   });
   expect(added).toEqual([
     [],
-    ["read", "runs:read", "variables:read"],
+    ["read", "runs:read", "plans:read", "variables:read"],
     ["plan", "queue"],
     ["apply"],
   ]);

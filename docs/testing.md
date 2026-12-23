@@ -10,6 +10,7 @@ Test at the cheapest boundary that can expose the failure. Local suites prove pr
 | `pnpm lint` | Oxlint, including the import boundaries of the portable packages |
 | `pnpm test` | Unit, property and SQLite actor tests in Vitest |
 | `pnpm integration node tests/state/check.ts` | State, locks and recovery against a local installation |
+| `pnpm integration node tests/mcp/check.ts` | The official MCP client against a local installation and real Terraform runs |
 | `pnpm integration node tests/cli/check.ts login` | Stock CLI login. Use `local` or `remote` for the two execution modes. |
 | `pnpm build` | Production bundles for the web app, Actions, Workers and documentation |
 

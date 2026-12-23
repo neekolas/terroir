@@ -1,13 +1,16 @@
 import {
   admin,
+  agentPermissions,
   ciPermissions,
   grantPermissions,
   resolve,
+  type AgentLevel,
   type Team,
   type Capability,
 } from "@terroir-infra/rbac";
 import { fail, type Env, type Ctx, type Principal, type Row } from "../platform";
-import { db, revalidate } from "./credentials";
+import { db, revalidate, userPrincipal, type User } from "./credentials";
+import { activeUserQuery } from "./lifecycle";
 
 interface Grants {
   principal: Principal;
@@ -15,7 +18,10 @@ interface Grants {
   projects: Set<string>;
   workspaces: Map<string, { id: string; project_id: string; bootstrap: number }>;
   shared: Set<string>;
+  // Only for an agent: the rights of its person and the policy that narrows them.
+  agent?: { person: Grants; rules: Rule[] };
 }
+type Rule = { target: string; project: string | null; level: AgentLevel };
 
 async function load(
   env: Env,
@@ -27,6 +33,7 @@ async function load(
 ): Promise<Grants | null> {
   const principal = await revalidate(env, actor, continuing);
   if (!principal) return null;
+  const agent = principal.kind === "agent";
   const session = db(env);
   const membership = session
     .prepare(`SELECT t.id,t.attributes,g.project_id,g.workspace_id,g.attributes AS grant_json
@@ -41,7 +48,7 @@ async function load(
  )`)
     .bind(
       principal.kind === "team" ? principal.id : null,
-      principal.kind === "user" ? principal.id : null,
+      principal.kind === "user" || agent ? principal.id : null,
     );
   const projects = session
     .prepare("SELECT id FROM projects WHERE ? OR id=?")
@@ -54,9 +61,16 @@ async function load(
  WHERE w.bootstrap=0 AND (w.global_remote_state=1 OR (w.project_remote_state=1 AND consumer.project_id=w.project_id)
  OR EXISTS (SELECT 1 FROM remote_state_consumers r WHERE r.producer_id=w.id AND r.consumer_id=consumer.id))`)
     .bind(principal.kind === "executor" ? principal.workspaceId! : null);
-  const [grants, projectRows, workspaceRows, consumers] = await session.batch<
+  const policy = [
+    session.prepare(activeUserQuery).bind(principal.id),
+    session
+      .prepare(`SELECT coalesce(r.workspace_id,r.project_id) AS target,r.level,w.project_id AS project
+ FROM agent_rules r LEFT JOIN workspaces w ON w.id=r.workspace_id WHERE r.user_id=?`)
+      .bind(principal.id),
+  ];
+  const [grants, projectRows, workspaceRows, consumers, users, rules] = await session.batch<
     Record<string, unknown>
-  >([membership, projects, workspaces, shared]);
+  >([membership, projects, workspaces, shared, ...(agent ? policy : [])]);
   const teams = new Map<string, Team>();
   for (const row of grants.results) {
     const key = String(row.id);
@@ -72,13 +86,39 @@ async function load(
     teams.set(key, team);
   }
   const ws = workspaceRows.results as { id: string; project_id: string; bootstrap: number }[];
-  return {
+  const loaded = {
     principal,
     teams: [...teams.values()],
     projects: new Set(projectRows.results.map((r) => String(r.id))),
     workspaces: new Map(ws.map((w) => [w.id, w])),
     shared: new Set(consumers.results.map((r) => String(r.id))),
   };
+  if (!agent) return loaded;
+  const [user] = users.results as unknown as User[];
+  if (!user) return null;
+  // An agent holds no team of its own, so nothing can mistake it for its person.
+  const person = { ...loaded, principal: userPrincipal(env, user) };
+  return { ...loaded, teams: [], agent: { person, rules: rules.results as Rule[] } };
+}
+
+// What the person may do right now, cut down to what their policy allows.
+function agentRights({ workspaces, agent }: Grants, workspaceId?: string, projectId?: string) {
+  const { person, rules } = agent!;
+  const held = effective(person, workspaceId, projectId);
+  const level = (target?: string) => rules.find((r) => r.target === target)?.level;
+  let allowed: Capability[] = ["read"];
+  if (workspaceId) {
+    const w = workspaces.get(workspaceId);
+    if (!w || w.bootstrap) return new Set<Capability>();
+    allowed = agentPermissions(level(w.id) ?? level(w.project_id) ?? "none");
+  } else if (projectId) {
+    // Only its name, if the policy covers the project or something in it.
+    const named = rules.some(
+      (r) => r.level !== "none" && (r.target === projectId || r.project === projectId),
+    );
+    if (!named) return new Set<Capability>();
+  }
+  return new Set(allowed.filter((action) => held.has(action)));
 }
 
 function effective(
@@ -87,6 +127,7 @@ function effective(
   projectId?: string,
 ): Set<Capability> {
   if (!grants) return new Set();
+  if (grants.agent) return agentRights(grants, workspaceId, projectId);
   const { principal: p, teams, workspaces, projects, shared } = grants;
   const w = workspaceId ? workspaces.get(workspaceId) : null;
   if (workspaceId && (!w || (projectId && projectId !== w.project_id))) return new Set();
@@ -211,6 +252,19 @@ export async function can(
   projectId?: string,
 ) {
   return (await permissions(env, p, workspaceId, projectId)).has(action);
+}
+// What keeps an agent from an action: the policy, which its person can change,
+// or the rights of that person.
+export async function agentObstacle(
+  env: Env,
+  agent: Principal,
+  action: Capability,
+  workspaceId: string,
+) {
+  const grants = await load(env, agent, workspaceId);
+  if (effective(grants, workspaceId).has(action)) return null;
+  const person = grants?.agent?.person ?? null;
+  return effective(person, workspaceId).has(action) ? "policy" : "person";
 }
 // Whether the actor may do this in the given workspaces and in every workspace of
 // the projects, including those created later. One snapshot covers everything,

@@ -94,6 +94,9 @@ export async function prepareRun(
       fail(403, "CI configuration belongs to another job");
     if (autoApply) await authorize(env, creator, "apply", ws);
   }
+  // An agent starts work. A person's policy decides whether it may also approve it.
+  if (creator.kind === "agent" && (autoApply || options.isDestroy))
+    fail(403, "Agents cannot start destroy runs or runs that apply by themselves.");
   const message = attrs.message ?? "Queued via API";
   const variables = attrs.variables ?? [];
   if (typeof message !== "string" || message.length > 4096) fail(422, "Invalid run message");

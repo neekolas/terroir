@@ -19,8 +19,11 @@ function hub(env: Env) {
   return env.ORG_HUB.getByName("org-hub:primary");
 }
 
+// Tells an agent's action from one of its person. The name is the agent's own claim.
+const through = ({ kind, agent }: Principal): Row => (kind === "agent" ? { agent } : {});
+
 function auditEvent(actor: Principal, action: string, target: string, details: Row): Event {
-  const safe: Row = {};
+  const safe = through(actor);
   for (const key of [
     "workspaceId",
     "retryId",
@@ -81,7 +84,7 @@ export async function audit(
 ) {
   await sink(env).record(auditEvent(actor, action, target, details));
   // Sensitive reads should not force an endless cycle of refetches.
-  if (!action.endsWith("read") && !action.endsWith("denied"))
+  if (!/(read|download|denied)$/.test(action))
     await hub(env)
       .notify()
       .catch(() => console.warn("Live update unavailable"));
@@ -96,7 +99,18 @@ export async function recordDenial(
   target: string,
   details: Row,
 ) {
-  await sink(env).deny(auditEvent(actor, action, target, details));
+  await sink(env).recordRepeated(auditEvent(actor, action, target, details));
+}
+
+// One tool call. An agent may ask for the same run every few seconds.
+export async function recordAgentCall(
+  env: Env,
+  actor: Principal,
+  tool: string,
+  target: string,
+  details: { status: number; workspaceId?: string },
+) {
+  await sink(env).recordRepeated(auditEvent(actor, "agent." + tool, target, details));
 }
 
 // These public endpoints have no authenticated middleware intent. Reserve
@@ -145,7 +159,7 @@ export async function beginMutation(c: Ctx, route: string) {
     actor: c.var.principal.id,
     action: c.req.method + " " + route,
     target,
-    details: {},
+    details: through(c.var.principal),
   };
   await sink(c.env).begin(event);
   return event.id;
@@ -270,10 +284,17 @@ export class AuditSinkDO extends DurableObject<Env> {
     sql.exec("INSERT INTO pending VALUES(?,?,?)", seq, event.id, JSON.stringify(event));
     kv.put("last", seq);
   }
-  async deny(event: Event) {
+  // Store the first of several equal events at once and count the others.
+  async recordRepeated(event: Event) {
     await this.arm();
     const { latencyMs: _, ...details } = event.details;
-    const key = JSON.stringify([event.action, event.target, details]);
+    // The actor of a denied sign-in is not verified, so it must not add keys.
+    const key = JSON.stringify([
+      event.action,
+      event.target,
+      details,
+      ...(details.agent ? [event.actor] : []),
+    ]);
     this.ctx.storage.transactionSync(() => {
       const { sql } = this.ctx.storage;
       if (

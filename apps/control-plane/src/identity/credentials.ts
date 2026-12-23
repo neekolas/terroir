@@ -8,7 +8,7 @@ import {
 } from "@terroir-infra/oidc";
 import { fail, id, run, workspace, type Env, type Principal, type Row } from "../platform";
 import { authorizeExecutor, livePhase, managementActive } from "../runs";
-import { activeUserQuery, issueToken, liveToken, membershipState } from "./lifecycle";
+import { activeUserQuery, issueToken, liveAgent, liveToken, membershipState } from "./lifecycle";
 import { digest, equal, now, secret, verify } from "./common";
 
 type Kind = "user" | "organization" | "team" | "ci" | "management";
@@ -24,7 +24,7 @@ export type Token = {
   description: string | null;
   metadata: string;
 };
-type User = {
+export type User = {
   id: string;
   email: string;
   subject: string | null;
@@ -87,7 +87,7 @@ export function orgRole(env: Env, user: Pick<User, "email" | "org_role">) {
   return user.email === env.OWNER_EMAIL.toLowerCase() ? "owner" : user.org_role;
 }
 
-function userPrincipal(env: Env, user: User): Principal {
+export function userPrincipal(env: Env, user: User): Principal {
   const role = orgRole(env, user);
   return {
     id: user.id,
@@ -102,8 +102,8 @@ export async function activeUser(env: Env, userId: string) {
   const u = await db(env).prepare(activeUserQuery).bind(userId).first<User>();
   return u && userPrincipal(env, u);
 }
-async function access(env: Env, jwt: string) {
-  const claims = await verify(env, jwt);
+async function asserted(env: Env, jwt: string, source: "console" | "mcp") {
+  const claims = await verify(env, jwt, source);
   if (
     !claims ||
     (claims.type !== undefined && claims.type !== "app") ||
@@ -112,7 +112,12 @@ async function access(env: Env, jwt: string) {
     !claims.email.includes("@")
   )
     return null;
-  const email = claims.email.toLowerCase();
+  return { claims, email: claims.email.toLowerCase() };
+}
+async function access(env: Env, jwt: string) {
+  const verified = await asserted(env, jwt, "console");
+  if (!verified) return null;
+  const { claims, email } = verified;
   const session = db(env);
   const initial = await session
     .prepare("SELECT * FROM users WHERE email=? OR subject=?")
@@ -151,6 +156,23 @@ async function access(env: Env, jwt: string) {
     ...userPrincipal(env, user),
     scope: "access:" + claims.exp,
   };
+}
+// The person behind an agent's sign-in at /mcp. Only their browser session can
+// create a member or refresh groups, so an agent never changes who may do what.
+export async function agentPerson(env: Env, jwt: string): Promise<Principal | null> {
+  const verified = await asserted(env, jwt, "mcp");
+  if (!verified) return null;
+  const { claims, email } = verified;
+  const user = await db(env)
+    .prepare("SELECT * FROM users WHERE email=? AND subject=? AND disabled=0")
+    .bind(email, claims.sub)
+    .first<User>();
+  if (!user) fail(403, "Sign in at " + env.APP_ORIGIN + " in a browser first, then connect again.");
+  return agentPrincipal(user, "access:" + claims.exp);
+}
+function agentPrincipal(user: User, scope: string, agent?: string): Principal {
+  const { id, email } = user;
+  return { kind: "agent", id, email, name: email, owner: false, scope, agent };
 }
 async function bootRevoked(env: Env) {
   if (env.TERROIR_INSTALL_ID || !env.BOOTSTRAP_TOKEN_HASH) return true;
@@ -280,9 +302,13 @@ export async function revalidate(
     return (await livePhase(env, p.workspaceId, p.id, p.scope, p.tokenId)) ? p : null;
   }
   if (continuing && p.kind === "ci" && p.admission) return liveAdmission(env, p.id, p.admission);
-  if (p.kind === "user" && !p.tokenId) {
+  if (p.kind === "agent" || (p.kind === "user" && !p.tokenId)) {
     if (!p.scope?.startsWith("access:") || (!continuing && !(Number(p.scope.slice(7)) > now())))
       return null;
+    if (p.kind === "agent") {
+      const person = await db(env).prepare(liveAgent).bind(p.id).first<User>();
+      return person && agentPrincipal(person, p.scope, p.agent);
+    }
     const user = await activeUser(env, p.id);
     return user && { ...user, scope: p.scope };
   }
@@ -349,8 +375,29 @@ function ciRoute(resource: string, method: string, scope: string) {
     return true;
   return scope === "apply" && /^runs\/[^/]+\/actions\/(apply|discard)$/.test(resource);
 }
+// The routes that MCP tools use. A new route stays out of reach until it is added here.
+function agentRoute(resource: string, method: string) {
+  if (method === "GET")
+    return /^(organizations\/[^/]+\/(projects|workspaces(\/[^/]+)?)|workspaces\/[^/]+\/(all-vars|run-triggers|runs)|runs\/[^/]+)$/.test(
+      resource,
+    );
+  return method === "POST" && /^runs(\/[^/]+\/actions\/(apply|cancel|discard))?$/.test(resource);
+}
+// Requests that a tool makes for its agent, inside this Worker. The key is the
+// object itself, so nothing that a client sends can become one of these.
+const delegated = new WeakMap<Request, Principal>();
+export function delegate(request: Request, agent: Principal) {
+  delegated.set(request, agent);
+  return request;
+}
 export async function authenticate(request: Request, env: Env): Promise<Principal | null> {
   const { pathname } = new URL(request.url);
+  const agent = delegated.get(request);
+  if (agent) {
+    if (!pathname.startsWith("/api/v2/") || !agentRoute(pathname.slice(8), request.method))
+      fail(403, "Outside agent scope");
+    return revalidate(env, agent);
+  }
   const assertion = request.headers.get("Cf-Access-Jwt-Assertion");
   const authorization = request.headers.get("Authorization");
   if (!/^\/api\/(v2|v1\/admin)(\/|$)/.test(pathname)) {

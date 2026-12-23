@@ -43,8 +43,9 @@ type ConfigurationHeads = {
   reserved: number;
   current?: VersionRef;
   available?: VersionRef;
-  // Complete only if its plan covered the whole configuration. Older records lack the flag.
-  applied?: VersionRef & { complete?: boolean };
+  // Complete only if its plan covered the whole configuration. Older records lack
+  // the flag and the run.
+  applied?: VersionRef & { complete?: boolean; runId?: string };
 };
 type ConfigurationChange = VersionRef &
   (
@@ -116,7 +117,7 @@ export class WorkspaceDO extends Admission {
         throw new Error("Configuration commit requires the active apply");
       // Applying an older plan can change the drift baseline, but may not
       // roll back the public workspace relationship or implicit run input.
-      heads.applied = { id, ordinal, complete: change.complete };
+      heads.applied = { id, ordinal, complete: change.complete, runId: change.runId };
     }
     if (ordinal > (heads.current?.ordinal ?? 0)) heads.current = { id, ordinal };
     if (change.type !== "created" && ordinal > (heads.available?.ordinal ?? 0))

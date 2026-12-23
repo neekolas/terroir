@@ -200,7 +200,7 @@ async function exchange(c: Ctx) {
     return deny(400, "invalid_request");
   if (input.organization !== undefined && input.organization !== env.ORG_NAME)
     return deny(403, "trust_rule_denied");
-  const claims = await verify(env, input.jwt, true);
+  const claims = await verify(env, input.jwt, "github");
   if (
     !claims ||
     !["actor", "sha", "run_id", "run_attempt", "jti"].every(

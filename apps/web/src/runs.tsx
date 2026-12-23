@@ -1,5 +1,6 @@
 import { LogStream } from "./log-stream";
-import { displayAddress, PlanReview } from "./plan";
+import { displayAddress } from "@terroir-infra/domain";
+import { PlanReview } from "./plan";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -16,6 +17,7 @@ import {
   useRead,
   when,
   ws,
+  type Actor,
   type Envelope,
   type Resource,
 } from "./api";
@@ -299,6 +301,23 @@ function Recovery({
     </Panel>
   );
 }
+const decided: Record<string, string> = {
+  confirmed: "Approved",
+  discard: "Discarded",
+  cancel: "Canceled",
+  "force-cancel": "Force canceled",
+};
+// An agent chooses its own name, so set it apart from the sentence.
+const by = ({ name, agent }: Actor) => (
+  <>
+    {" by " + name}
+    {agent && (
+      <>
+        , through an agent (<code>{agent}</code>)
+      </>
+    )}
+  </>
+);
 export function RunDetail({ workspace, id }: { workspace: Resource; id: string }) {
   const result = useRead("/v2/runs/" + id + "?include=plan,apply", false, 4000);
   const [phase, setPhase] = useState<string>();
@@ -420,7 +439,17 @@ export function RunDetail({ workspace, id }: { workspace: Resource; id: string }
               <div className="pad spread">
                 <div>
                   <code>{id}</code>
-                  <p>Created {when(a["created-at"])}</p>
+                  <p>
+                    Created {when(a["created-at"])}
+                    {a["started-by"] && by(a["started-by"])}
+                  </p>
+                  {a.decisions?.map((decision, index) => (
+                    <p key={index}>
+                      {decided[decision.action]}
+                      {by(decision.by)}
+                      {decision.comment && ": " + decision.comment}
+                    </p>
+                  ))}
                   {deadline && (
                     <p className={expired ? "bad" : undefined}>
                       {expired ? "Decision expired" : "Decide by"} {when(deadline)}

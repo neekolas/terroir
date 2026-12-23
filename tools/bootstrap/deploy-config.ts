@@ -127,6 +127,8 @@ export function controlConfig(env: Settings, version: string, local: boolean, re
         OWNER_EMAIL: bindings.text(value("OWNER_EMAIL", "owner@localhost.test")),
         ACCESS_TEAM_DOMAIN: bindings.text(value("ACCESS_TEAM_DOMAIN", "http://127.0.0.1:21002")),
         ACCESS_AUD: bindings.text(value("ACCESS_AUD", "terroir-local")),
+        // Without it nothing can connect to /mcp.
+        ...(env.MCP_ACCESS_AUD ? { MCP_ACCESS_AUD: bindings.text(env.MCP_ACCESS_AUD) } : {}),
         MAX_BODY_BYTES: integer("MAX_BODY_BYTES", 95 * 1024 * 1024, Number.MAX_SAFE_INTEGER),
         RUN_RETENTION_DAYS: integer("RUN_RETENTION_DAYS", 30, 36500),
         MAX_APPLY_MINUTES: integer("MAX_APPLY_MINUTES", 120, 1440),
@@ -145,6 +147,10 @@ export function controlConfig(env: Settings, version: string, local: boolean, re
         }),
         RUN_LIMIT: bindings.rateLimit({
           namespace: "7210002",
+          simple: { limit: 300, period: 60 },
+        }),
+        MCP_LIMIT: bindings.rateLimit({
+          namespace: "7210003",
           simple: { limit: 300, period: 60 },
         }),
         RUN_WORKFLOW: bindings.workflow({

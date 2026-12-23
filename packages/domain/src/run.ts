@@ -53,7 +53,7 @@ export function waiting(state: RunState) {
   return state.status === "planned" || state.status === "planned_and_saved";
 }
 
-export function terminal(state: RunState) {
+export function terminal(state: Pick<RunState, "status">) {
   return (
     state.status === "planned_and_finished" ||
     state.status === "applied" ||
