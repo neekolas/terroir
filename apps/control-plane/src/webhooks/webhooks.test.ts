@@ -380,7 +380,7 @@ test("a webhook for a workspace ends even if another one needs a new sign-in", a
 });
 
 test("slow receivers do not hold up the webhooks of other people", async () => {
-  const { fail, start, step, tick, posts, respond } = await setup();
+  const { restart, fail, start, step, tick, posts, respond } = await setup();
   let waiting: (() => void)[] = [];
   const url = "https://hooks.example.org/slow";
   const slow = (post: Post) =>
@@ -425,7 +425,8 @@ test("slow receivers do not hold up the webhooks of other people", async () => {
     finish();
     await work();
   }
-  // From now on they do not get all places.
+  // From now on they do not get all places, also after a restart.
+  restart();
   expect(await next()).toMatch(/^[a-l]{1,3}p[tu]{0,2}$/);
   expect(waiting).toHaveLength(3);
   expect(await next()).toBe("p");
@@ -597,6 +598,19 @@ test("what an agent does during a request is not undone when it ends", async () 
   accept();
   await tick();
   expect(heard(posts)).toEqual([fourth, fifth]);
+});
+
+test("a webhook works even if the request that added it never got an answer", async () => {
+  for (const restarted of [false, true]) {
+    const { sink, alarm, start, restart, fail, tick, posts } = await setup();
+    vi.spyOn(sink, "recordRepeated").mockImplementationOnce(() => new Promise(() => {}));
+    void start();
+    await vi.waitFor(() => expect(alarm()).not.toBeNull());
+    if (restarted) restart();
+    const event = await fail();
+    await tick();
+    expect(heard(posts)).toEqual([event]);
+  }
 });
 
 test("a webhook that could not be recorded is not added", async () => {

@@ -30,11 +30,12 @@ type Webhook = {
   delivered_at: number | null;
   // A status code or a kind of failure, until the next success.
   error: string | null;
+  // 1 if the last request took long.
+  slow: number;
 };
 type Target = Pick<WebhookSubscriptionRecord, "url" | "secret" | "previousSecret">;
 type Message = { webhook: Webhook; target: Target; key: string; body: object; position: number };
-// When a webhook has to be checked again. `slow` tells how its receiver was last
-// time.
+// When a webhook has to be checked again.
 type Check = { person: string; at: number; running: boolean; slow: boolean };
 
 export const lifetimeMs = 60 * 60_000;
@@ -80,16 +81,18 @@ function category(error: string | null): DeliveryStatus["lastError"] {
 export class AgentWebhooksDO extends DurableObject<Env> {
   private minute = 0;
   private added = new Map<string, number>();
-  // One for each webhook. After a restart every webhook is checked at once.
+  // One for each webhook. An idle object loses it after seconds, and then checks
+  // every webhook at once.
   private checks = new Map<string, Check>();
   private signaled = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec(
-      "CREATE TABLE IF NOT EXISTS webhooks(id TEXT PRIMARY KEY, person TEXT NOT NULL, agent TEXT NOT NULL, type TEXT NOT NULL, args TEXT NOT NULL, filter TEXT NOT NULL, host TEXT NOT NULL, sealed TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, position INTEGER NOT NULL, failures INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0, delivered_at INTEGER, error TEXT)",
+      "CREATE TABLE IF NOT EXISTS webhooks(id TEXT PRIMARY KEY, person TEXT NOT NULL, agent TEXT NOT NULL, type TEXT NOT NULL, args TEXT NOT NULL, filter TEXT NOT NULL, host TEXT NOT NULL, sealed TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, position INTEGER NOT NULL, failures INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0, delivered_at INTEGER, error TEXT, slow INTEGER NOT NULL DEFAULT 0)",
     );
-    for (const { id, person } of this.rows("1")) this.expect(id, 0, person);
+    for (const { id, person, slow } of this.rows("1"))
+      this.checks.set(id, { person, at: 0, running: false, slow: !!slow });
   }
   private rows(where: string, ...params: SqlStorageValue[]) {
     return this.ctx.storage.sql
@@ -155,10 +158,11 @@ export class AgentWebhooksDO extends DurableObject<Env> {
       expiresAt,
       position,
     );
+    this.expect(id, Date.now(), agent.id);
+    const [webhook] = this.rows("id=?", id);
     try {
-      await this.record(this.rows("id=?", id)[0], "webhook_added");
-      this.expect(id, Date.now(), agent.id);
       await this.plan();
+      await this.record(webhook, "webhook_added");
     } catch (e) {
       this.drop(id, createdAt);
       throw e;
@@ -298,6 +302,7 @@ export class AgentWebhooksDO extends DurableObject<Env> {
     const began = Date.now();
     const error = await this.send(webhook, target, key, body);
     check.slow = Date.now() - began > slowMs;
+    this.ctx.storage.sql.exec("UPDATE webhooks SET slow=? WHERE id=?", Number(check.slow), id);
     // A receiver that answers 410 or 413 never wants this one.
     if (!error || ["410", "413"].includes(error)) {
       this.move(webhook, position, { error });
