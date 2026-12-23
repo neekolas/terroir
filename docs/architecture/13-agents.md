@@ -44,6 +44,25 @@ The [server](../../apps/control-plane/src/mcp.ts) is one address, `/mcp`. It spe
 
 The [installer](../../tools/bootstrap/provision-access.ts) creates this application with the members policy, the same identity provider and an audience that it records in the installation journal. An upgrade adds it to an older installation before the maintenance starts, and again if someone deleted it. It does so only when no upgrade to an older release is in progress, because an older release stops at an application that it does not know. Installations from the legacy installer have none. Out of the box it admits agents that redirect to the local computer. An operator can add the redirect addresses of hosted agents in Cloudflare, and later commands accept that change. They stop if the policy, the identity provider or the audience changed.
 
+A person signs in once a year for each agent. In between, the agent renews a token that lasts 15 minutes, without a browser. Cloudflare then checks the Access policy again, with what the identity provider said at the sign-in. So every way to take access away has its own delay:
+
+| What happens | The agent loses access |
+| --- | --- |
+| A switch, a rule or the membership changes in Terroir | With its next request, and before the next event on an open connection |
+| An administrator revokes the person's sign-ins in Cloudflare, or all of this application | Within seconds. An open connection can last until its token expires. |
+| The Access policy no longer allows the person | When its token expires, after 15 minutes at most |
+| The account is disabled only at the identity provider | When the year ends, or at once if the provider reports it to Cloudflare through SCIM |
+
+A [webhook](#52-delivery) has no token of its own. After a change in Terroir it stops before its next message. If only the sign-in ends, it stops within 45 minutes.
+
+An agent keeps the durations that applied when it signed in. A change in Cloudflare counts from the next sign-in.
+
+A test application on Cloudflare confirmed the second and third row on 2026-12-23. The full year and SCIM are not tested. It also showed:
+
+- An agent finds the sign-in even if another application covers the whole host. Cloudflare serves the document that describes it.
+- Agents stay connected when the person's browser session ends.
+- The identity names the agent. The claim `oauth.client_id` differs between two agents of a person and stays the same when an agent renews. Cloudflare does not document it, and Terroir does not use it.
+
 An agent's sign-in cannot create a member or refresh their groups. Its person has to sign in with a browser first. Rights that come from identity provider groups end when that browser sign-in ends.
 
 ### 3.2 Rights
@@ -117,9 +136,20 @@ Terroir sends only to hosts that an admin has listed. An admin can list any publ
 | Redirects | Every answer | A redirect counts as a failure and is never followed. |
 | Address behind the name | Cloudflare, when it connects | A name that resolves to a private, loopback or link-local address |
 
-A Worker cannot see which address a name resolves to, so Terroir cannot make the last check itself. Cloudflare [documents it](https://developers.cloudflare.com/workers/runtime-apis/fetch/) as always active for deployed Workers, whatever their compatibility flags. A lookup of our own before the request would prove nothing, because the answer can change in between. The documented list does not name some special ranges: `100.64.0.0/10`, `192.0.0.0/24`, `198.18.0.0/15`, `240.0.0.0/4` and the IPv6 forms that carry an IPv4 address. What protects these is that a Worker has no route into a private network unless someone adds a binding for one, and Terroir has none.
+A Worker cannot see which address a name resolves to, so Terroir cannot make the last check itself. Cloudflare [documents it](https://developers.cloudflare.com/workers/runtime-apis/fetch/) as always active for deployed Workers, whatever their compatibility flags. A lookup of our own before the request would prove nothing, because the answer can change in between.
 
-A host in the same Cloudflare zone could otherwise be reached behind Access. The flag `global_fetch_strictly_public` in the [deployment configuration](../../tools/bootstrap/deploy-config.ts) sends such a request through the front door, like one from outside. Terroir refuses to send without the flag.
+A test Worker on Cloudflare confirmed the check on 2026-12-23, over `http` and `https`. No request reached anything:
+
+| The public name resolves to | Answer |
+| --- | --- |
+| `10.0.0.1`, `172.16.0.1`, `192.168.1.1`, `127.0.0.1`, `169.254.169.254`, `0.0.0.0`, `255.255.255.255` | 530 |
+| `::1`, `fd00::1`, `fe80::1`, and `10.0.0.1` or `127.0.0.1` written as an IPv6 address (`::ffff:…`) | 530 |
+| `100.64.0.1`, `198.18.0.1`, `224.0.0.1`, `240.0.0.1`, and `10.0.0.1` inside `64:ff9b::/96` or `2002::/16` | 403 |
+| `192.0.0.1`, `192.0.2.1` | 522 after 20 seconds. Cloudflare tried to connect, and nothing answered. |
+
+Cloudflare documents the first two rows, except for the IPv6 forms of IPv4 addresses. For everything else, the deeper protection is that a Worker has no route into a private network unless someone adds a binding for one, and Terroir has none.
+
+A host in the same Cloudflare zone could otherwise be reached behind Access. The flag `global_fetch_strictly_public` in the [deployment configuration](../../tools/bootstrap/deploy-config.ts) sends such a request through the front door, like one from outside. Terroir refuses to send without the flag. In the same test, a request to a host behind Access in the same zone got the answer of Access (401), not the one of the Worker behind it.
 
 A local stack never contacts a real host. Its development server [replaces](../../apps/control-plane/vite.config.ts) the one line that sends with a call to the receiver of a test. A build does not contain that code.
 
@@ -132,7 +162,7 @@ A local stack never contacts a real host. Its development server [replaces](../.
 - **Workspace.** A webhook for one workspace stays with it when it is renamed. A renewal with the old name ends it. If another workspace has that name by then, the agent gets a new webhook under its rights there.
 - **Order.** An event is sent again until the receiver answers with a success, always with the same ID. Only then follows the next one. `410` and `413` drop that one event. A receiver can get an event twice and has to compare the ID.
 - **Failures.** Terroir waits 5 seconds, 30 seconds, 2 minutes and 5 minutes. After the fifth failure in a row it pauses until the agent renews the webhook, and then continues where it stopped. An answer has to arrive within 5 seconds.
-- **Lifetime.** A webhook lasts one hour and the agent renews it. An agent that is gone leaves nothing behind.
+- **Lifetime.** A webhook lasts 30 minutes and the agent renews it. An agent that is gone leaves nothing behind. Terroir does not hear of a sign-in that ends in Cloudflare. The agent can renew for the 15 minutes of its token at most, so its webhooks end within 45.
 - **Gaps.** If events older than seven days were lost, the receiver gets a message that says so.
 - **Limits.** A person's agents can have 20 webhooks and add or renew 30 a minute.
 

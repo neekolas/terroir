@@ -37,7 +37,7 @@ Copy the **MCP address** from the **Agents** page. It is the same for everyone i
 claude mcp add --transport http terroir https://tf.example.org/mcp
 ```
 
-The agent opens your browser, and you sign in through Cloudflare Access as usual. You sign in again after seven days. The agent never sees your password or a Terraform token.
+The agent opens your browser, and you sign in through Cloudflare Access as usual. The sign-in lasts a year, and Cloudflare checks every 15 minutes that you may still use Terroir. The agent never sees your password or a Terraform token.
 
 The agent has to support revision `2026-07-28` of the protocol. Older clients cannot connect.
 
@@ -86,12 +86,13 @@ The history of a run shows who started, approved or canceled it, and through whi
 | Your own agents | Turn off **My agents** |
 | The agents of one person, as an admin | Turn them off under **Everyone’s agents**. The person cannot turn them back on. |
 | All agents, as an admin | Turn off **Allow agents**. The rules stay for later. |
+| An agent that you no longer control, for example on a lost computer | Turn off **My agents** at once. Then have a Cloudflare administrator [revoke your sign-ins](https://developers.cloudflare.com/cloudflare-one/access-controls/access-settings/session-management/#per-user), turn **My agents** on again and connect your other agents anew. |
 | One webhook | Remove it under **Webhooks**. An agent that is still connected can add it again. |
 | All webhooks to a host, as an admin | Remove the host under **Webhook hosts** |
 
-Each switch takes effect with the agent’s next request, and before the next message to a webhook. An apply that is already running continues. To disconnect a single agent, remove the server in that agent. Its webhooks can continue for up to an hour, so remove them under **Webhooks** as well.
+Each switch takes effect with the agent’s next request, and before the next message to a webhook. An apply that is already running continues. To disconnect a single agent, remove the server in that agent. Its webhooks can continue for up to 30 minutes, so remove them under **Webhooks** as well.
 
-Removing a member in **Permissions** also stops their agents and deletes their rules.
+Removing a member in **Permissions** also stops their agents and deletes their rules. Do this for everyone who leaves. Disabling the account only at your identity provider does not stop their agents, because Cloudflare asks the provider only when someone signs in. If the provider reports removed accounts to Cloudflare through [SCIM](https://developers.cloudflare.com/cloudflare-one/team-and-resources/users/scim/) with user deprovisioning, their sign-ins end as well.
 
 ## If an agent cannot connect
 
