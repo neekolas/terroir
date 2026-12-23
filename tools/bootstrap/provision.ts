@@ -134,7 +134,7 @@ async function prepare(
   } else
     ensure(!log.get("domain"), "The installed custom domain is missing. Inspect the deployment.");
   await routeChecks(api, cloud.zone, c.hostname, !!attached);
-  await access(api, c, cloud, log);
+  const agents = await access(api, c, cloud, log);
   const missing = await buckets(api, base, c, log);
   if (!log.get("deploying")) {
     const [containers, workflows] = await Promise.all([
@@ -150,7 +150,7 @@ async function prepare(
       "A container or workflow name is already in use.",
     );
   }
-  return { cloud, base, env, current, log, key, dbPath, missing };
+  return { cloud, base, env, current, log, key, dbPath, missing, agents };
 }
 
 async function buckets(api: Cloudflare, base: string, c: Installation, log: Journal) {
@@ -416,17 +416,17 @@ export async function addAgentSignIn(
   report: (message: string) => void,
 ): Promise<Bindings> {
   const api = cloudflare(token);
-  const { cloud, current: log } = await prepare(api, config, {}, token);
+  const { cloud, current: log, agents } = await prepare(api, config, {}, token);
   ensure(log, "Finish installation before upgrading.");
-  const before = log.get("mcpAud");
-  await log.lease();
-  try {
-    await access(api, config, cloud, log, true);
-  } finally {
-    await log.release();
-  }
-  if (log.get("mcpAud") !== before)
+  if (!agents) {
+    await log.lease();
+    try {
+      await access(api, config, cloud, log, true);
+    } finally {
+      await log.release();
+    }
     report("Added the Access application for agents at " + config.hostname + "/mcp.");
+  }
   return bindings(config, cloud, log);
 }
 

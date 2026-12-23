@@ -32,7 +32,7 @@ function host() {
   Object.assign(env, { AUDIT: { getByName: () => audit } });
   const api = async (user: string, method: string, path = "", data?: unknown) =>
     call("browser:" + user, method, "/api/internal/agents" + path, data);
-  return { api, call, db };
+  return { api, call, db, env };
 }
 
 test("each level adds to the one before and none reaches state, outputs or settings", () => {
@@ -209,6 +209,13 @@ test("activity is a person's own and names no workspace that is hidden from the 
     { seq: 1, outcome: "refused" },
   ]);
   expect(await activity("admin-user")).toEqual([]);
+});
+
+test("the page shows an address only if agents have a sign-in", async () => {
+  const { api, env } = host();
+  expect((await api("alex", "GET")).data.address).toBeNull();
+  env.MCP_ACCESS_AUD = "agents";
+  expect((await api("alex", "GET")).data.address).toBe("https://terroir.test/mcp");
 });
 
 test("a member who is removed and invited again starts without agent access", async () => {

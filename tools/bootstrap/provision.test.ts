@@ -34,6 +34,7 @@ test("only one installer can commit a resource against a reviewed journal", asyn
     const resumed = await journal(query, "a");
     await resumed.lease();
     await expect(fresh.put("domain", "stale")).rejects.toThrow("Lost the installation lease");
+    await expect(fresh.forget("store")).rejects.toThrow("Lost the installation lease");
     await fresh.release();
     await resumed.put("domain", "live");
     expect((await journal(query, "a")).get("domain")).toBe("live");
@@ -157,6 +158,10 @@ function installation() {
     apps,
     agents: () => apps.filter((app) => app.domain === host + "/mcp"),
     stopAt: (key: string) => (broken = key),
+    lock() {
+      db.exec("INSERT INTO terroir_installation VALUES('lease','other',unixepoch()+1800)");
+      return () => db.exec("DELETE FROM terroir_installation WHERE key='lease'");
+    },
     bindings: () => deploymentBindings(config, "token"),
     upgrade: () => addAgentSignIn(config, "token", () => {}),
     teardown: async () =>
@@ -178,7 +183,17 @@ test("an upgrade adds one sign-in for agents, also after it was interrupted or s
   const [app] = a.agents();
   expect(added.MCP_ACCESS_AUD).toBe(app!.aud);
   expect(added.ACCESS_AUD).not.toBe(app!.aud);
+  // Until an operator adds an address, only agents on the own computer can sign in.
+  expect(app).toMatchObject({
+    oauth_configuration: {
+      dynamic_client_registration: { allow_any_on_loopback: true, allowed_uris: [] },
+      grant: { access_token_lifetime: "15m", session_duration: "168h" },
+    },
+  });
+  // Another command holds the installation. There is nothing to add, so go on.
+  const free = a.lock();
   await a.upgrade();
+  free();
   expect(a.agents()).toEqual([app]);
   expect(await a.bindings()).toEqual(added);
   expect(await a.teardown()).toHaveLength(1);

@@ -208,10 +208,13 @@ export class RunDO extends DurableObject<Env> {
     kind: "canceled" | "force_canceled" | "discarded",
     actor: Principal,
     reason?: string,
+    // The caller has the right to stop this phase only.
+    phase?: "plan" | "apply",
   ) {
     const r = this.current();
     if (
       !acceptsCaller(r, actor) ||
+      (phase && r.phase !== phase) ||
       r[r.phase].result ||
       !tryTransition(r, { type: "stop", reason: kind, now: Date.now() })
     )

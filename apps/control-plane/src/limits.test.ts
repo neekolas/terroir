@@ -174,7 +174,21 @@ test("a person sees what their own agents did for seven days, with repeated call
     ],
     next: null,
   });
-  expect(actor.agentActivity("sam").calls).toMatchObject([{ calls: 1, at: last }]);
+  // The numbers of the rows do not show how much others do.
+  expect(actor.agentActivity("sam").calls).toMatchObject([{ seq: 1, calls: 1, at: last }]);
+  // Two agents of one person, and the same call a minute later.
+  for (const name of ["Other", "Helper"])
+    await recordAgentCall(env, { ...agent("sam"), agent: name }, "get_run", "run-a", {
+      status: 200,
+    });
+  vi.advanceTimersByTime(61_000);
+  await recordAgentCall(env, agent("sam"), "get_run", "run-a", { status: 200 });
+  expect(actor.agentActivity("sam").calls.map((call) => [call.seq, call.agent])).toEqual([
+    [4, "Helper"],
+    [3, "Helper"],
+    [2, "Other"],
+    [1, "Helper"],
+  ]);
 
   // Not even the count tells a hidden workspace from a missing one.
   vi.advanceTimersByTime(61_000);

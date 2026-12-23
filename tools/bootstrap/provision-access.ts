@@ -326,6 +326,8 @@ export async function access(
       }
     }
   }
+  // Whether agents already had their sign-in.
+  return apps.some((a) => a.id === log.get("app" + agents)) && !!log.get(people[agents]!.aud);
 }
 
 export function accessIds(log: Journal) {

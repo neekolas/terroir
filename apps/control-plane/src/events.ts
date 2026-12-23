@@ -291,12 +291,11 @@ export class AuditSinkDO extends DurableObject<Env> {
       "CREATE TABLE IF NOT EXISTS denials(key TEXT PRIMARY KEY, started INTEGER NOT NULL, repeats INTEGER NOT NULL, body TEXT NOT NULL)",
     );
     ctx.storage.sql.exec(
-      "CREATE TABLE IF NOT EXISTS agent_calls(seq INTEGER PRIMARY KEY, person TEXT NOT NULL, agent TEXT NOT NULL, tool TEXT NOT NULL, target TEXT NOT NULL, workspaceId TEXT, outcome TEXT NOT NULL, started TEXT NOT NULL, at TEXT NOT NULL, calls INTEGER NOT NULL DEFAULT 1)",
+      "CREATE TABLE IF NOT EXISTS agent_calls(person TEXT NOT NULL, seq INTEGER NOT NULL, agent TEXT NOT NULL, tool TEXT NOT NULL, target TEXT NOT NULL, workspaceId TEXT, outcome TEXT NOT NULL, started TEXT NOT NULL, at TEXT NOT NULL, calls INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(person, seq))",
     );
-    for (const column of ["seq", "started"])
-      ctx.storage.sql.exec(
-        `CREATE INDEX IF NOT EXISTS agent_calls_${column} ON agent_calls(person, ${column})`,
-      );
+    ctx.storage.sql.exec(
+      "CREATE INDEX IF NOT EXISTS agent_calls_started ON agent_calls(person, started)",
+    );
   }
   private async arm() {
     if ((await this.ctx.storage.getAlarm()) === null)
@@ -350,7 +349,7 @@ export class AuditSinkDO extends DurableObject<Env> {
       sql
         .exec(
           `UPDATE agent_calls SET calls=calls+1,at=?
-            WHERE seq=(SELECT MAX(seq) FROM agent_calls WHERE ${same}) RETURNING seq`,
+            WHERE rowid=(SELECT MAX(rowid) FROM agent_calls WHERE ${same}) RETURNING seq`,
           at,
           ...call,
           minuteAgo,
@@ -358,13 +357,15 @@ export class AuditSinkDO extends DurableObject<Env> {
         .toArray().length
     )
       return;
+    // Each person has their own numbers, so these do not show what others do.
     sql.exec(
-      `INSERT INTO agent_calls(person,agent,tool,target,outcome,workspaceId,started,at)
-        VALUES(?,?,?,?,?,?,?,?)`,
+      `INSERT INTO agent_calls(person,agent,tool,target,outcome,workspaceId,started,at,seq)
+        VALUES(?,?,?,?,?,?,?,?,(SELECT coalesce(MAX(seq),0)+1 FROM agent_calls WHERE person=?))`,
       ...call,
       workspaceId ?? null,
       at,
       at,
+      actor,
     );
     // One busy agent does not push out what the agents of other people did.
     sql.exec(
@@ -402,7 +403,7 @@ export class AuditSinkDO extends DurableObject<Env> {
   private pruneAgentCalls() {
     this.ctx.storage.sql.exec(
       `DELETE FROM agent_calls WHERE at<?
-        AND seq IN (SELECT seq FROM agent_calls ORDER BY seq LIMIT 500)`,
+        AND rowid IN (SELECT rowid FROM agent_calls ORDER BY rowid LIMIT 500)`,
       activitySince(),
     );
   }

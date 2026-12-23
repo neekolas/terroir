@@ -245,7 +245,7 @@ export function registerRuns(app: App) {
       const applying = p.kind === "agent" && r.phase === "apply";
       const needed = applying ? "apply" : r.planOnly ? "plan" : "queue";
       await requirePermission(c, needed, r.workspaceId);
-      ok = await actor.cancel("canceled", p, reason);
+      ok = await actor.cancel("canceled", p, reason, p.kind === "agent" ? r.phase : undefined);
     } else if (action === "force-cancel") {
       await requirePermission(c, "admin", r.workspaceId);
       ok = await actor.cancel("force_canceled", p, reason);

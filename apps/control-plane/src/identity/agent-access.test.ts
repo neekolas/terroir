@@ -2,10 +2,12 @@ import { agentLevels, agentPermissions, type Capability } from "@terroir-infra/r
 import * as fc from "fast-check";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { afterEach, expect, test, vi } from "vitest";
-import type { Env, Principal } from "../platform";
+import { Hono } from "hono";
+import { ApiError, type AppEnv, type Env, type Principal } from "../platform";
 import { teamApi } from "../team-api.fixture";
 import { registerAgents } from "./agents";
 import { agentObstacle, canContinue, permissions, visibility } from "./authorization";
+import { registerRuns } from "../runs";
 import { agentPerson, authenticate, delegate, revalidate } from "./credentials";
 
 vi.mock("cloudflare:workers", () => ({
@@ -118,6 +120,40 @@ test("every switch stops an agent, also before an apply that it approved has sta
     db.exec(start);
     expect(await approved(), start).toBe(true);
   }
+});
+
+test("an agent that may only start runs never stops an apply, also one that starts meanwhile", async () => {
+  const { db, env } = host({ own: { access: "write" } });
+  const id = "run-" + "a".repeat(16);
+  let seen = "plan";
+  let now = "plan";
+  const actor = {
+    snapshot: () => ({ id, workspaceId: "ws-own", phase: seen, plan: {}, apply: {} }),
+    cancel: (_kind: string, _by: object, _reason: string, only?: string) => (only ?? now) === now,
+  };
+  Object.assign(env, { RUNS: { getByName: () => actor } });
+  const app = new Hono<AppEnv>();
+  app.use("*", (c, next) => {
+    c.set("principal", alex("agent"));
+    return next();
+  });
+  app.onError((e) => new Response(null, { status: e instanceof ApiError ? e.status : 500 }));
+  registerRuns(app);
+  const cancel = async (level: string) => {
+    db.exec("DELETE FROM agent_rules");
+    db.exec(
+      `INSERT INTO agent_rules(user_id,workspace_id,level) VALUES('alex','ws-own','${level}')`,
+    );
+    const path = `/api/v2/runs/${id}/actions/cancel`;
+    return (await app.request(path, { method: "POST", body: "{}" }, env)).status;
+  };
+  expect(await cancel("view")).toBe(403);
+  expect(await cancel("start")).toBe(202);
+  now = "apply";
+  expect(await cancel("start")).toBe(409);
+  seen = "apply";
+  expect(await cancel("start")).toBe(403);
+  expect(await cancel("approve")).toBe(202);
 });
 
 test("a sign-in counts only at the address it was made for, and only for a known person", async () => {

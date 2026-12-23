@@ -215,6 +215,7 @@ async function upgradePlatform(
       "Wait for the maintenance drain before deployment.",
     );
   }
+  const warnings: string[] = [];
   const result = await upgrade({
     ...input,
     ...connection,
@@ -234,9 +235,10 @@ async function upgradePlatform(
             )
         : undefined,
     report,
-    async prepare() {
+    async prepare(beforeCore) {
       if (!input.resume) archive(root);
-      bindings = await addAgentSignIn(config, token, report);
+      // The core learns about the sign-in when it is deployed, so not later.
+      if (beforeCore) bindings = await addAgentSignIn(config, token, report);
       await workers(bindings, token, "attached");
       return changes;
     },
@@ -252,7 +254,7 @@ async function upgradePlatform(
       if (!offline) await drained();
       await deploy(bindings, token, release, "core");
       await workers(bindings, token, "attached");
-      await probe(bindings, report);
+      await probe(bindings, (message) => warnings.push(message));
     },
     async deployGateway(expected) {
       const manifest = await gatewayManifest(connection, expected);
@@ -263,6 +265,7 @@ async function upgradePlatform(
   });
   return {
     ...result,
+    warnings: [...(result.warnings ?? []), ...warnings],
     message:
       result.phase === "online"
         ? "Revoke the deployment token at Cloudflare. Commit the reviewed module and release changes."

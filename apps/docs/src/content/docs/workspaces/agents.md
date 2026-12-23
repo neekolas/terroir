@@ -16,7 +16,7 @@ Agents are off until an admin allows them.
 | --- | --- |
 | **No access** | Nothing. Use it to leave one workspace out of a project. |
 | **View** | See workspaces, the names of variables, runs, planned changes and logs |
-| **Start runs** | Also start runs, and cancel any run in the workspace that is not applying yet. What an agent starts never applies without approval. |
+| **Start runs** | Also start runs, and cancel any run in the workspace until its plan is finished. What an agent starts never applies without approval. |
 | **Approve runs** | Also approve or discard a waiting plan and cancel a running apply. Both can change real infrastructure. |
 
 A rule for a workspace replaces the rule of its project. If you lose access to a workspace, your agents lose it at the same time.

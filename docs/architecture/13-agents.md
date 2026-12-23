@@ -10,7 +10,7 @@ A policy is a list of rules. Each rule names a project or a workspace and one le
 | --- | --- |
 | No access | Nothing. Use it to leave one workspace out of a project rule. |
 | View | Read workspaces, the names of variables, runs, planned changes and logs |
-| Start runs | Also start runs that never apply by themselves, and cancel runs that are not applying |
+| Start runs | Also start runs that never apply by themselves, and cancel runs that have not finished planning |
 | Approve runs | Also approve or discard a waiting plan, and cancel an apply |
 
 [`agentPermissions`](../../packages/rbac/src/index.ts) maps a level to capabilities. An agent gets the capabilities that both the level and the person's current rights allow. No level includes state, outputs or changing settings. Agents never reach the workspace that manages Terroir.

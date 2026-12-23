@@ -405,6 +405,8 @@ async function execute(options: UpgradeOptions, api: Client): Promise<UpgradeRes
     return summarize(options, status, [
       "An upgrade is already in progress. Resume the pinned release.",
     ]);
+  // Change nothing for an upgrade that belongs to another release.
+  if (status.upgrade) check(options, status, status.upgrade.phase);
   const changes = await options.prepare(
     !status.upgrade ||
       status.upgrade.phase === "draining" ||
