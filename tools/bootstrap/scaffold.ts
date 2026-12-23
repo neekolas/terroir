@@ -19,6 +19,8 @@ export interface Installation {
   owner: string;
   recovery: "infisical" | "external" | "file" | "cloudflare-only";
   vault?: { project: string; environment: string; path: string };
+  // Whether Access admits only sign-ins with MFA. Without a value it does.
+  mfa?: "required" | "optional";
   cloud?: {
     account: string;
     zone: string;
@@ -63,6 +65,7 @@ function validate(config: Installation) {
       "owner",
       "recovery",
       "vault",
+      "mfa",
       "cloud",
     ]) &&
       matches(config.id, /^[a-f0-9]{32}$/) &&
@@ -86,6 +89,10 @@ function validate(config: Installation) {
   check(
     ["infisical", "external", "file", "cloudflare-only"].includes(config.recovery),
     "Choose --recovery cloudflare-only, infisical, external or file.",
+  );
+  check(
+    config.mfa === undefined || config.mfa === "required" || config.mfa === "optional",
+    "Choose required or optional for mfa.",
   );
   const { vault, cloud } = config;
   if (config.recovery === "infisical") {
@@ -367,7 +374,17 @@ export async function initialize(
         recovery === "cloudflare-only",
       "Choose --recovery cloudflare-only, infisical, external or file.",
     );
-    config = { id, prefix: "terroir-" + id.slice(0, 12), hostname, organization, owner, recovery };
+    const mfa = flags.mfa?.trim() ?? "required";
+    check(mfa === "required" || mfa === "optional", "Choose --mfa required or optional.");
+    config = {
+      id,
+      prefix: "terroir-" + id.slice(0, 12),
+      hostname,
+      organization,
+      owner,
+      recovery,
+      mfa,
+    };
     if (recovery === "infisical") {
       config.vault = {
         project: await ask("vault-project", "Infisical project ID"),

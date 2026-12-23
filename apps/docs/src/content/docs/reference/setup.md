@@ -5,7 +5,7 @@ description: Prepare a Cloudflare account, choose a vault and understand which c
 
 ## Prepare the account
 
-Choose a Cloudflare account with Workers, Workflows, Containers, D1, R2, Secrets Store and Zero Trust enabled. You need a free hostname in a zone you administer. Avoid overlapping DNS entries, Worker routes and Access applications. Configure an Access identity provider that reports MFA. Confirm the first owner controls the email address and keep independent administrator access to the account.
+Choose a Cloudflare account with Workers, Workflows, Containers, D1, R2, Secrets Store and Zero Trust enabled. You need a free hostname in a zone you administer. Avoid overlapping DNS entries, Worker routes and Access applications. Configure an Access identity provider that reports MFA, or [allow sign-in without it](#sign-in-without-mfa). Confirm the first owner controls the email address and keep independent administrator access to the account.
 
 ## Authorize deployment
 
@@ -19,6 +19,18 @@ Choose a Cloudflare account with Workers, Workflows, Containers, D1, R2, Secrets
 [Binding a secret to a Worker requires Secrets Store Edit](https://developers.cloudflare.com/secrets-store/access-control/). The CLI [attaches the hostname to the Worker](https://developers.cloudflare.com/api/workers/domains/methods/update/). It never needs to administer your account tokens.
 
 Use the hidden prompt or inject `CLOUDFLARE_API_TOKEN` through a trusted environment. Check the selected account and identity provider before confirming. If several match, repeat the command with `--account` and `--idp` set to the intended IDs. Revoke the temporary token at Cloudflare after deployment, including after an interrupted deployment. Closing the shell only ends your local session.
+
+## Sign in without MFA
+
+By default the Access policy admits only sign-ins with MFA. Codes that Access sends by email do not count as MFA, and neither does an identity provider that does not report it to Access. To allow them, opt out when you create the project.
+
+```sh
+npx @terroir-infra/cli@0.0.1 init ./platform --mfa optional
+```
+
+In an existing project, set `"mfa": "optional"` in `terroir.json` before you run `install`. **Anyone who can read the owner's email can then sign in with an emailed code** and reach your state and secrets. If the account has several identity providers, select one with `--idp ID`.
+
+To change the setting after installation, edit `mfa` in `terroir.json` and the members policy in Access together. For `required`, the policy requires the authentication method `mfa`. For `optional`, it requires nothing. Upgrades stop while the two differ. The identity provider stays the one you installed with.
 
 ## Choose a recovery vault
 

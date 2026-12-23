@@ -1,6 +1,13 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { Halt, probe, workers, type Bindings } from "./probes.ts";
-import { accessIds, access, cloudId, discover, routeChecks } from "./provision-access.ts";
+import {
+  accessIds,
+  access,
+  cloudId,
+  discover,
+  mfaRequired,
+  routeChecks,
+} from "./provision-access.ts";
 import { cloudflare, database, journal, type Cloudflare, type Journal } from "./provision-api.ts";
 import { writeInstallation, type Installation } from "./scaffold.ts";
 import { digest, ensure } from "./upgrade-api.ts";
@@ -314,7 +321,8 @@ export async function provision(
       cloud.team +
       " / provider " +
       cloud.idp +
-      (current?.get("domain") ? " / existing roster with MFA" : " / owner only with MFA"),
+      (current?.get("domain") ? " / existing roster" : " / owner only") +
+      (mfaRequired(config) ? ", MFA required" : ", MFA not required"),
     "Secrets Store " + (cloud.store ?? "create shared account store"),
     current ? "Resume database " + cloud.db : "Create database " + env.D1_DATABASE_NAME,
     missing.length ? "Create buckets " + missing.join(", ") : "Reuse the three recorded buckets",

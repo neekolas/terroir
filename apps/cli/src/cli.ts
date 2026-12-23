@@ -17,6 +17,7 @@ const initFlags = [
   "vault-project",
   "vault-env",
   "vault-path",
+  "mfa",
 ];
 const installFlags = [
   "recovery-file",

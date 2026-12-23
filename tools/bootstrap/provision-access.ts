@@ -15,6 +15,8 @@ export function cloudId(value: string | undefined) {
   );
   return value;
 }
+export const mfaRequired = (config: Installation) => config.mfa !== "optional";
+
 export async function discover(
   api: Cloudflare,
   config: Installation,
@@ -59,10 +61,15 @@ export async function discover(
       /^[a-z0-9-]+\.cloudflareaccess\.com$/.test(org.auth_domain),
     "Configure an Access team in Cloudflare Zero Trust.",
   );
-  const choices = providers.filter((p) => p.type !== "onetimepin" && (!idp || idp === p.id));
+  const candidates = providers.filter((p) => !idp || idp === p.id);
+  ensure(
+    candidates.length > 0,
+    "No matching Access identity provider. Check --idp and Zero Trust settings.",
+  );
+  const choices = candidates.filter((p) => p.type !== "onetimepin" || !mfaRequired(config));
   ensure(
     choices.length > 0,
-    "Choose an Access identity provider that reports MFA. Check --idp and Zero Trust settings.",
+    'Emailed codes do not count as MFA, which this installation requires. Add an Access identity provider that reports MFA, or set "mfa" to "optional" in terroir.json to allow sign-in without it.',
   );
   if (choices.length > 1)
     throw new Halt(
@@ -147,8 +154,9 @@ interface Policy extends Identified {
   exclude?: unknown[];
 }
 
-// After setup, owners can admit colleagues through Access. Keep the owner,
-// chosen IdP and MFA mandatory. Never widen the machine bypass.
+// After setup, owners can admit colleagues through Access. Keep the owner and
+// chosen IdP mandatory, and MFA unless the installation opted out. Never widen
+// the machine bypass.
 function roster(entries: unknown[], owner: string) {
   const email = { email: { email: owner } };
   return (
@@ -229,7 +237,7 @@ export async function access(
       name: config.prefix + " " + kind,
       decision: human ? "allow" : "bypass",
       include: human ? [{ email: { email: config.owner } }] : [{ everyone: {} }],
-      require: human ? [{ auth_method: { auth_method: "mfa" } }] : [],
+      require: human && mfaRequired(config) ? [{ auth_method: { auth_method: "mfa" } }] : [],
     };
     const id = log.get(key);
     if (id) {
@@ -241,9 +249,14 @@ export async function access(
           (human && log.get("domain")
             ? roster(p.include, config.owner)
             : isDeepStrictEqual(p.include, definition.include)) &&
-          isDeepStrictEqual(p.require ?? [], definition.require) &&
           !p.exclude?.length,
-        "Installed Access policy changed or missing. Review owner, MFA and machine rules.",
+        "Installed Access policy changed or missing. Review owner and machine rules.",
+      );
+      ensure(
+        isDeepStrictEqual(p.require ?? [], definition.require),
+        human
+          ? 'The members policy in Access does not match "mfa" in terroir.json. With "required" the policy must require only the MFA authentication method, with "optional" nothing. Correct the one that is wrong.'
+          : "Installed Access policy changed. Remove the requirement from the machine rule.",
       );
       ids.set(kind, id);
     } else {
