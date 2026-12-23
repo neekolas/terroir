@@ -11,6 +11,7 @@ For a new directory run init <directory> --json --hostname HOST --org ORG
 cloudflare-only. Explain that losing the only key makes state unrecoverable.
 If the operator requests independent recovery, use the selected --recovery
 option at init. Never fall back to the default if the vault is unavailable.
+Sign-in requires MFA. Use --mfa optional only if the operator asks for it.
 Use init --help for other starters and vaults. If credentials are unavailable,
 return the reviewed files privately to the operator and stop before deployment.
 

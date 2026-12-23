@@ -16,9 +16,9 @@ interface Help {
 const catalog = {
   init: {
     title: "Create a shareable organization directory offline",
-    args: "<directory> [--hostname HOST --org NAME --owner EMAIL] [--starter workspace|empty|small-org] [--recovery cloudflare-only|infisical|external|file] [--vault-project ID --vault-env ENV --vault-path PATH]",
+    args: "<directory> [--hostname HOST --org NAME --owner EMAIL] [--starter workspace|empty|small-org] [--recovery cloudflare-only|infisical|external|file] [--vault-project ID --vault-env ENV --vault-path PATH] [--mfa required|optional]",
     prepare:
-      "Recovery defaults to cloudflare-only. Losing the only key makes encrypted state unrecoverable.\nFor file recovery, specify --recovery-file PATH during install.",
+      "Recovery defaults to cloudflare-only. Losing the only key makes encrypted state unrecoverable.\nFor file recovery, specify --recovery-file PATH during install.\nSign-in requires MFA. Use --mfa optional to allow emailed codes and other sign-ins without it.",
     effect:
       "Creates Terraform files, release pins and agent instructions. No cloud writes or secrets.",
     recover: "Edit workspaces.tf and run terroir install with the same directory.",

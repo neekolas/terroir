@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { access } from "./provision-access.ts";
+import { access, discover } from "./provision-access.ts";
 import type { Cloudflare } from "./provision-api.ts";
 import type { Installation } from "./scaffold.ts";
 
@@ -17,7 +17,7 @@ const hex = (n: number, size = 32) => n.toString(16).padStart(size, "0");
 const config = { prefix: "tf", hostname: "tf.example.org", owner: "owner@example.org" };
 const cloud = { account: hex(1), idp: hex(2) };
 
-function account() {
+function account(mfa?: Installation["mfa"]) {
   const apps: Item[] = [];
   const policies: Item[] = [];
   const records = new Map<string, string>();
@@ -37,10 +37,17 @@ function account() {
   };
   return {
     apps,
+    policies,
     records,
     agents: () => apps.find((a) => a.domain === "tf.example.org/mcp")!,
     access: (create = false) =>
-      access(api as unknown as Cloudflare, config as Installation, cloud as never, log, create),
+      access(
+        api as unknown as Cloudflare,
+        { ...config, mfa } as Installation,
+        cloud as never,
+        log,
+        create,
+      ),
   };
 }
 
@@ -71,5 +78,48 @@ test("agents sign in as the members do, with an audience of their own", async ()
     a.apps[index] = { ...agents, ...change };
     await expect(a.access(), JSON.stringify(change)).rejects.toThrow("changed or missing");
     a.apps[index] = agents;
+  }
+});
+
+test("emailed codes are accepted only by an installation that opted out of MFA", async () => {
+  const pin = { type: "onetimepin", id: hex(5), name: "" };
+  const github = { type: "github", id: hex(6), name: "GitHub" };
+  const choose = async (providers: object[], mfa?: Installation["mfa"], idp?: string) => {
+    const lists: Record<string, object[]> = {
+      zones: [{ name: "example.org", id: hex(3), account: { id: cloud.account } }],
+      identity_providers: providers,
+      stores: [],
+    };
+    const api = {
+      list: async (path: string) => lists[path.split("?")[0]!.split("/").at(-1)!],
+      call: async () => ({ result: { auth_domain: "acme.cloudflareaccess.com" } }),
+    };
+    const input = { ...config, mfa } as Installation;
+    return (await discover(api as unknown as Cloudflare, input, { idp })).idp;
+  };
+  for (const mfa of [undefined, "required"] as const) {
+    await expect(choose([pin], mfa)).rejects.toThrow('set "mfa" to "optional"');
+    await expect(choose([pin, github], mfa, pin.id)).rejects.toThrow("do not count as MFA");
+    expect(await choose([pin, github], mfa)).toBe(github.id);
+  }
+  expect(await choose([pin], "optional")).toBe(pin.id);
+  expect(await choose([pin, github], "optional", pin.id)).toBe(pin.id);
+  await expect(choose([pin, github], "optional")).rejects.toThrow("Choose --idp ID");
+});
+
+test("an installed policy must match the MFA setting", async () => {
+  const mfa = [{ auth_method: { auth_method: "mfa" } }];
+  for (const [setting, require, other] of [
+    [undefined, mfa, []],
+    ["optional", [], mfa],
+  ] as const) {
+    const a = account(setting);
+    await a.access(true);
+    const members = a.policies.find((p) => p.decision === "allow")!;
+    expect(members.require).toEqual(require);
+    a.records.set("domain", "live");
+    await a.access();
+    members.require = other;
+    await expect(a.access()).rejects.toThrow('does not match "mfa"');
   }
 });
