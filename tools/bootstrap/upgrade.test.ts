@@ -121,7 +121,6 @@ test("an upgrade finishes without the cloud access that fails and names it", asy
   }
 }, 20000);
 
-// Owner terminal. The release a server reports is printed by status.
 // An older release stops at a resource that only a newer one knows.
 test("a release prepares nothing while the upgrade to another one is in progress", async () => {
   const { grants, options, vault } = installation();
@@ -144,6 +143,7 @@ test("a release prepares nothing while the upgrade to another one is in progress
   }
 });
 
+// Owner terminal. The release a server reports is printed by status.
 test("a release with terminal control characters is refused", async () => {
   const { options, vault } = installation("0.0.2\u001b[2J\nNext   run this");
   try {

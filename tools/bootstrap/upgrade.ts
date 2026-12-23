@@ -406,11 +406,11 @@ async function execute(options: UpgradeOptions, api: Client): Promise<UpgradeRes
       "An upgrade is already in progress. Resume the pinned release.",
     ]);
   // Change nothing for an upgrade that belongs to another release.
-  if (status.upgrade) check(options, status, status.upgrade.phase);
+  const active = status.upgrade && check(options, status, status.upgrade.phase);
+  const deployed =
+    active && local.matches(active.id, active.revision) && local.record?.core === "deployed";
   const changes = await options.prepare(
-    !status.upgrade ||
-      status.upgrade.phase === "draining" ||
-      (status.upgrade.phase === "core" && local.record?.core !== "deployed"),
+    !active || active.phase === "draining" || (active.phase === "core" && !deployed),
   );
   if (options.dryRun)
     return {

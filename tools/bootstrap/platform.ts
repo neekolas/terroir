@@ -254,7 +254,8 @@ async function upgradePlatform(
       if (!offline) await drained();
       await deploy(bindings, token, release, "core");
       await workers(bindings, token, "attached");
-      await probe(bindings, (message) => warnings.push(message));
+      // Print it now, because the plan can still be declined after this.
+      await probe(bindings, (message) => (input.json ? warnings.push(message) : report(message)));
     },
     async deployGateway(expected) {
       const manifest = await gatewayManifest(connection, expected);
