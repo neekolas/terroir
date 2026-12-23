@@ -1,17 +1,36 @@
 import { useState } from "react";
+import { Link } from "@tanstack/react-router";
 import { Plus } from "lucide-react";
-import { api, text, useOrg, useRead } from "./api";
-import { Action, Data, Head, Panel, Switch, Table, useSaved } from "./ui";
+import { api, text, useOrg, useRead, when } from "./api";
+import { Action, Badge, CopyButton, Data, Head, Panel, Switch, Table, useSaved } from "./ui";
 
 type Level = "none" | "view" | "start" | "approve";
 type Rule = { target: string; level: Level };
 type Overview = {
+  address: string | null;
   enabled: boolean;
   off: boolean;
   blocked: boolean;
   rules: (Rule & { limit: Level; cascades: boolean })[];
 };
-type Person = { id: string; email: string; off: boolean; blocked: boolean; rules: Rule[] };
+type Person = {
+  id: string;
+  email: string;
+  off: boolean;
+  blocked: boolean;
+  lastUsed?: string;
+  rules: Rule[];
+};
+type Call = {
+  seq: number;
+  at: string;
+  calls: number;
+  agent: string;
+  tool: string;
+  runId?: string;
+  workspaceId?: string;
+  outcome: "ok" | "refused" | "failed";
+};
 
 const levels: Record<Level, string> = {
   approve: "Approve runs",
@@ -32,6 +51,19 @@ const limits: Partial<Record<Level, string>> = {
   start: "You can’t approve runs here yourself",
 };
 const rank = Object.keys(levels);
+const tools: Record<string, string> = {
+  connect: "Connect",
+  list_workspaces: "List workspaces",
+  get_workspace: "Read workspace",
+  list_runs: "List runs",
+  get_run: "Read run",
+  get_run_changes: "Read planned changes",
+  get_run_log: "Read log",
+  start_run: "Start run",
+  cancel_run: "Cancel run",
+  approve_run: "Approve run",
+  unknown_tool: "Unknown tool",
+};
 const toggle = (path: string) => (enabled: boolean) => api("/agents" + path, "PUT", { enabled });
 
 // Projects first, each followed by its workspaces.
@@ -222,6 +254,68 @@ function MyAgents({ data }: { data: Overview }) {
   );
 }
 
+function Activity() {
+  const { names } = useTargets();
+  const [history, set] = useState<number[]>([]);
+  const before = history.at(-1);
+  const result = useRead<{ calls: Call[]; next: number | null }>(
+    "/agents/activity" + (before ? "?before=" + before : ""),
+  );
+  return (
+    <Panel title="Recent activity">
+      <Data
+        result={{ data: result.data?.calls, error: result.error }}
+        empty="Nothing in the last seven days"
+      >
+        {(rows) => (
+          <Table headers={["Time", "Agent", "Action", "Workspace", "Result"]}>
+            {rows.map((row) => {
+              const { workspaceId, runId } = row;
+              const path = "/workspaces/" + workspaceId;
+              return (
+                <tr key={row.seq}>
+                  <td>{when(row.at)}</td>
+                  <td>{row.agent}</td>
+                  <td>
+                    {tools[row.tool] ?? row.tool}
+                    {row.calls > 1 && " (" + row.calls + " times)"}
+                    {runId && (
+                      <code className="sub">
+                        {workspaceId ? <Link to={path + "/runs/" + runId}>{runId}</Link> : runId}
+                      </code>
+                    )}
+                  </td>
+                  <td>
+                    {workspaceId ? (
+                      <Link to={path}>{names.get(workspaceId)?.name ?? workspaceId}</Link>
+                    ) : (
+                      "—"
+                    )}
+                  </td>
+                  <td>{row.outcome === "ok" ? "Done" : <Badge status={row.outcome} />}</td>
+                </tr>
+              );
+            })}
+          </Table>
+        )}
+      </Data>
+      {(before || result.data?.next) && (
+        <footer className="row">
+          <button disabled={!before} onClick={() => set(history.slice(0, -1))}>
+            Newer
+          </button>
+          <button
+            disabled={!result.data?.next}
+            onClick={() => result.data?.next && set([...history, result.data.next])}
+          >
+            Older
+          </button>
+        </footer>
+      )}
+    </Panel>
+  );
+}
+
 function Everyone() {
   const people = useRead<{ people: Person[] }>("/agents/people");
   const { names, sort } = useTargets();
@@ -250,6 +344,7 @@ function Everyone() {
               <div className="grow">
                 <strong>{row.email}</strong>
                 <p>{summary(row.rules) || "No access"}</p>
+                {row.lastUsed && <p>Last used {when(row.lastUsed)}</p>}
                 {row.blocked ? (
                   <p>Turned off by an admin</p>
                 ) : (
@@ -295,10 +390,20 @@ export function Agents() {
                 <p className="warning">An admin has to allow agents for this organization first.</p>
               )
             )}
+            <Panel title="MCP address" tools={data.address && <CopyButton value={data.address} />}>
+              <p className="line">
+                {data.address ? (
+                  <code>{data.address}</code>
+                ) : (
+                  "Agents cannot connect to this installation yet"
+                )}
+              </p>
+            </Panel>
             <Data result={loading || error ? { error } : { data }}>
               {(data) => <MyAgents data={data} />}
             </Data>
             {admin && <Everyone />}
+            {!loading && !error && <Activity />}
           </>
         )}
       </Data>

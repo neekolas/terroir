@@ -241,8 +241,11 @@ export function registerRuns(app: App) {
         ok = await actor.confirm(p, reason, manageTokens);
       } else ok = await actor.cancel("discarded", p, reason);
     } else if (action === "cancel") {
-      await requirePermission(c, r.planOnly ? "plan" : "queue", r.workspaceId);
-      ok = await actor.cancel("canceled", p, reason);
+      // An agent that may only start runs must not leave infrastructure half changed.
+      const applying = p.kind === "agent" && r.phase === "apply";
+      const needed = applying ? "apply" : r.planOnly ? "plan" : "queue";
+      await requirePermission(c, needed, r.workspaceId);
+      ok = await actor.cancel("canceled", p, reason, p.kind === "agent" ? r.phase : undefined);
     } else if (action === "force-cancel") {
       await requirePermission(c, "admin", r.workspaceId);
       ok = await actor.cancel("force_canceled", p, reason);

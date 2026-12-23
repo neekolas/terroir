@@ -93,9 +93,32 @@ export async function discover(
   return cloud;
 }
 
+// Agents sign in here with an OAuth flow that Cloudflare runs. It issues
+// assertions with their own audience, so the console never accepts them.
+const agents = "/mcp";
+const agentSignIn = {
+  app_launcher_visible: false,
+  oauth_configuration: {
+    enabled: true,
+    // Agents on the person's own computer. An operator can add the redirect
+    // addresses of hosted agents in Cloudflare. The checks below allow that.
+    dynamic_client_registration: {
+      enabled: true,
+      allow_any_on_localhost: true,
+      allow_any_on_loopback: true,
+      allowed_uris: [],
+    },
+    // Access checks its policies again whenever it renews the short token.
+    grant: { access_token_lifetime: "15m", session_duration: "168h" },
+  },
+};
+const people: Record<string, { name: string; aud: string }> = {
+  "": { name: "console", aud: "aud" },
+  [agents]: { name: agents, aud: "mcpAud" },
+};
 // Keep this allowlist in sync with the machine paths in chapter 09.
 const paths = [
-  "",
+  ...Object.keys(people),
   "/.well-known/terraform.json",
   "/oauth/token",
   "/api/v2/*",
@@ -239,16 +262,20 @@ export async function access(
   for (const path of paths) {
     const key = "app" + path;
     const id = log.get(key);
-    const policyId = ids.get(path ? "machine" : "members");
-    const name = config.prefix + " " + (path || "console");
+    const human = people[path];
+    const policyId = ids.get(human ? "members" : "machine");
+    const name = config.prefix + " " + (human?.name ?? path);
     const domain = host + path;
-    if (id) {
-      const a = apps.find((v) => v.id === id);
+    const a = apps.find((v) => v.id === id);
+    // People can do without agents, so this one may be missing. An upgrade adds
+    // it to an older installation, and again if someone deleted it.
+    const optional = path === agents && !!log.get("domain");
+    if (id && !(optional && !a)) {
       ensure(a, "Missing Access application for " + domain + ".");
       const endpoint = base + "/apps/" + cloudId(id);
       const attached = a.policies ?? (await api.list<{ id: string }>(endpoint + "/policies"));
       const detail =
-        !path && a.http_only_cookie_attribute === undefined
+        human && a.http_only_cookie_attribute === undefined
           ? (await api.call<App>(endpoint)).result
           : a;
       ensure(
@@ -258,46 +285,53 @@ export async function access(
           attached.length === 1 &&
           policyId &&
           attached[0].id === policyId &&
-          (path ||
+          (!human ||
             (/^[a-f0-9]{64}$/.test(a.aud) &&
-              (!log.get("aud") || a.aud === log.get("aud")) &&
+              (!log.get(human.aud) || a.aud === log.get(human.aud)) &&
               detail.http_only_cookie_attribute === true &&
               isDeepStrictEqual(a.allowed_idps, [cloud.idp]))),
         "Installed Access application changed or missing. Check " + domain + " before resuming.",
       );
-      if (create && !path) await log.put("aud", a.aud);
+      if (create && human) await log.put(human.aud, a.aud);
     } else {
-      ensure(!log.get("domain"), "Missing application receipt for the deployed installation.");
+      ensure(
+        !log.get("domain") || optional,
+        "Missing application receipt for the deployed installation.",
+      );
       ensure(
         !apps.some((a) => a.name === name),
         "An existing Access application has the same name. Inspect the account before resuming.",
       );
       if (!create) continue;
       ensure(policyId, "Expected Access policy not found.");
+      if (id && human) await log.forget(key, human.aud);
       const { result } = await api.call<App>(base + "/apps", "POST", {
         name,
         type: "self_hosted",
         domain,
         policies: [{ id: policyId, precedence: 1 }],
-        ...(path
-          ? { app_launcher_visible: false }
-          : {
+        ...(human
+          ? {
               allowed_idps: [cloud.idp],
               session_duration: "8h",
               http_only_cookie_attribute: true,
-            }),
+              ...(path === agents ? agentSignIn : {}),
+            }
+          : { app_launcher_visible: false }),
       });
       await log.put(key, cloudId(result.id));
-      if (!path) {
-        ensure(/^[a-f0-9]{64}$/.test(result.aud), "Missing console Access audience.");
-        await log.put("aud", result.aud);
+      if (human) {
+        ensure(/^[a-f0-9]{64}$/.test(result.aud), "Missing Access audience for " + domain + ".");
+        await log.put(human.aud, result.aud);
       }
     }
   }
+  // Whether agents already had their sign-in.
+  return apps.some((a) => a.id === log.get("app" + agents)) && !!log.get(people[agents]!.aud);
 }
 
 export function accessIds(log: Journal) {
-  return [...paths.map((p) => "app" + p), "policy-members", "policy-machine"].map(
-    (k) => k + " " + cloudId(log.get(k)),
-  );
+  return [...paths.map((p) => "app" + p), "policy-members", "policy-machine"]
+    .filter((k) => k !== "app" + agents || log.get(k))
+    .map((k) => k + " " + cloudId(log.get(k)));
 }

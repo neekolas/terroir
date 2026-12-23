@@ -44,7 +44,7 @@ Direct assignments persist. Group access expires with the Access assertion, even
 
 Only the owner can use **Change role** to promote an active member to organization admin. Admins can manage ordinary projects, workspaces and teams and read the audit log. The reserved `platform-bootstrap` workspace stays under owner control.
 
-For offboarding, the owner can choose **Permissions → Members → Remove**. This disables sign-in, removes team memberships and revokes the member's user tokens. Returning users need a new invitation.
+For offboarding, the owner can choose **Permissions → Members → Remove**. This disables sign-in, removes team memberships, revokes the member's user tokens and stops their [AI agents](/workspaces/agents/). Returning users need a new invitation.
 
 The owner cannot be removed. If the owner leaves:
 

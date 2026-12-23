@@ -26,12 +26,10 @@ type Domain = {
 };
 type Bucket = { name: string; creation_date: string };
 const bucketTypes = ["state", "artifacts", "audit"];
-const empty: Journal = {
-  get: () => undefined,
-  put: async () => {
-    throw new Halt("Missing installation journal.");
-  },
+const missing = async () => {
+  throw new Halt("Missing installation journal.");
 };
+const empty: Journal = { get: () => undefined, put: missing, forget: missing };
 
 function names(c: Installation, cloud: Cloud): Bindings {
   return {
@@ -66,6 +64,7 @@ function bindings(c: Installation, cloud: Cloud, log: Journal) {
   return {
     ...names(c, cloud),
     ACCESS_AUD: required("aud"),
+    ...(log.get("mcpAud") ? { MCP_ACCESS_AUD: required("mcpAud") } : {}),
     D1_DATABASE_ID: cloud.db,
     TERROIR_KEY_FINGERPRINT: fingerprint,
     SECRETS_STORE_ID: cloud.store,
@@ -135,7 +134,7 @@ async function prepare(
   } else
     ensure(!log.get("domain"), "The installed custom domain is missing. Inspect the deployment.");
   await routeChecks(api, cloud.zone, c.hostname, !!attached);
-  await access(api, c, cloud, log);
+  const agents = await access(api, c, cloud, log);
   const missing = await buckets(api, base, c, log);
   if (!log.get("deploying")) {
     const [containers, workflows] = await Promise.all([
@@ -151,7 +150,7 @@ async function prepare(
       "A container or workflow name is already in use.",
     );
   }
-  return { cloud, base, env, current, log, key, dbPath, missing };
+  return { cloud, base, env, current, log, key, dbPath, missing, agents };
 }
 
 async function buckets(api: Cloudflare, base: string, c: Installation, log: Journal) {
@@ -361,7 +360,7 @@ export async function provision(
       );
       await log.put(name, result.creation_date);
     }
-    await access(api, config, cloud, log, true);
+    await access(api, config, cloud, log, !log.get("domain"));
     const keys = await provisionVault(
       config,
       token,
@@ -399,12 +398,36 @@ export async function provision(
 }
 
 export async function deploymentBindings(config: Installation, token: string): Promise<Bindings> {
-  const { cloud, log } = await prepare(cloudflare(token), config, {}, token);
-  ensure(cloud.deployed && log.get("domain"), "Finish installation before upgrading.");
+  const api = cloudflare(token);
+  const { cloud, current: log } = await prepare(api, config, {}, token);
+  ensure(log && cloud.deployed && log.get("domain"), "Finish installation before upgrading.");
   await checkVault(config, token, cloud.account, cloud.store, log, "");
   const env = bindings(config, cloud, log);
   await workers(env, token, "attached");
   return env;
+}
+
+// An older release rejects an Access application that it does not know. Call
+// this only when no upgrade to one is in progress. It adds a sign-in in front of
+// one path, which is safe while the installed release still runs.
+export async function addAgentSignIn(
+  config: Installation,
+  token: string,
+  report: (message: string) => void,
+): Promise<Bindings> {
+  const api = cloudflare(token);
+  const { cloud, current: log, agents } = await prepare(api, config, {}, token);
+  ensure(log, "Finish installation before upgrading.");
+  if (!agents) {
+    await log.lease();
+    try {
+      await access(api, config, cloud, log, true);
+    } finally {
+      await log.release();
+    }
+    report("Added the Access application for agents at " + config.hostname + "/mcp.");
+  }
+  return bindings(config, cloud, log);
 }
 
 export async function teardownPlan(config: Installation, token: string): Promise<string[]> {

@@ -301,30 +301,52 @@ const discarded = await agent.follow(second + ".apply");
 assert.equal(discarded.value.status, "discarded");
 assert.equal(discarded.value.decisions[0].by.agent, "Check agent 1.0");
 
+const apiRun = async (id: string, attributes: Json = {}): Promise<string> =>
+  (
+    await api("runs", {
+      data: {
+        type: "runs",
+        attributes,
+        relationships: { workspace: { data: { type: "workspaces", id } } },
+      },
+    })
+  ).data.id;
+
+// An agent that may only start runs cannot interrupt an apply.
+const slow = await workspace("slow", staging);
+await configure(
+  slow,
+  `resource "terraform_data" "x" {
+  provisioner "local-exec" {
+    command = "exec sleep 60"
+  }
+}
+`,
+);
+await allow(slow, "start");
+const applying = await apiRun(slow);
+const status = async (id: string) => (await api("runs/" + id)).data.attributes.status;
+while ((await status(applying)) !== "applying") {
+  assert.notEqual(await status(applying), "errored");
+  await sleep(200);
+}
+await agent.refused("cancel_run", { run: applying }, /does not let agents/);
+await allow(slow, "approve");
+await agent.call("cancel_run", { run: applying, comment: "Not needed" });
+assert.equal((await agent.follow(applying + ".apply")).value.status, "canceled");
+
 // Only a person approves a destroy run.
-const { data: destroy } = await api("runs", {
-  data: {
-    type: "runs",
-    attributes: { "is-destroy": true, "auto-apply": false },
-    relationships: { workspace: { data: { type: "workspaces", id: web } } },
-  },
-});
-assert.equal((await agent.follow(destroy.id + ".plan")).value.approval.agents_may_approve, false);
-await agent.refused("approve_run", { run: destroy.id, comment: "Fine" }, /person/);
-await agent.call("cancel_run", { run: destroy.id });
+const destroy = await apiRun(web, { "is-destroy": true, "auto-apply": false });
+assert.equal((await agent.follow(destroy + ".plan")).value.approval.agents_may_approve, false);
+await agent.refused("approve_run", { run: destroy, comment: "Fine" }, /person/);
+await agent.call("cancel_run", { run: destroy });
 
 // A run can bring its own variables. Agents hear that it does, not which values.
-const { data: own } = await api("runs", {
-  data: {
-    type: "runs",
-    attributes: {
-      "plan-only": true,
-      variables: [{ key: "plain", value: '"run-value"' }],
-    },
-    relationships: { workspace: { data: { type: "workspaces", id: web } } },
-  },
+const own = await apiRun(web, {
+  "plan-only": true,
+  variables: [{ key: "plain", value: '"run-value"' }],
 });
-const ownVariables = (await agent.follow(own.id + ".plan")).value;
+const ownVariables = (await agent.follow(own + ".plan")).value;
 assert.equal(ownVariables.has_run_variables, true);
 assert.equal(ownVariables.changed_since_last_apply.variables, true);
 
@@ -344,12 +366,15 @@ await agent.start("approve_run", { run: third, comment: "Too late" });
 await turn("agents/mine", false);
 await rejected(agent.call("list_workspaces"), /turned off/);
 await rejected(agent.tasks.get(planTask), /turned off/);
+let ended: string;
+do {
+  await sleep(300);
+  ended = (await api("runs/" + third)).data.attributes.status;
+} while (ended === "confirmed" || ended === "applying");
+assert.equal(ended, "errored");
 await turn("agents/mine", true);
 const stopped = await agent.follow(third + ".apply");
-assert.equal(stopped.value.status, "errored");
 assert.equal(stopped.value.failed_phase, "apply");
-assert.match(stopped.value.log, /never started/);
-assert.equal(stopped.text, undefined);
 await dashboard("agents/rules/" + staging, "DELETE", undefined, 204);
 await agent.refused("get_run", { run: broken.value.run }, /^Run not found/);
 await assert.rejects(agent.tasks.get(broken.value.run + ".plan"));
@@ -374,7 +399,6 @@ record("agent.get_workspace", web, 200);
 record("agent.get_workspace", org, 404);
 record("agent.start_run", first, 200);
 record("agent.approve_run", first, 403);
-record("agent.approve_run", org, 403);
-record("agent.approve_run", org, 422);
+record("agent.approve_run", first, 422);
 record("agent.approve_run", first, 200);
 record("agent.get_run_log", first, 200);

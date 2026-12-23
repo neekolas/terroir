@@ -76,6 +76,7 @@ export type Cloudflare = ReturnType<typeof cloudflare>;
 export type Journal = {
   get: (key: string) => string | undefined;
   put: (key: string, value: string) => Promise<void>;
+  forget: (...keys: string[]) => Promise<void>;
 };
 
 export function database(api: Cloudflare, account: string, id: string) {
@@ -149,9 +150,22 @@ export async function journal(query: Query, identity: string, create = false) {
     ensure(rows.length === 1, "Lost the installation lease. Inspect resources before resuming.");
     records.set(key, value);
   }
+  // Only for a resource that is gone and may be created again.
+  async function forget(...keys: string[]) {
+    const rows = await query(
+      `DELETE FROM terroir_installation WHERE key IN (SELECT value FROM json_each(?)) AND EXISTS
+        (SELECT 1 FROM terroir_installation WHERE key='lease' AND value=? AND expires>=unixepoch())
+        RETURNING key`,
+      JSON.stringify(keys),
+      holder,
+    );
+    ensure(rows.length, "Lost the installation lease. Inspect resources before resuming.");
+    for (const key of keys) records.delete(key);
+  }
   return {
     get: (key: string) => records.get(key),
     put,
+    forget,
     lease,
     release,
     snapshot: digest(JSON.stringify([...records])),

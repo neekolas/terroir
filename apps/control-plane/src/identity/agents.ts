@@ -1,4 +1,5 @@
 import { agentLevels, agentLimit, type AgentLevel, type Capability } from "@terroir-infra/rbac";
+import { agentActivity, agentsLastUsed } from "../events";
 import { fail, type App, type Ctx } from "../platform";
 import { dashboard } from "../ownership";
 import { payload } from "./common";
@@ -47,6 +48,7 @@ async function overview(c: Ctx) {
       ([id]) => id === target || (workspaceProjects.get(id) === target && !separate.has(id)),
     );
   return c.json({
+    address: c.env.MCP_ACCESS_AUD ? c.env.APP_ORIGIN + "/mcp" : null,
     enabled: !!settings.results[0]?.agents_enabled,
     off: !!access.results[0]?.off,
     blocked: !!access.results[0]?.blocked,
@@ -102,8 +104,28 @@ async function setSwitch(c: Ctx, userId: string, column: "off" | "blocked", enab
   return c.body(null, 204);
 }
 
+// Only the person's own agents. The audit log covers everyone, for admins.
+async function activity(c: Ctx) {
+  const p = person(c);
+  const before = c.req.query("before");
+  if (before !== undefined && !/^[1-9]\d{0,14}$/.test(before)) fail(400, "Invalid cursor");
+  const [{ calls, next }, { workspaceIds }] = await Promise.all([
+    agentActivity(c.env, p.id, before ? Number(before) : undefined),
+    visibility(c.env, p),
+  ]);
+  return c.json({
+    calls: calls.map(({ target, workspaceId, ...call }) => ({
+      ...call,
+      runId: /^run-[A-Za-z0-9]{16,64}$/.test(target) ? target : undefined,
+      workspaceId: workspaceId && workspaceIds.has(workspaceId) ? workspaceId : undefined,
+    })),
+    next,
+  });
+}
+
 export function registerAgents(app: App) {
   app.get("/api/internal/agents", overview);
+  app.get("/api/internal/agents/activity", activity);
   app.put("/api/internal/agents", async (c) => {
     person(c);
     const enabled = await flag(c);
@@ -129,14 +151,17 @@ export function registerAgents(app: App) {
   app.get("/api/internal/agents/people", async (c) => {
     person(c);
     await requirePermission(c, "admin");
+    const lastUsed = new Map((await agentsLastUsed(c.env)).map((row) => [row.person, row.at]));
     const { results } = await c.var.db
       .prepare(`SELECT u.id,u.email,ifnull(a.off,0) AS off,ifnull(a.blocked,0) AS blocked,
         (SELECT json_group_array(json_object('target',coalesce(r.workspace_id,r.project_id),'level',r.level))
           FROM agent_rules r WHERE r.user_id=u.id) AS rules
         FROM users u LEFT JOIN agent_access a ON a.user_id=u.id
         WHERE u.disabled=0 AND (a.user_id IS NOT NULL
-          OR EXISTS (SELECT 1 FROM agent_rules r WHERE r.user_id=u.id))
+          OR EXISTS (SELECT 1 FROM agent_rules r WHERE r.user_id=u.id)
+          OR u.id IN (SELECT value FROM json_each(?)))
         ORDER BY u.email`)
+      .bind(JSON.stringify([...lastUsed.keys()]))
       .all<{ id: string; email: string; off: number; blocked: number; rules: string }>();
     return c.json({
       people: results.map((r) => ({
@@ -144,6 +169,7 @@ export function registerAgents(app: App) {
         email: r.email,
         off: !!r.off,
         blocked: !!r.blocked,
+        lastUsed: lastUsed.get(r.id),
         rules: JSON.parse(r.rules) as Rule[],
       })),
     });

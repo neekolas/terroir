@@ -40,9 +40,8 @@ export type Follow = (
   run: { id: string; status: string; since: string },
 ) => Promise<CallToolResult>;
 
-const runId = z
-  .string()
-  .regex(/^run-[A-Za-z0-9]{16,64}$/, "Expected a run ID, such as run-CZcmD7eagjhyX0vN");
+const runIdFormat = /^run-[A-Za-z0-9]{16,64}$/;
+const runId = z.string().regex(runIdFormat, "Expected a run ID, such as run-CZcmD7eagjhyX0vN");
 const workspaceName = z.string().min(1).max(256).describe("Name of the workspace");
 const pageCursor = z
   .string()
@@ -93,8 +92,10 @@ export function registerTools(server: McpServer, s: Session, follow: Follow) {
         const name = String(request.params?.name);
         const known = offered.has(name) || acting.includes(name);
         const status = offered.has(name) ? 422 : known ? 403 : 404;
+        const run = String((request.params?.arguments as { run?: unknown } | undefined)?.run);
+        const target = runIdFormat.test(run) ? run : env.ORG_NAME;
         // Nothing was read or changed, so the answer does not depend on this record.
-        await recordAgentCall(env, agent, known ? name : "unknown_tool", env.ORG_NAME, {
+        await recordAgentCall(env, agent, known ? name : "unknown_tool", target, {
           status,
         }).catch(() => console.error("Agent call not recorded"));
       }
@@ -266,7 +267,8 @@ export function registerTools(server: McpServer, s: Session, follow: Follow) {
       const triggers = (type: string) =>
         call<Resource[]>(`${path}/run-triggers?filter[run-trigger][type]=${type}&page[size]=100`);
       async function variables() {
-        if (!rights?.has("variables:read")) return obstacle(s, "variables:read", id);
+        if (!rights?.has("variables:read"))
+          return { variables: await obstacle(s, "variables:read", id) };
         const names = [];
         let page: number | null = 1;
         while (page && page <= 5) {
@@ -282,7 +284,7 @@ export function registerTools(server: McpServer, s: Session, follow: Follow) {
             });
           page = meta?.pagination?.["next-page"] ?? null;
         }
-        return page ? [...names, "There are more variables than this list shows."] : names;
+        return { variables: names, more_variables: !!page || undefined };
       }
       const [reply, inbound, outbound, names, projects] = await Promise.all([
         call<Resource>(`${org}/workspaces/${encodeURIComponent(workspace)}?include=locked-by`),
@@ -330,7 +332,7 @@ export function registerTools(server: McpServer, s: Session, follow: Follow) {
               delivery_error: t["delivery-error"],
             })),
           },
-          variables: names,
+          ...names,
         },
       };
     },
@@ -408,7 +410,7 @@ export function registerTools(server: McpServer, s: Session, follow: Follow) {
       const plan = await readPlan(env, id, true, async () => agent).catch((e) => {
         if (!(e instanceof ApiError) || e.status !== 404) throw e;
         return fail(
-          404,
+          409,
           run.status === "errored"
             ? "The plan did not finish, so it lists no changes. get_run returns the error."
             : "The planned changes are not available.",
@@ -563,7 +565,8 @@ export function registerTools(server: McpServer, s: Session, follow: Follow) {
         const discard = run.actions["is-discardable"];
         if (!discard && !run.actions["is-cancelable"])
           fail(409, `The run has ended or is already stopping. Its status is ${run.status}.`);
-        await need(s, discard ? "apply" : run["plan-only"] ? "plan" : "queue", workspaceId);
+        const needed = !planning(run) ? "apply" : run["plan-only"] ? "plan" : "queue";
+        await need(s, needed, workspaceId);
         await call(`runs/${id}/actions/${discard ? "discard" : "cancel"}`, { comment });
         return {
           value: {

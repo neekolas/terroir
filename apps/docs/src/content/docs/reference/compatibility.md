@@ -66,6 +66,7 @@ The deployment used the Cloudflare CLI to provision infrastructure. The bootstra
 
 - **Release and upgrade.** Verify a published npm installation, image transfer into the customer registry without Docker, the maintenance window, owner approval and resumption after an interruption against a real deployment. The earlier Cloudflare checks predate the versioned CLI.
 - **Owner sign-in and self-management.** Complete the managed installation on a dedicated deployment. Verify vault recovery, Access sign-in, first remote approval and a clean second run. Resume from a fresh clone with a new credential. Earlier tests of a local backend and token replacement covered the legacy installer.
+- **AI agents.** Verify the sign-in of agents through Cloudflare Access, which uses the Managed OAuth beta, with a real agent. Verify how soon a revoked sign-in stops, and that an open Terroir tab in the same browser stays signed in. The [MCP server](/workspaces/agents/) was checked locally with the official MCP client and a synthetic sign-in.
 - **Cloud identities.** Verify exchange, scope, refresh and revocation on dedicated AWS and Google Cloud targets. A Cloudflare-managed proof and provider refresh with simulated responses have separate evidence.
 
 See the [provider inventory](https://github.com/neekolas/terroir/blob/main/docs/architecture/07-bootstrap-and-terraform-module.md#3-official-hashicorptfe-provider-inventory) for individual resources.

@@ -1,5 +1,5 @@
 import * as fc from "fast-check";
-import { expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import type { Env, Principal } from "../platform";
 import { failureText, readLogText, searchLog } from "./log-text";
 
@@ -10,6 +10,8 @@ vi.mock("cloudflare:workers", () => ({
 }));
 let allowed = true;
 vi.mock("../identity", () => ({ can: async () => allowed, canContinue: async () => allowed }));
+
+afterEach(() => vi.useRealTimers());
 
 const runId = "run-" + "a".repeat(16);
 const agent = { kind: "agent", id: "alex", name: "alex", owner: false } as Principal;
@@ -49,10 +51,13 @@ test("an agent that follows the cursor of a log reads every byte once", async ()
   );
 });
 
+const searches = fc.constantFrom("ERROR", "aws_", "漢", "xx");
 test("a search finds the lines that a plain search of the whole log finds", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
   await fc.assert(
-    fc.asyncProperty(log, fc.constantFrom("ERROR", "aws_", "漢", "xx"), async (text, wanted) => {
-      const env = storage(text);
+    // A slow search stops early, and its cursor continues with the rest.
+    fc.asyncProperty(log, searches, fc.boolean(), async (text, wanted, slow) => {
+      const env = storage(text, () => slow && vi.advanceTimersByTime(4000));
       const found: string[] = [];
       let cursor: string | undefined;
       do {

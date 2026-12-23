@@ -10,8 +10,8 @@ A policy is a list of rules. Each rule names a project or a workspace and one le
 | --- | --- |
 | No access | Nothing. Use it to leave one workspace out of a project rule. |
 | View | Read workspaces, the names of variables, runs, planned changes and logs |
-| Start runs | Also start runs that never apply by themselves, and cancel runs |
-| Approve runs | Also approve a waiting plan |
+| Start runs | Also start runs that never apply by themselves, and cancel runs that have not finished planning |
+| Approve runs | Also approve or discard a waiting plan, and cancel an apply |
 
 [`agentPermissions`](../../packages/rbac/src/index.ts) maps a level to capabilities. An agent gets the capabilities that both the level and the person's current rights allow. No level includes state, outputs or changing settings. Agents never reach the workspace that manages Terroir.
 
@@ -38,7 +38,9 @@ The [server](../../apps/control-plane/src/mcp.ts) is one address, `/mcp`. It spe
 
 ### 3.1 Sign-in
 
-`/mcp` belongs to its own Cloudflare Access application with Managed OAuth. Cloudflare registers the agent, shows the consent page and keeps the tokens. Terroir gets the same signed assertion as from a browser, with a different audience in `MCP_ACCESS_AUD`. [Each audience](../../apps/control-plane/src/identity/common.ts) works only at its own address. The console refuses the sign-in of an agent, and `/mcp` refuses the one of a browser, a request with an `Origin` header and every Terraform token. Without `MCP_ACCESS_AUD`, or if it equals `ACCESS_AUD`, no agent can connect. The installer does not create this application yet.
+`/mcp` belongs to its own Cloudflare Access application with Managed OAuth. Cloudflare registers the agent, shows the consent page and keeps the tokens. Terroir gets the same signed assertion as from a browser, with a different audience in `MCP_ACCESS_AUD`. [Each audience](../../apps/control-plane/src/identity/common.ts) works only at its own address. The console refuses the sign-in of an agent, and `/mcp` refuses the one of a browser, a request with an `Origin` header and every Terraform token. Without `MCP_ACCESS_AUD`, or if it equals `ACCESS_AUD`, no agent can connect.
+
+The [installer](../../tools/bootstrap/provision-access.ts) creates this application with the members policy, the same identity provider and an audience that it records in the installation journal. An upgrade adds it to an older installation before the maintenance starts, and again if someone deleted it. It does so only when no upgrade to an older release is in progress, because an older release stops at an application that it does not know. Installations from the legacy installer have none. Out of the box it admits agents that redirect to the local computer. An operator can add the redirect addresses of hosted agents in Cloudflare, and later commands accept that change. They stop if the policy, the identity provider or the audience changed.
 
 An agent's sign-in cannot create a member or refresh their groups. Its person has to sign in with a browser first. Rights that come from identity provider groups end when that browser sign-in ends.
 
@@ -53,6 +55,7 @@ These rules hold at every level:
 - A run that an agent starts waits for approval, even if the workspace applies automatically.
 - Agents cannot start or approve a destroy run, target single resources or set variables.
 - An approval needs a comment.
+- Canceling an apply takes the right to approve, because it can leave infrastructure half changed. For people, the right to start runs is enough.
 - Agents get the names of variables without values, planned changes without values, and logs as people see them. In a workspace that never held a secret, a log includes the ordinary values that Terraform prints. They get no download links.
 - A workspace that the policy hides looks as if it did not exist. Only the audit log tells the two apart.
 
@@ -67,6 +70,8 @@ Text in logs, errors, messages and names can come from anyone who can change a c
 ### 3.4 Records
 
 Every tool call is in the audit log under the person, with the name that the agent gives itself. Nothing is decided by that name. A reading tool returns nothing if its record cannot be written. Calls that are refused before a tool runs, such as an unknown tool or invalid input, are recorded too. Equal calls are [counted](../../apps/control-plane/src/events.ts) for a minute instead of stored one by one. Changes also have the usual entry of the API request behind them. A run shows who started and decided it, and through which agent. The public API names only the person.
+
+The same record feeds *Recent activity* on the Agents page. The [audit actor](../../apps/control-plane/src/events.ts) keeps seven days of calls, at most 2,000 for each person, next to the events it has not archived yet. A person sees only their own agents there. A hidden workspace and a missing one are the same refusal, also in the count of repeated calls.
 
 All agents of one person share a rate limit.
 

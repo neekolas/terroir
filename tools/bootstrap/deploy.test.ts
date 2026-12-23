@@ -18,6 +18,7 @@ const env = {
   OWNER_EMAIL: "admin@example.org",
   ACCESS_TEAM_DOMAIN: "example.cloudflareaccess.com",
   ACCESS_AUD: "test-aud",
+  MCP_ACCESS_AUD: "agent-aud",
   STATE_BUCKET_NAME: "state",
   ARTIFACTS_BUCKET_NAME: "artifacts",
   AUDIT_BUCKET_NAME: "audit",
@@ -72,6 +73,7 @@ test("cf accepts both prebuilt Workers with vault bindings and no day-zero token
       expect(spec.env.TERROIR_INSTALL_ID.value).toBe(env.TERROIR_INSTALL_ID);
       expect(spec.env.BOOTSTRAP_TOKEN_HASH).toBeUndefined();
       if (app === "control-plane") {
+        expect(spec.env.MCP_ACCESS_AUD.value).toBe(env.MCP_ACCESS_AUD);
         expect(spec.env.SIGNED_URL_HMAC_SECRET.type).toBe("secrets-store-secret");
         expect(spec.env.PQ_KEK_PRIV_V1.type).toBe("secrets-store-secret");
       } else

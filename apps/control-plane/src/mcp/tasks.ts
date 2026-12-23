@@ -45,7 +45,10 @@ export function runTasks(s: Session) {
     } catch (e) {
       if (e instanceof ApiError && [403, 404].includes(e.status)) {
         const [, id] = taskIdFormat.exec(taskId)!;
-        await recordAgentCall(s.env, s.agent, "get_run", id, { status: e.status });
+        // Nothing was read, so the answer does not depend on this record.
+        await recordAgentCall(s.env, s.agent, "get_run", id, { status: e.status }).catch(() =>
+          console.error("Agent call not recorded"),
+        );
         return undefined;
       }
       console.error("Agent task failed", (e as Error).name);
