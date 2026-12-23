@@ -194,7 +194,7 @@ Missing or invalid authentication normally returns 401. The common permission gu
 
 ### 6.5 Revocation and live views
 
-- [OrgHubDO](../../apps/control-plane/src/events.ts) sends a sequence watermark and refresh notifications. The browser [resynchronizes](../../apps/web/src/sync.ts) through permission-filtered HTTP reads after a gap or reconnect. The hub revalidates the session on notification and heartbeat. It does not push entity names or individual deletion records.
+- [OrgHubDO](../../apps/control-plane/src/events.ts) sends a sequence watermark and refresh notifications. The browser [resynchronizes](../../apps/web/src/sync.ts) through permission-filtered HTTP reads after a gap or reconnect. The hub revalidates the session on notification and heartbeat. It does not push entity names or individual deletion records. The [connections of agents](13-agents.md#4-events) close in the same way.
 - [Run log sockets](../../apps/control-plane/src/runs/log-socket.ts) check `runs:read` independently at subscription, on heartbeat and after storage I/O before sending a protected frame. Revoked sessions close with 4003. A client can hold one unacknowledged frame of at most 64 KiB. A closed organization socket cannot serve as evidence of log revocation.
 - [Continuation checks](../../apps/control-plane/src/runs/model.ts) distinguish a durable run from a new request. A browser-initiated run can outlive the assertion if the member and permissions remain active. Ordinary API-token continuations recheck the token row. The runner repeats the creator’s check directly before `terraform plan` and when it accepts the finished plan. Revoking a credential cannot retract data already delivered or undo a provider’s side effects.
 

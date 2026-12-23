@@ -19,8 +19,8 @@ Use the [registered bindings](../../tools/bootstrap/deploy-config.ts) and their 
 | [RunDO](../../apps/control-plane/src/runs/actor.ts) · `RUNS` | `run:<runId>` | Own one run, its pinned inputs, approvals, phase receipts, stop evidence, log index and pending notifications. |
 | [VariableSetDO](../../apps/control-plane/src/variables.ts) · `VARIABLE_SETS` | `varset:<setId>` | Own versioned variable values. Retiring a set leaves a tombstone. D1 owns its name and attachments. |
 | [RunnerDO](../../apps/control-plane/src/runner.ts) · `RUNNERS` | `runner:<phase>:<runId>` | Own the execution attempt, container, dispatch record and bounded recovery channel for one plan or apply. |
-| [OrgHubDO](../../apps/control-plane/src/events.ts) · `ORG_HUB` | `org-hub:primary` | Track a change sequence and hibernatable browser sockets. |
-| [AuditSinkDO](../../apps/control-plane/src/events.ts) · `AUDIT` | `audit-sink:shard-0` | Own mutation intents, pending events, the sealed batch and archive cursor. |
+| [OrgHubDO](../../apps/control-plane/src/events.ts) · `ORG_HUB` | `org-hub:primary` | Track a change sequence and hibernatable sockets of browsers and agents. |
+| [AuditSinkDO](../../apps/control-plane/src/events.ts) · `AUDIT` | `audit-sink:shard-0` | Own mutation intents, pending events, the sealed batch and archive cursor. Keep seven days of tool calls and run events for [agents](13-agents.md). |
 
 [Workspace and run adapters](../../apps/control-plane/src/platform.ts) use stable IDs. State version and configuration IDs encode their workspace. Resolve the parent and check both access and the stored identity. GitHub Actions exchanges proof against workspace or project policy, so there is no repository actor.
 
@@ -40,7 +40,7 @@ The installer selects automatic read replication. [Request middleware](../../app
 
 Use a fresh primary lookup for current [credentials](../../apps/control-plane/src/identity/credentials.ts) and [grants](../../apps/control-plane/src/identity/authorization.ts). Check live actor authority too. The [GitHub exchange](../../apps/control-plane/src/identity/trust.ts) can return `X-Terroir-D1-Bookmark`. There is no general bookmark cookie or socket-to-D1 propagation.
 
-OrgHubDO sends a sequence and an invalidation. On connection or a gap, reread the authorized HTTP views. An unavailable notification cannot roll back a committed write. [Log sockets](../../apps/control-plane/src/runs/log-socket.ts) have separate authorization, byte offsets and acknowledgements. Revoked access closes a socket with `4003`.
+OrgHubDO sends a sequence and an invalidation. On connection or a gap, reread the authorized HTTP views. An unavailable notification cannot roll back a committed write. Agents only get a signal that [run events](13-agents.md#4-events) may exist. [Log sockets](../../apps/control-plane/src/runs/log-socket.ts) have separate authorization, byte offsets and acknowledgements. Revoked access closes a socket with `4003`.
 
 ## 4. Schema and metadata ownership
 
@@ -61,7 +61,7 @@ Look up `api_tokens` by ID, compare `kind` and the SHA-256 `hash` of the entire 
 
 ### 4.2 Actor records and cold pages
 
-The actor constructors define the SQLite tables. [Admission](../../apps/control-plane/src/state/admission.ts) uses SQL triggers to constrain the queue. [State requests](../../apps/control-plane/src/state/actor.ts) deduplicate declarations within a manual lock. [LogStore](../../apps/control-plane/src/runs/log.ts) maps phase, sequence and byte offset to encrypted chunks. [AuditSinkDO](../../apps/control-plane/src/events.ts) uses `intents`, `denials` and `pending`. Small records, counters, receipts and work awaiting publication also use the actor's SQLite-backed key-value storage.
+The actor constructors define the SQLite tables. [Admission](../../apps/control-plane/src/state/admission.ts) uses SQL triggers to constrain the queue. [State requests](../../apps/control-plane/src/state/actor.ts) deduplicate declarations within a manual lock. [LogStore](../../apps/control-plane/src/runs/log.ts) maps phase, sequence and byte offset to encrypted chunks. [AuditSinkDO](../../apps/control-plane/src/events.ts) uses `intents`, `denials`, `pending`, `agent_calls` and `run_events`. Small records, counters, receipts and work awaiting publication also use the actor's SQLite-backed key-value storage.
 
 [Run and configuration indexes](../../apps/control-plane/src/runs/references.ts) keep up to 200 IDs per current page. A full committed page is archived under `history/<workspace>/<collection>/through-<last ordinal>` before a writer starts the next page. Concurrent writers archive the same bytes. A run records its proposed position before the conditional write. If the response is lost, a retry checks the occupant of that position, even after rollover. Readers capture the current total once. For position `p`, counting from one, the containing archive ends at `ceil(p / 200) × 200`. A direct workspace page can skip every intervening archive. A missing required page stops the request. The run actor owns status independently of the index.
 
@@ -183,6 +183,8 @@ Check a deadline when exercising authority. Physical cleanup can happen later. [
 The [request middleware](../../apps/control-plane/src/index.ts) records a durable intent before an authenticated API mutation. Run actions use RunDO's own outbox. [AuditSinkDO](../../apps/control-plane/src/events.ts) moves the intent to pending with the HTTP outcome in one transaction. An intent still open after five minutes becomes `unknown`. A lost acknowledgement cannot safely be classified as failure. Use the underlying resource and its receipt to determine the result.
 
 Producers replay stable event IDs for state publication and run decisions. The sink checks pending IDs and archived receipts. It schedules the first flush after five seconds. Before external I/O it seals a batch of up to 100 events by sequence number and arms a 60-second retry. New events cannot change the bytes in a sealed batch. Write the encrypted JSON array to `audit/v1/<16-digit-segment>.json` and stable-ID receipts to `audit/receipts/v1/<sha256-of-event-id>`. Only then advance the archive cursor and delete that batch in one transaction. An R2 outage leaves the sealed work available for retry.
+
+The creation, the plan that waits for approval and the end of a run also add a row to `run_events` in that transaction. Its number in the audit log is the cursor of the [agents that follow runs](13-agents.md#4-events).
 
 `GET /api/internal/audit` requires `audit:read`. A page spans pending events and up to five archived segments, returning at most 50 events. Keep tokens, request bodies, signed URLs and state out of audit details and free-text reasons.
 

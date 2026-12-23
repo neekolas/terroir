@@ -3,6 +3,7 @@ import { recordAgentCall } from "./events";
 import { agentPerson, revalidate, visibility } from "./identity";
 import { limitAgents } from "./limits";
 import { client } from "./mcp/api";
+import { runEvents } from "./mcp/events";
 import { runTasks } from "./mcp/tasks";
 import { may, registerTools } from "./mcp/tools";
 import { settingsUrl, type Session } from "./mcp/view";
@@ -71,7 +72,7 @@ export function registerMcp(app: App) {
         const server = new McpServer(
           { name: "terroir", title: "Terroir", version: env.TERROIR_VERSION },
           {
-            extensions: [tasks],
+            extensions: [tasks, runEvents(session, () => void handler.close())],
             instructions: instructions(session),
             capabilities: { tools: { listChanged: false } },
           },

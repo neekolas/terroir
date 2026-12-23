@@ -57,6 +57,13 @@ export const workspaceUrl = (env: Env, id: string) => env.APP_ORIGIN + "/workspa
 const runUrl = (env: Env, workspaceId: string, id: string) =>
   workspaceUrl(env, workspaceId) + "/runs/" + id;
 
+// Does not say whether the agent may see it.
+export const workspaceId = (env: Env, name: string) =>
+  env.DB.withSession("first-primary")
+    .prepare("SELECT id FROM workspaces WHERE name=?")
+    .bind(name)
+    .first<string>("id");
+
 export const unseen = ({ env, agent }: Session, what: "Run" | "Workspace") =>
   `${what} not found. Agents only see the workspaces that ${agent.name} chose at ${settingsUrl(env)}.`;
 

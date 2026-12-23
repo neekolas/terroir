@@ -12,6 +12,26 @@ type Event = {
   target: string;
   details: Row;
 };
+
+// What agents can follow. A run causes each of them at most once.
+export type RunEventType =
+  | "run.created"
+  | "run.needs_approval"
+  | "run.failed"
+  | "run.completed"
+  | "workspace.drift_detected";
+const runEventTypes: Record<string, RunEventType> = {
+  "run.created": "run.created",
+  "run.planned": "run.needs_approval",
+  "run.errored": "run.failed",
+  "run.applied": "run.completed",
+  "run.planned_and_finished": "run.completed",
+  "run.canceled": "run.completed",
+  "run.force_canceled": "run.completed",
+  "run.discarded": "run.completed",
+};
+type RunEvent = { seq: number; type: RunEventType; at: string; run: string; workspace: string };
+
 function sink(env: Env) {
   return env.AUDIT.getByName("audit-sink:shard-0");
 }
@@ -58,6 +78,8 @@ function auditEvent(actor: Principal, action: string, target: string, details: R
     "run_attempt",
     "event_name",
     "repeats",
+    "planOnly",
+    "drift",
   ]) {
     const value = details[key];
     if (typeof value === "boolean" || typeof value === "number" || value === null)
@@ -86,7 +108,7 @@ export async function audit(
   // Sensitive reads should not force an endless cycle of refetches.
   if (!/(read|download|denied)$/.test(action))
     await hub(env)
-      .notify()
+      .notify(action in runEventTypes)
       .catch(() => console.warn("Live update unavailable"));
 }
 
@@ -116,6 +138,30 @@ export async function recordAgentCall(
 export const agentActivity = (env: Env, person: string, before?: number) =>
   sink(env).agentActivity(person, before);
 export const agentsLastUsed = (env: Env) => sink(env).agentsLastUsed();
+
+type RunEventQuery = {
+  type: RunEventType;
+  // Null starts from now. Otherwise the cursor of the answer before.
+  after: string | null;
+  workspaceId?: string;
+  skipPlanOnly?: boolean;
+  limit: number;
+};
+// Does not know who asks. The caller leaves out what they may not see.
+export const readRunEvents = (env: Env, query: RunEventQuery) => sink(env).runEvents(query);
+
+// Signals that new run events may exist, and closes with 4003 once the agents
+// of this person are turned off. Returns nothing if they have too many open.
+export async function followRunEvents(env: Env, agent: Principal) {
+  const { webSocket } = await hub(env).fetch("https://hub/agent", {
+    headers: {
+      Upgrade: "websocket",
+      "X-Principal": encodeURIComponent(JSON.stringify(agent)),
+    },
+  });
+  webSocket?.accept();
+  return webSocket;
+}
 
 // These public endpoints have no authenticated middleware intent. Reserve
 // a neutral event before consuming a one-time proof. Only a committed mint
@@ -186,11 +232,14 @@ export async function finishMutation(
   }
 }
 
+const agentConnections = 100;
+
 // A socket advertises only that a fresh, permission-filtered snapshot is
 // available. No entity names, membership data or payloads cross this channel.
 export class OrgHubDO extends DurableObject<Env> {
   private tail = Promise.resolve();
   private queued?: Promise<void>;
+  private runs = false;
 
   // A WebSocket upgrade must cross the actor boundary using fetch. RPC
   // results are structured clones and cannot carry the 101 response.
@@ -198,15 +247,20 @@ export class OrgHubDO extends DurableObject<Env> {
     const principal = JSON.parse(
       decodeURIComponent(request.headers.get("X-Principal")!),
     ) as Principal;
+    const agent = principal.kind === "agent" && "agent:" + principal.id;
+    if (agent && this.ctx.getWebSockets(agent).length >= agentConnections)
+      return new Response(null, { status: 429 });
     const pair = new WebSocketPair();
-    this.ctx.acceptWebSocket(pair[1]);
+    this.ctx.acceptWebSocket(pair[1], agent ? [agent] : []);
     pair[1].serializeAttachment(principal);
+    if (agent) return new Response(null, { status: 101, webSocket: pair[0] });
     pair[1].send(
       JSON.stringify({ type: "resync", seq: this.ctx.storage.kv.get<number>("seq") ?? 0 }),
     );
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
-  notify() {
+  notify(run = false) {
+    this.runs ||= run;
     // Revalidation yields to other RPCs. Let each broadcast finish before
     // assigning the next sequence. Changes arriving mid-flight can share
     // one subsequent refresh because sockets receive no entity data.
@@ -220,6 +274,8 @@ export class OrgHubDO extends DurableObject<Env> {
     return this.queued;
   }
   private async broadcast() {
+    const { runs } = this;
+    this.runs = false;
     const seq = (this.ctx.storage.kv.get<number>("seq") ?? 0) + 1;
     this.ctx.storage.kv.put("seq", seq);
     const payload = JSON.stringify({
@@ -233,10 +289,11 @@ export class OrgHubDO extends DurableObject<Env> {
       this.ctx.getWebSockets().map(async (socket) => {
         try {
           const p = socket.deserializeAttachment() as Principal;
-          const key = JSON.stringify([p.id, p.scope]);
+          const key = JSON.stringify([p.kind, p.id, p.scope]);
           if (!checks.has(key)) checks.set(key, revalidate(this.env, p));
           if (!(await checks.get(key))) return socket.close(4003, "Session expired");
-          socket.send(payload);
+          if (p.kind !== "agent") socket.send(payload);
+          else if (runs) socket.send("runs");
         } catch {
           socket.close(1011, "Reconnect");
         }
@@ -250,12 +307,12 @@ export class OrgHubDO extends DurableObject<Env> {
     socket.send("pong");
   }
   webSocketClose(ws: WebSocket, code: number) {
-    ws.close(code);
+    if (code !== 1006) ws.close();
   }
 }
 
 // What a person sees of their own agents. The audit log keeps all of it.
-const activity = { days: 7, rowsPerPerson: 2000, page: 25 };
+const activity = { rowsPerPerson: 2000, page: 25 };
 export type AgentCall = {
   agent: string;
   tool: string;
@@ -265,7 +322,8 @@ export type AgentCall = {
   at: string;
   calls: number;
 };
-const activitySince = () => new Date(Date.now() - activity.days * 86400000).toISOString();
+// Agents can also catch up on the run events of this time.
+const weekAgo = () => new Date(Date.now() - 7 * 86400000).toISOString();
 
 function objectKey(segment: number) {
   return "audit/v1/" + String(segment).padStart(16, "0") + ".json";
@@ -296,6 +354,9 @@ export class AuditSinkDO extends DurableObject<Env> {
     ctx.storage.sql.exec(
       "CREATE INDEX IF NOT EXISTS agent_calls_started ON agent_calls(person, started)",
     );
+    ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS run_events(seq INTEGER NOT NULL, type TEXT NOT NULL, at TEXT NOT NULL, run TEXT NOT NULL, workspace TEXT NOT NULL, plan_only INTEGER NOT NULL, PRIMARY KEY(seq, type)) WITHOUT ROWID",
+    );
   }
   private async arm() {
     if ((await this.ctx.storage.getAlarm()) === null)
@@ -306,6 +367,64 @@ export class AuditSinkDO extends DurableObject<Env> {
     const seq = (kv.get<number>("last") ?? 0) + 1;
     sql.exec("INSERT INTO pending VALUES(?,?,?)", seq, event.id, JSON.stringify(event));
     kv.put("last", seq);
+    const type = runEventTypes[event.action];
+    if (!type) return;
+    const { workspaceId, planOnly, drift } = event.details as {
+      workspaceId: string;
+      planOnly?: boolean;
+      drift?: boolean;
+    };
+    const insert = (type: RunEventType, skippable?: boolean) =>
+      sql.exec(
+        "INSERT INTO run_events VALUES(?,?,?,?,?,?)",
+        seq,
+        type,
+        event.at,
+        event.target,
+        workspaceId,
+        Number(!!skippable),
+      );
+    insert(type, planOnly);
+    if (drift) insert("workspace.drift_detected");
+  }
+  // The events share the numbers of the audit log, which only grow. So a cursor
+  // stays valid when the oldest events are gone, and tells that it missed some.
+  runEvents({ type, after, workspaceId, skipPlanOnly, limit }: RunEventQuery) {
+    const { sql, kv } = this.ctx.storage;
+    const last = kv.get<number>("last") ?? 0;
+    const start = after === null || !/^\d{1,15}$/.test(after) ? NaN : Number(after);
+    if (!(start <= last))
+      return { events: [], cursor: String(last), truncated: after !== null, hasMore: false };
+    const events = sql
+      .exec<RunEvent>(
+        `SELECT seq,type,at,run,workspace FROM run_events
+          WHERE seq>? AND type=? AND workspace=coalesce(?,workspace) AND plan_only<=?
+          ORDER BY seq LIMIT ?`,
+        start,
+        type,
+        workspaceId ?? null,
+        Number(!skipPlanOnly),
+        limit,
+      )
+      .toArray();
+    const hasMore = events.length === limit;
+    return {
+      events,
+      cursor: String(hasMore ? events.at(-1)!.seq : last),
+      truncated: start < (kv.get<number>("run-events-pruned") ?? 0),
+      hasMore,
+    };
+  }
+  private pruneRunEvents() {
+    const { sql, kv } = this.ctx.storage;
+    const pruned = sql
+      .exec<{ seq: number }>(
+        `DELETE FROM run_events WHERE at<?
+          AND seq IN (SELECT seq FROM run_events ORDER BY seq LIMIT 500) RETURNING seq`,
+        weekAgo(),
+      )
+      .toArray();
+    if (pruned.length) kv.put("run-events-pruned", Math.max(...pruned.map(({ seq }) => seq)));
   }
   // Store the first of several equal events at once and count the others.
   async recordRepeated(event: Event) {
@@ -382,7 +501,7 @@ export class AuditSinkDO extends DurableObject<Env> {
           WHERE person=? AND seq<? AND at>=? ORDER BY seq DESC LIMIT ${activity.page + 1}`,
         person,
         before,
-        activitySince(),
+        weekAgo(),
       )
       .toArray();
     return {
@@ -395,7 +514,7 @@ export class AuditSinkDO extends DurableObject<Env> {
       .exec<{ person: string; at: string }>(
         // A connection is recorded only if it was refused.
         "SELECT person,MAX(at) AS at FROM agent_calls WHERE at>=? AND tool<>'connect' GROUP BY person",
-        activitySince(),
+        weekAgo(),
       )
       .toArray();
   }
@@ -404,7 +523,7 @@ export class AuditSinkDO extends DurableObject<Env> {
     this.ctx.storage.sql.exec(
       `DELETE FROM agent_calls WHERE at<?
         AND rowid IN (SELECT rowid FROM agent_calls ORDER BY rowid LIMIT 500)`,
-      activitySince(),
+      weekAgo(),
     );
   }
   private closeDenials() {
@@ -494,6 +613,7 @@ export class AuditSinkDO extends DurableObject<Env> {
       this.finish(row.event_id, "unknown");
     this.closeDenials();
     this.pruneAgentCalls();
+    this.pruneRunEvents();
     const unsettled = () =>
       sql.exec("SELECT 1 FROM intents UNION ALL SELECT 1 FROM denials LIMIT 1").toArray().length >
       0;

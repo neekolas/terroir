@@ -51,6 +51,15 @@ A new installation accepts agents that run on your own computer. An agent on a w
 2. In **Advanced settings**, find **Managed OAuth** and add the address to **Allowed redirect URIs**. Take it from the documentation of the agent. For Claude on the web it is `https://claude.ai/api/mcp/auth_callback`.
 3. Leave the policy, the identity provider and the other settings as they are. An upgrade stops if the policy or the identity provider changed.
 
+## Let an agent wait for runs
+
+An agent does not have to ask again and again. If its client supports the Events extension of MCP, it can follow runs and hears when:
+
+- a run starts, waits for approval, fails or completes
+- a drift check finds changes that were made outside Terraform.
+
+It can follow one workspace or all that it may see, and leave out runs that never apply. After a break of up to seven days it catches up on what it missed.
+
 ## Check what agents did
 
 **Recent activity** on the **Agents** page lists what your agents did in the last seven days, up to 2,000 entries: which runs and logs they opened and what was refused. Agents choose the name shown there themselves.
