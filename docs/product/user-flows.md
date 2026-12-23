@@ -11,6 +11,7 @@ These journeys describe what the operator should see, when a job can end and how
 | History and details | `/runs`, `/workspaces/:id/runs`, `/workspaces/:id/runs/:run` | Inspect a plan or apply, follow logs and act on the exact run. |
 | Workspace data | `/workspaces/:id/state`, `/workspaces/:id/variables` | Compare versions, inspect staged writes and review the sources of effective variables. |
 | Workspace settings | `/workspaces/:id/settings` | Set execution policy, change sharing and inspect permitted workload or GitHub callers. |
+| Agents | `/agents` | Choose what your AI agents may do. Admins allow agents for the organization and can turn off one person’s agents. |
 | Automation | `/drift`, `/variables` | Review schedules, failed checks and reusable variable sets. |
 | Organization | `/general`, `/permissions`, `/oidc`, `/tokens`, `/audit`, `/github` | Configure the installation, users, teams, credentials and workflow trust as allowed. |
 | CLI consent | `/oauth/authorize` | Authorize the CLI login you started. There is no navigation link to this callback. |

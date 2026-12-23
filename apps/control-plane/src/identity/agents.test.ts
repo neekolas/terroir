@@ -1,3 +1,4 @@
+import { agentLevels, agentPermissions } from "@terroir-infra/rbac";
 import { expect, test, vi } from "vitest";
 import { teamApi } from "../team-api.fixture";
 import { registerAgents } from "./agents";
@@ -17,8 +18,40 @@ function host() {
   db.exec("INSERT INTO team_memberships VALUES('deployers','alex')");
   const api = async (user: string, method: string, path = "", data?: unknown) =>
     call("browser:" + user, method, "/api/internal/agents" + path, data);
-  return { api, db };
+  return { api, call, db };
 }
+
+test("each level adds to the one before and none reaches state, outputs or settings", () => {
+  const added = agentLevels.map((level, i) => {
+    const before = i ? agentPermissions(agentLevels[i - 1]!) : [];
+    expect(agentPermissions(level)).toEqual(expect.arrayContaining(before));
+    return agentPermissions(level).filter((action) => !before.includes(action));
+  });
+  expect(added).toEqual([
+    [],
+    ["read", "runs:read", "variables:read"],
+    ["plan", "queue"],
+    ["apply"],
+  ]);
+});
+
+test("an API token cannot change what agents may do", async () => {
+  const { api, call } = host();
+  for (const [method, path, data] of [
+    ["GET", "", undefined],
+    ["PUT", "", { enabled: true }],
+    ["PUT", "/mine", { enabled: false }],
+    ["PUT", "/rules/ws-own", { level: "approve" }],
+    ["DELETE", "/rules/ws-own", undefined],
+    ["GET", "/people", undefined],
+    ["PUT", "/people/alex", { enabled: false }],
+  ] as const)
+    expect(
+      (await call("admin-user", method, "/api/internal/agents" + path, data)).status,
+      method + path,
+    ).toBe(403);
+  expect((await api("alex", "GET")).data).toMatchObject({ enabled: false, blocked: false });
+});
 
 test("neither a person nor an admin can turn agents back on that the other one turned off", async () => {
   const { api } = host();
@@ -54,11 +87,72 @@ test("agents get access only to what the person can see, and never to the worksp
   expect(await set("alex", "ws-prod", "view")).toBe(404);
   expect(await set("alex", "prj-p", "view")).toBe(404);
   expect(await set("owner", "ws-prod", "view")).toBe(422);
+  db.exec("INSERT INTO projects(id,name) VALUES('prj-boot','platform-bootstrap')");
+  expect(await set("owner", "prj-boot", "view")).toBe(422);
   expect(await set("alex", "ws-own", "admin")).toBe(422);
   expect(await set("alex", "ws-own", "approve")).toBe(204);
   expect(await set("alex", "ws-own", "view")).toBe(204);
   expect((await api("alex", "GET")).data.rules).toEqual([
     { target: "ws-own", level: "view", limit: "approve", cascades: false },
+  ]);
+});
+
+test("a rule reports what its person may do in the workspaces that it covers", async () => {
+  const { api, db } = host();
+  db.exec("INSERT INTO projects(id,name) VALUES('prj-empty','empty')");
+  db.exec(
+    "UPDATE workspaces SET settings=json_set(settings,'$.autoApplyRunTrigger',json('true')) WHERE id='ws-prod'",
+  );
+  db.exec(
+    "INSERT INTO run_triggers(id,source,destination,created) VALUES('rt-1','ws-own','ws-prod','')",
+  );
+  const rules = async (user: string) =>
+    Object.fromEntries(
+      (await api(user, "GET")).data.rules.map((r: { target: string }) => [r.target, r]),
+    );
+  const set = (user: string, target: string, level: string) =>
+    api(user, "PUT", "/rules/" + target, { level });
+  await set("owner", "prj-p", "approve");
+  await set("owner", "prj-empty", "approve");
+  expect(await rules("owner")).toMatchObject({
+    "prj-p": { limit: "approve", cascades: true },
+    "prj-empty": { limit: "approve", cascades: false },
+  });
+  // The workspace with the trigger now has its own rule.
+  await set("owner", "ws-own", "start");
+  expect(await rules("owner")).toMatchObject({
+    "prj-p": { limit: "approve", cascades: false },
+    "ws-own": { limit: "approve", cascades: false },
+  });
+  await set("alex", "ws-own", "approve");
+  expect((await rules("alex"))["ws-own"]).toMatchObject({ limit: "approve", cascades: true });
+  for (const [grant, limit] of [
+    [{ access: "plan" }, "start"],
+    [{ access: "read" }, "view"],
+  ] as const) {
+    db.prepare("UPDATE team_grants SET attributes=?").run(JSON.stringify(grant));
+    expect((await rules("alex"))["ws-own"]).toMatchObject({ limit, cascades: false });
+  }
+  db.exec("DELETE FROM team_grants");
+  expect((await rules("alex"))["ws-own"]).toMatchObject({ limit: "none", cascades: false });
+});
+
+test("admins see every policy, and a rule is deleted only for its own person", async () => {
+  const { api } = host();
+  await api("alex", "PUT", "/rules/ws-own", { level: "approve" });
+  await api("owner", "PUT", "/rules/ws-own", { level: "view" });
+  await api("owner", "DELETE", "/rules/ws-own");
+  await api("admin-user", "PUT", "/people/alex", { enabled: false });
+  await api("owner", "PUT", "/mine", { enabled: false });
+  expect((await api("admin-user", "GET", "/people")).data.people).toEqual([
+    {
+      id: "alex",
+      email: "alex@example.test",
+      off: false,
+      blocked: true,
+      rules: [{ target: "ws-own", level: "approve" }],
+    },
+    { id: "owner", email: "owner@example.test", off: true, blocked: false, rules: [] },
   ]);
 });
 

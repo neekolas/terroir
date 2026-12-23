@@ -1,4 +1,11 @@
-import { useLayoutEffect, useRef, useState, type ReactNode, type InputHTMLAttributes } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type InputHTMLAttributes,
+} from "react";
 import { Link } from "@tanstack/react-router";
 import { Check, Copy, Search, X, Inbox, RefreshCw } from "lucide-react";
 import { api, message, refresh, type Resource } from "./api";
@@ -241,20 +248,42 @@ export function CheckBox({
     </label>
   );
 }
-// Saves at once. The control follows the stored value, not the click.
+// Saves a control at once. It keeps the new value until `source`, the data
+// that the stored value comes from, has been read again.
+export function useSaved<T>(source: unknown, stored: T, save: (value: T) => Promise<unknown>) {
+  const [chosen, choose] = useState<{ value: T; saved?: boolean }>();
+  const [error, setError] = useState("");
+  useEffect(() => choose((now) => (now?.saved ? undefined : now)), [source]);
+  async function change(value: T) {
+    if (chosen) return;
+    choose({ value });
+    setError("");
+    try {
+      await save(value);
+      choose({ value, saved: true });
+    } catch (e) {
+      choose(undefined);
+      setError(message(e));
+    }
+    refresh();
+  }
+  return { value: chosen ? chosen.value : stored, busy: !!chosen, error, change };
+}
+// Disabling a busy control would take the keyboard focus away from it.
 export function Switch({
   label,
+  source,
   on,
   disabled,
-  change,
+  save,
 }: {
   label: string;
+  source: unknown;
   on: boolean;
   disabled?: boolean;
-  change: (on: boolean) => Promise<unknown>;
+  save: (on: boolean) => Promise<unknown>;
 }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const { value, busy, error, change } = useSaved(source, on, save);
   return (
     <>
       {error && (
@@ -267,20 +296,10 @@ export function Switch({
         role="switch"
         className="switch"
         aria-label={label}
-        aria-checked={on}
-        aria-busy={busy}
-        disabled={disabled || busy}
-        onClick={async () => {
-          setBusy(true);
-          setError("");
-          try {
-            await change(!on);
-          } catch (e) {
-            setError(message(e));
-          }
-          refresh();
-          setBusy(false);
-        }}
+        aria-checked={value}
+        aria-disabled={busy}
+        disabled={disabled}
+        onClick={() => change(!value)}
       />
     </>
   );

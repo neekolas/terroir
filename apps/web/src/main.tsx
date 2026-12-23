@@ -388,7 +388,7 @@ function Shell({ session, sync }: { session: Session; sync: Sync }) {
   const [palette, show] = useState(false);
   const pathname = useLocation({ select: (l) => l.pathname });
   const normalized = pathname
-    .replace(/^\/settings\/(general|permissions|oidc|tokens|audit|github)(?=\/|$)/, "/$1")
+    .replace(/^\/settings\/(general|permissions|oidc|tokens|agents|audit|github)(?=\/|$)/, "/$1")
     .replace(/^\/variable-sets(?=\/|$)/, "/variables");
   const [path = "workspaces", id, tab, child] = normalized.split("/").filter(Boolean);
   const workspaceAlias =

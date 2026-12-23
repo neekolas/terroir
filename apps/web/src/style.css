@@ -172,7 +172,8 @@ button.ghost {
   border-color: transparent;
   background: transparent;
 }
-:disabled {
+:disabled,
+[aria-disabled="true"] {
   opacity: 0.55;
   cursor: default;
 }
@@ -309,6 +310,9 @@ label,
 .spread > *,
 .columns > * {
   min-width: 0;
+}
+.spread > .grow {
+  flex: 1 1 0;
 }
 .columns {
   display: grid;

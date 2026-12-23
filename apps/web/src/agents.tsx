@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Plus } from "lucide-react";
-import { api, message, refresh, text, useOrg, useRead } from "./api";
-import { Action, Data, Head, Panel, Switch, Table } from "./ui";
+import { api, text, useOrg, useRead } from "./api";
+import { Action, Data, Head, Panel, Switch, Table, useSaved } from "./ui";
 
 type Level = "none" | "view" | "start" | "approve";
 type Rule = { target: string; level: Level };
@@ -67,27 +67,17 @@ function useTargets() {
   return { names, sort };
 }
 
-function LevelSelect({ rule, name }: { rule: Rule; name: string }) {
-  const [next, set] = useState<Level>();
-  const [error, fail] = useState("");
+function LevelSelect({ source, rule, name }: { source: unknown; rule: Rule; name: string }) {
+  const { value, busy, error, change } = useSaved(source, rule.level, (level) =>
+    api("/agents/rules/" + rule.target, "PUT", { level }),
+  );
   return (
     <>
       <select
         aria-label={"Access to " + name}
-        value={next ?? rule.level}
-        disabled={next !== undefined}
-        onChange={async (e) => {
-          const level = e.target.value as Level;
-          set(level);
-          fail("");
-          try {
-            await api("/agents/rules/" + rule.target, "PUT", { level });
-          } catch (error) {
-            fail(message(error));
-          }
-          refresh();
-          set(undefined);
-        }}
+        aria-disabled={busy}
+        value={value}
+        onChange={(e) => change(e.target.value as Level)}
       >
         {options}
       </select>
@@ -107,7 +97,7 @@ function RuleFields({ rules }: { rules: Rule[] }) {
   const used = new Set(rules.map((r) => r.target));
   const groups = [
     ["Projects", projects],
-    ["Workspaces", workspaces.filter((w) => w.attributes.name !== "platform-bootstrap")],
+    ["Workspaces", workspaces],
   ] as const;
   return (
     <>
@@ -120,7 +110,7 @@ function RuleFields({ rules }: { rules: Rule[] }) {
           {groups.map(([label, rows]) => (
             <optgroup key={label} label={label}>
               {rows
-                .filter((row) => !used.has(row.id))
+                .filter((row) => !used.has(row.id) && row.attributes.name !== "platform-bootstrap")
                 .map((row) => (
                   <option key={row.id} value={row.id}>
                     {row.attributes.name}
@@ -166,9 +156,10 @@ function MyAgents({ data }: { data: Overview }) {
           </Action>
           <Switch
             label="My agents"
+            source={data}
             on={!data.off && !data.blocked}
             disabled={data.blocked}
-            change={toggle("/mine")}
+            save={toggle("/mine")}
           />
         </>
       }
@@ -179,6 +170,7 @@ function MyAgents({ data }: { data: Overview }) {
           const target = names.get(rule.target);
           const name = target?.name ?? rule.target;
           const inherited = rules.find((r) => r.target === target?.projectId);
+          const separate = rules.some((r) => names.get(r.target)?.projectId === rule.target);
           const limited = rank.indexOf(rule.limit) > rank.indexOf(rule.level);
           return (
             <tr key={rule.target}>
@@ -187,7 +179,7 @@ function MyAgents({ data }: { data: Overview }) {
                 <p>{target?.detail}</p>
               </td>
               <td>
-                <LevelSelect rule={rule} name={name} />
+                <LevelSelect source={data} rule={rule} name={name} />
                 {limited ? (
                   <p>{limits[rule.limit]}</p>
                 ) : (
@@ -212,8 +204,9 @@ function MyAgents({ data }: { data: Overview }) {
                       <strong>{levels[inherited.level]}</strong>
                     </p>
                   ) : (
-                    <p>Agents lose this access.</p>
+                    rule.level !== "none" && <p>Agents lose this access.</p>
                   )}
+                  {separate && <p>Workspaces with their own access keep it.</p>}
                 </Action>
               </td>
             </tr>
@@ -254,7 +247,7 @@ function Everyone() {
         {(rows) =>
           rows.map((row) => (
             <div key={row.id} className="line spread">
-              <div>
+              <div className="grow">
                 <strong>{row.email}</strong>
                 <p>{summary(row.rules) || "No access"}</p>
                 {row.blocked ? (
@@ -265,8 +258,9 @@ function Everyone() {
               </div>
               <Switch
                 label={"Agents of " + row.email}
+                source={people.data}
                 on={!row.blocked}
-                change={toggle("/people/" + row.id)}
+                save={toggle("/people/" + row.id)}
               />
             </div>
           ))
@@ -277,20 +271,22 @@ function Everyone() {
 }
 
 export function Agents() {
-  const { session } = useOrg();
+  const { session, loading, error } = useOrg();
   const { owner, orgRole } = session.principal;
   const admin = owner || orgRole === "admin";
   const result = useRead<Overview>("/agents");
   return (
     <>
       <Head title="Agents" description="Choose what AI agents may do on your behalf." />
-      <Data result={result}>
+      <Data result={loading || error ? { error } : result}>
         {(data) => (
           <>
             {admin ? (
               <Panel
                 title="Allow agents"
-                tools={<Switch label="Allow agents" on={data.enabled} change={toggle("")} />}
+                tools={
+                  <Switch label="Allow agents" source={data} on={data.enabled} save={toggle("")} />
+                }
               >
                 {null}
               </Panel>

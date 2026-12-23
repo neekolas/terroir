@@ -4,6 +4,7 @@ import { dashboard } from "../ownership";
 import { payload } from "./common";
 import { requirePermission, visibility } from "./authorization";
 import { activeUserQuery } from "./lifecycle";
+import { bootstrapName } from "../directory/input";
 
 type Rule = { target: string; level: AgentLevel };
 
@@ -21,9 +22,8 @@ async function flag(c: Ctx) {
 
 async function overview(c: Ctx) {
   const p = person(c);
-  await requirePermission(c, "read");
-  const { workspacePermissions, workspaceProjects } = await visibility(c.env, p);
-  const [settings, access, rules, sources] = await c.var.db.batch<Record<string, unknown>>([
+  const { projectIds, workspacePermissions, workspaceProjects } = await visibility(c.env, p);
+  const [settings, access, rules, sources, own] = await c.var.db.batch<Record<string, unknown>>([
     c.var.db.prepare("SELECT agents_enabled FROM organization_settings"),
     c.var.db.prepare("SELECT off,blocked FROM agent_access WHERE user_id=?").bind(p.id),
     c.var.db
@@ -35,9 +35,11 @@ async function overview(c: Ctx) {
     c.var.db.prepare(`SELECT DISTINCT e.source FROM run_triggers e
       JOIN workspaces d ON d.id=e.destination
       WHERE json_extract(d.settings,'$.autoApplyRunTrigger')=1`),
+    c.var.db.prepare("SELECT id FROM workspaces WHERE bootstrap=1"),
   ]);
-  const own = rules.results as Rule[];
-  const separate = new Set(own.map((r) => r.target));
+  for (const { id } of own.results) workspacePermissions.delete(id as string);
+  const policy = rules.results as Rule[];
+  const separate = new Set(policy.map((r) => r.target));
   const cascading = new Set(sources.results.map((r) => r.source as string));
   const reach = (target: string): [string, Set<Capability>][] =>
     [...workspacePermissions].filter(
@@ -47,13 +49,17 @@ async function overview(c: Ctx) {
     enabled: !!settings.results[0]?.agents_enabled,
     off: !!access.results[0]?.off,
     blocked: !!access.results[0]?.blocked,
-    rules: own.map(({ target, level }) => {
+    rules: policy.map(({ target, level }) => {
       const covered = reach(target);
       return {
         target,
         level,
         // What the person may do there. Their agents can never do more.
-        limit: agentLimit(covered.map(([, permitted]) => permitted)),
+        // A project rule that covers no workspace yet has nothing to compare.
+        limit:
+          !covered.length && projectIds.has(target)
+            ? "approve"
+            : agentLimit(covered.map(([, permitted]) => permitted)),
         cascades:
           level === "approve" &&
           covered.some(([id, permitted]) => permitted.has("apply") && cascading.has(id)),
@@ -72,15 +78,17 @@ async function setRule(c: Ctx) {
   const column = projectIds.has(target) ? "project_id" : "workspace_id";
   if (column === "workspace_id" && !workspaceIds.has(target))
     fail(404, "Project or workspace not found");
-  // Agents can never reach the workspace that manages Terroir itself.
+  // Agents can never reach the workspace that manages Terroir itself. The
+  // installer gives it a project of the same name.
   const saved = await c.var.db
     .prepare(`INSERT INTO agent_rules(user_id,${column},level)
       SELECT u.id,?,? FROM (${activeUserQuery}) u
-      WHERE NOT EXISTS (SELECT 1 FROM workspaces WHERE id=? AND bootstrap=1)
+      WHERE NOT EXISTS (SELECT 1 FROM ${column === "project_id" ? "projects" : "workspaces"}
+        WHERE id=? AND name=?)
       ON CONFLICT(user_id,${column}) DO UPDATE SET level=excluded.level RETURNING level`)
-    .bind(target, level as string, p.id, target)
+    .bind(target, level as string, p.id, target, bootstrapName)
     .first();
-  if (!saved) fail(422, "Agents cannot use this workspace");
+  if (!saved) fail(422, "Agents cannot manage Terroir itself");
   return c.body(null, 204);
 }
 
