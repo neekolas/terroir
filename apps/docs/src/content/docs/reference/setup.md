@@ -5,20 +5,29 @@ description: Prepare a Cloudflare account, choose a vault and understand which c
 
 ## Prepare the account
 
-Choose a Cloudflare account with Workers, Workflows, Containers, D1, R2, Secrets Store and Zero Trust enabled. You need a free hostname in a zone you administer. Avoid overlapping DNS entries, Worker routes and Access applications. Configure an Access identity provider. To enforce MFA, choose [one that reports it](#require-mfa). Confirm the first owner controls the email address and keep independent administrator access to the account.
+Choose a Cloudflare account with Workers, Workflows, Containers, D1, R2, Secrets Store and Zero Trust enabled. Configure an Access identity provider. To enforce MFA, choose [one that reports it](#require-mfa). Confirm the first owner controls the email address and keep independent administrator access to the account.
+
+## Choose a hostname
+
+- **Default** — [Set up the account's `workers.dev` subdomain](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/) before running `init`. The CLI reads it using the account ID and a temporary API token. It generates a unique hostname for the installation. No zone or DNS permissions are needed.
+- **Custom domain** — Choose an unused hostname in an active zone you administer in that account. Avoid overlapping DNS entries, Worker routes and Access applications. Run `init ./platform --hostname tf.example.org` with your hostname. This step works offline. The CLI [attaches the hostname](https://developers.cloudflare.com/api/workers/domains/methods/update/) during `install`.
+
+[Cloudflare recommends a custom domain for production](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/). On `workers.dev`, Browser Integrity Check can block some automated clients before they reach Terroir. You cannot turn it off. [Live verification of Terroir on `workers.dev` is pending](/reference/compatibility/#what-still-needs-a-live-check).
+
+Keep the chosen hostname for the life of the installation. The CLI does not switch hostnames on upgrade. Avoid renaming an account subdomain that an installation uses.
 
 ## Authorize deployment
 
-[Create a temporary API token](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/) with a short expiry and restrict it to the installation account and zone. Use the following permissions. They were enough for a [hosted installation](/reference/compatibility/#what-ran-on-cloudflare). Whether fewer would do was not tested.
+[Create a temporary API token](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/) with a short expiry and restrict it to the installation account. Add the zone permissions only for a custom domain and limit them to its zone. Both rows together were enough for a [hosted installation with a custom domain](/reference/compatibility/#what-ran-on-cloudflare).
 
 | Scope | Read | Edit |
 | --- | --- | --- |
-| Zone | Zone, DNS, Workers Routes | — |
 | Account | Access organizations, identity providers and groups | Access apps and policies, D1, Workers R2 Storage, Workers Scripts, Containers, Secrets Store |
+| Zone (custom domain only) | Zone, DNS, Workers Routes | — |
 
-[Binding a secret to a Worker requires Secrets Store Edit](https://developers.cloudflare.com/secrets-store/access-control/). The CLI [attaches the hostname to the Worker](https://developers.cloudflare.com/api/workers/domains/methods/update/). It never needs to administer your account tokens.
+[Binding a secret to a Worker requires Secrets Store Edit](https://developers.cloudflare.com/secrets-store/access-control/). The CLI never needs to administer your account tokens.
 
-Use the hidden prompt or inject `CLOUDFLARE_API_TOKEN` through a trusted environment. Check the selected account and identity provider before confirming. If several match, repeat the command with `--account` and `--idp` set to the intended IDs. Revoke the temporary token at Cloudflare after deployment, including after an interrupted deployment. Closing the shell only ends your local session.
+Use the hidden prompt or inject `CLOUDFLARE_API_TOKEN` through a trusted environment. For `workers.dev`, supply a token to both `init` and `install`. The CLI never saves it. Check the selected account and identity provider before confirming. If several match, repeat `install` with `--account` and `--idp` set to the intended IDs. Revoke the temporary token at Cloudflare after deployment, including after an interrupted deployment. Closing the shell only ends your local session.
 
 ## Require MFA
 
@@ -108,4 +117,4 @@ Use the matching release from the parent of the reviewed project. Supply a tempo
 npx @terroir-infra/cli@0.0.1 teardown-plan ./platform
 ```
 
-This produces a manual removal plan. Pause other writers, verify the resource IDs and confirm that state, audit history, receipts and keys are safely retained before removing anything. Keep Access in place until the public hostname is detached. Never delete an account's shared store. Revoke temporary credentials after inspection.
+This produces a manual removal plan. Pause other writers, verify the resource IDs and confirm that state, audit history, receipts and keys are safely retained before removing anything. Keep Access in place until you disable the installation's `workers.dev` route or detach the custom domain. Preserve the account's shared subdomain and Secrets Store. Revoke temporary credentials after inspection.

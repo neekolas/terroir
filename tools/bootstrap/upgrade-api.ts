@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { isRelease } from "../../packages/domain/src/release.ts";
-import { Halt } from "./probes.ts";
+import { Halt } from "./errors.ts";
 
 export type Operation = {
   id: string;

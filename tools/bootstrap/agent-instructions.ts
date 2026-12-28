@@ -6,15 +6,19 @@ from the owner or reviewed release lock. Run from outside the checkout.
 Pass the platform directory explicitly. Use --json for every agent command.
 Never copy secrets into chat, flags, files, or Git. Do not run Terraform locally.
 
-For a new directory run init <directory> --json --hostname HOST --org ORG
---owner EMAIL as one command with operator-supplied values. The default is
-cloudflare-only. Explain that losing the only key makes state unrecoverable.
+For a new directory run init <directory> --json --account ID --org ORG
+--owner EMAIL as one command with operator-supplied values. Have the host
+inject a temporary CLOUDFLARE_API_TOKEN to read the existing workers.dev
+subdomain. Stop if the token or subdomain is missing. For an operator-selected
+custom domain, replace --account ID with --hostname HOST to prepare offline.
+Recovery defaults to cloudflare-only. Explain that losing the only key makes
+state unrecoverable.
 If the operator requests independent recovery, use the selected --recovery
 option at init. Never fall back to the default if the vault is unavailable.
 Sign-in does not require MFA by default. Use --mfa required if the operator
 wants it and has an Access identity provider that reports MFA.
-Use init --help for other starters and vaults. If credentials are unavailable,
-return the reviewed files privately to the operator and stop before deployment.
+Use init --help for other starters and vaults. If deployment credentials are
+unavailable, return any reviewed files privately and stop before deployment.
 
 1. Read terroir.json and terroir.lock.json. Confirm the intended hostname,
    organization, owner, recovery method and release. Review the Terraform diff.

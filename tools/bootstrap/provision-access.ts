@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { accountSubdomain, workersHostname } from "./hostname.ts";
 import { Halt } from "./probes.ts";
 import { ensure } from "./upgrade-api.ts";
 import type { Installation } from "./scaffold.ts";
@@ -20,16 +21,20 @@ export function cloudId(value: string | undefined) {
 const reportsMfa = new Set(["okta", "azureAD", "oidc", "saml"]);
 export const mfaRequired = (config: Installation) => config.mfa !== "optional";
 
-export async function discover(
-  api: Cloudflare,
-  config: Installation,
-  options: { account?: string; idp?: string },
-): Promise<Cloud> {
-  const pin = config.cloud;
-  const account = options.account ?? pin?.account;
-  const idp = options.idp ?? pin?.idp;
-  if (account) cloudId(account);
-  if (idp) cloudId(idp);
+async function routing(api: Cloudflare, config: Installation, account?: string) {
+  if (config.workersDevAccount) {
+    const selected = config.workersDevAccount;
+    ensure(
+      account === undefined || account === selected,
+      "Use the workers.dev account selected during init.",
+    );
+    const subdomain = await accountSubdomain(api, selected);
+    ensure(
+      config.hostname === workersHostname(config.prefix + "-control-plane", subdomain),
+      "The account's workers.dev subdomain changed. Restore it before continuing.",
+    );
+    return { account: selected, zone: undefined };
+  }
   const labels = config.hostname.split(".");
   let zone: Zone | undefined;
   while (labels.length > 1) {
@@ -52,7 +57,20 @@ export async function discover(
     zone,
     "No active Cloudflare zone for this hostname. Check Zone Read access and the selected account.",
   );
-  const selected = cloudId(zone.account.id);
+  return { account: cloudId(zone.account.id), zone: cloudId(zone.id) };
+}
+
+export async function discover(
+  api: Cloudflare,
+  config: Installation,
+  options: { account?: string; idp?: string },
+): Promise<Cloud> {
+  const pin = config.cloud;
+  const account = options.account ?? pin?.account;
+  const idp = options.idp ?? pin?.idp;
+  if (account) cloudId(account);
+  if (idp) cloudId(idp);
+  const { account: selected, zone } = await routing(api, config, account);
   const base = "/accounts/" + selected;
   const [{ result: org }, providers, stores] = await Promise.all([
     api.call<{ auth_domain: string }>(base + "/access/organizations"),
@@ -92,7 +110,7 @@ export async function discover(
   const cloud = {
     ...pin,
     account: selected,
-    zone: cloudId(zone.id),
+    zone,
     team: org.auth_domain,
     idp: cloudId(choices[0].id),
     store: stores.length ? cloudId(stores[0].id) : undefined,
@@ -100,7 +118,7 @@ export async function discover(
   ensure(
     !pin ||
       (pin.account === selected &&
-        pin.zone === zone.id &&
+        pin.zone === zone &&
         pin.idp === cloud.idp &&
         pin.team === cloud.team &&
         (!pin.store || pin.store === cloud.store)),

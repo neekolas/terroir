@@ -17,7 +17,7 @@ State and audit history remain indefinitely. Closed-run logs and plans expire af
 
 ## 2. Generated Terraform root
 
-`init` generates the complete project offline. Keep `terroir.json`, `terroir.lock.json`, `AGENTS.md`, the provider lock, generated root and bundled modules in the protected repository. Only Terraform inputs go into the uploaded configuration. Keep operator resources in `workspaces.tf` or separate files.
+`init` reads the existing `workers.dev` subdomain for the selected account and generates the installation hostname. A custom `--hostname` keeps initialization offline. Both modes record a single hostname in the generated project. Keep `terroir.json`, `terroir.lock.json`, `AGENTS.md`, the provider lock, generated root and bundled modules in the protected repository. Only Terraform inputs go into the uploaded configuration. Keep operator resources in `workspaces.tf` or separate files.
 
 `install` uses the selected account and hostname. After deployment, the verified owner admits the first remote plan. The resulting state is already in the target workspace. Use `apply` for later changes. Reconcile interruptions against the [installation state machine](10-state-machines.md#installation-and-upgrade). Never infer resource ownership from a name.
 

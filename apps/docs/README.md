@@ -22,7 +22,7 @@ Open the loopback URL Astro prints. Search is available in the built site. Use C
 
 ## Publish the website
 
-[Publish website](../../.github/workflows/pages.yml) builds the [homepage](src/pages/index.astro) and the [manual](src/content/docs/start/install.md) from `main`. Run it from GitHub Actions or use `gh workflow run pages.yml --ref main`. Only `apps/docs/dist/` goes to [GitHub Pages](https://neekolas.github.io/terroir/). The workflow runs on request and ships no packages.
+[Publish website](../../.github/workflows/pages.yml) builds the [homepage](src/pages/index.astro) and the [manual](src/content/docs/start/install.md) from `main`. Run it from GitHub Actions or use `gh workflow run pages.yml --ref main`. Only `apps/docs/dist/` goes to [GitHub Pages](https://neekolas.github.io/terroir/). The workflow runs on request and ships no packages. Publish the release first. The site uses the newest published GitHub release, including prereleases, to pin CLI examples in its build checkout.
 
 Set the Pages source to GitHub Actions and the repository variable `TERROIR_DOCS_SITE` to `https://neekolas.github.io/terroir`. To preview the project path locally, run `TERROIR_DOCS_SITE=https://neekolas.github.io/terroir pnpm run docs` and open `/terroir/` on the preview server.
 

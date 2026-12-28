@@ -7,15 +7,16 @@ import { installRuntime, runtimeRoot } from "../release/package-runtime.ts";
 import { gatewayConfig } from "./deploy-gateway-config.ts";
 import { controlConfig } from "./deploy-config.ts";
 import { copyRunner } from "./deploy-runner.ts";
+import { isWorkersDev, workersHostname } from "./hostname.ts";
 import { privateDirectory } from "./private-directory.ts";
 import { Halt, request, workers, type Bindings } from "./probes.ts";
+import { checkWorkerIdentity, cloudflare } from "./provision-api.ts";
 import type { Release } from "./runtime.ts";
 import { digest, ensure } from "./upgrade-api.ts";
 
 const gateway = "oidc-gateway";
 const control = "control-plane";
 type Mode = "initial" | "core" | "gateway";
-type App = typeof control | typeof gateway;
 const cf = () => join(dirname(createRequire(import.meta.url).resolve("cf/package.json")), "bin/cf");
 
 // Run this copy of cf without looking for a project copy or a
@@ -61,12 +62,13 @@ function write(file: string, value: unknown) {
 export function stageWorker(
   directory: string,
   root: string,
-  app: App,
+  mode: Mode,
   env: Bindings,
   release: Release,
   image?: string,
   input?: unknown,
 ) {
+  const app = mode === "gateway" ? gateway : control;
   const cwd = join(directory, app);
   const output = join(cwd, ".cloudflare/output/v1");
   const worker = join(output, "workers/default");
@@ -95,7 +97,21 @@ export function stageWorker(
     });
   } else {
     ensure(image, "Missing managed runner image.");
-    const { containers, worker: spec } = controlConfig(env, release.version, false, image);
+    const workersDev = isWorkersDev(env.APP_ORIGIN);
+    if (workersDev)
+      ensure(
+        env.APP_ORIGIN ===
+          "https://" +
+            workersHostname(env.WORKER_NAME, new URL(env.APP_ORIGIN).hostname.split(".")[1]),
+        "The workers.dev hostname does not match the control plane.",
+      );
+    const { containers, worker: spec } = controlConfig(
+      env,
+      release.version,
+      false,
+      image,
+      mode === "core" && workersDev,
+    );
     const [runner] = containers;
     write(join(output, "containers", runner.name, "container.config.json"), runner);
     write(join(worker, "worker.config.json"), {
@@ -132,26 +148,16 @@ async function check(env: Bindings, token: string, initial: boolean) {
       info.ok &&
         metadata.success &&
         resource?.name === name &&
-        resource.subdomain?.enabled === false &&
-        resource.subdomain.previews_enabled === false &&
+        resource.subdomain?.enabled ===
+          (!initial && name === env.WORKER_NAME && isWorkersDev(env.APP_ORIGIN)) &&
+        resource.subdomain?.previews_enabled === false &&
         (!initial || resource.references?.domains?.length === 0),
       "Check existing Worker names, routes and preview settings before deploying.",
     );
-    const settings = await request(base + "scripts/" + name + "/settings", token);
-    const { success, result } = await settings.json<{
-      success: boolean;
-      result?: { bindings: { name: string; type: string; text?: string }[] };
-    }>();
-    ensure(
-      settings.ok &&
-        success &&
-        result?.bindings?.some(
-          (b) =>
-            b.type === "plain_text" &&
-            b.name === "TERROIR_INSTALL_ID" &&
-            b.text === env.TERROIR_INSTALL_ID,
-        ),
-      "Worker installation ID differs. Inspect the account before retrying.",
+    await checkWorkerIdentity(
+      cloudflare(token),
+      "/accounts/" + env.CLOUDFLARE_ACCOUNT_ID + "/workers/scripts/" + name,
+      env.TERROIR_INSTALL_ID,
     );
   }
 }
@@ -194,11 +200,11 @@ export async function deploy(
         release.runnerImage,
       );
       step = "preparing the control plane";
-      core = stageWorker(dir, root, control, env, release, image);
+      core = stageWorker(dir, root, mode, env, release, image);
     }
     if (mode !== "core") {
       step = "preparing the private gateway";
-      privateWorker = stageWorker(dir, root, gateway, env, release, undefined, manifest);
+      privateWorker = stageWorker(dir, root, "gateway", env, release, undefined, manifest);
     }
     function run(cwd: string, args: string[]) {
       execFileSync(process.execPath, [cf(), ...args], {

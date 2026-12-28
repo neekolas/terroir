@@ -3,17 +3,17 @@ title: Install with an agent
 description: Give a local or hosted agent a bounded setup task. Review the deployment and finish the first run as the owner.
 ---
 
-An agent can prepare the organization without credentials. It can also deploy to Cloudflare when its host can inject temporary credentials. **Keep owner sign-in and Terraform approval with the owner.** A cloud agent never needs access to your browser or a copy of an owner session.
+An agent can prepare and deploy Terroir on `workers.dev` when its host can inject a temporary Cloudflare API token. With a custom domain it can prepare the files offline. **Keep owner sign-in and Terraform approval with the owner.** A cloud agent never needs access to your browser or a copy of an owner session.
 
 ## Give the agent this task
 
 Replace the example values and select an exact [published release](/reference/cli/). Use a private working directory that you can retrieve after the agent exits.
 
 ```text
-Prepare Terroir using @terroir-infra/cli@0.0.1 for acme at tf.example.org.
+Prepare Terroir using @terroir-infra/cli@0.0.1 for acme on workers.dev.
 The first owner is sam@example.org. Use the workspace starter.
 Use the default Cloudflare-only recovery for this trial.
-Restrict deployment to the approved Cloudflare account ACCOUNT_ID.
+Use only the existing workers.dev subdomain of Cloudflare account ACCOUNT_ID.
 
 Run the pinned CLI's instructions command first. Use --json throughout.
 If ./platform already exists, inspect status and resume from that directory.
@@ -21,8 +21,8 @@ Otherwise initialize it. Show me the Terraform changes and the install
 dry run, including the target account, identity provider and digest.
 Wait for my approval of that digest before deploying.
 
-If the host cannot provide credentials privately, return the directory
-and tell me where to resume. Never ask for credentials in chat.
+If the host cannot provide credentials privately, stop and tell me
+where to resume. Never ask for credentials in chat.
 Stop after deployment. Give me the updated directory, the hostname,
 the recovery fingerprint and the next owner command.
 Do not approve Terraform, change account-wide settings or create CI jobs.
@@ -40,12 +40,14 @@ The generated `AGENTS.md` carries the same instructions. It stays out of Terrafo
 
 ## Prepare and review
 
-The first command requires no cloud login. Keep this directory across sessions. For an existing installation, run `status ./platform --json` instead of initializing a second root.
+Replace `ACCOUNT_ID` with the approved Cloudflare account ID. Have a trusted host inject a temporary `CLOUDFLARE_API_TOKEN` to read the [account's subdomain](/reference/setup/#choose-a-hostname). Keep the directory across sessions. For an existing installation, run `status ./platform --json` instead of initializing a second root.
 
 ```sh
 npx @terroir-infra/cli@0.0.1 init ./platform --json \
-  --hostname tf.example.org --org acme --owner sam@example.org
+  --account ACCOUNT_ID --org acme --owner sam@example.org
 ```
+
+For a custom domain, replace `--account ACCOUNT_ID` with `--hostname tf.example.org` in the `init` command. That option needs no token until `install`.
 
 The default keeps the only key in Cloudflare. Losing it makes state unrecoverable. For an independent backup, specify the [recovery method](/reference/setup/#choose-a-recovery-vault) during initialization. For example, append `--recovery infisical --vault-project PROJECT_ID --vault-env prod --vault-path /terroir`. Never switch a requested vault to Cloudflare-only if access fails.
 
@@ -57,7 +59,7 @@ Use a trusted host's secret injection to supply a temporary `CLOUDFLARE_API_TOKE
 npx @terroir-infra/cli@0.0.1 install ./platform --account ACCOUNT_ID --dry-run --json
 ```
 
-Check the account and zone, hostname, owner, Access identity provider, recovery location, release and upload list. Replace `ACCOUNT_ID` with the approved account. Use `--idp ID` if several identity providers match. For a custom Infisical host, supply the approved `INFISICAL_API_URL` on both commands. Repeat those flags on the deployment. The preview digest covers the deployment and the exact Terraform archive. Obtain approval for that digest. Never automatically copy the latest digest into a deploy command.
+Check the account, hostname, owner, Access identity provider, recovery location, release and upload list. For a custom domain, check the zone too. Use `--idp ID` if several identity providers match. For a custom Infisical host, supply the approved `INFISICAL_API_URL` on both commands. Repeat those flags on the deployment. The preview digest covers the deployment and the exact Terraform archive. Obtain approval for that digest. Never automatically copy the latest digest into a deploy command.
 
 ## Deploy and hand off
 

@@ -11,6 +11,9 @@ Check **State versions** and any associated run before retrying. A timeout or HT
 
 | Symptom | Next step |
 | --- | --- |
+| `init` cannot read the `workers.dev` subdomain | Check the account ID and temporary token. [Configure the subdomain](/reference/setup/#choose-a-hostname) in that account if it has none. |
+| The account or subdomain differs from the one used at `init` | Verify the original account and hostname in `terroir.json`. Keep the original project. Do not rename the account subdomain or edit the hostname to get past the check. |
+| Access cannot be verified after an interrupted install | Check the control plane in Workers & Pages. Disable its pending `workers.dev` route immediately if enabled. Keep the account subdomain in place. Restore the recorded Access policies and retry from the original directory. |
 | No identity provider reports MFA | Your project requires MFA. Add a provider [that counts](/reference/setup/#what-counts-as-mfa) in Cloudflare Zero Trust, or set `"mfa": "optional"` in `terroir.json`. |
 | Access says your account does not have access | Check that you signed in with the owner's email. If the project requires MFA, check that your provider [reports it](/reference/setup/#what-counts-as-mfa). |
 | The members policy does not match `mfa` | Compare `mfa` in `terroir.json` with the members policy in Access. [Correct the one that is wrong](/reference/setup/#change-the-setting-later). |
@@ -45,6 +48,7 @@ Expect `discovery 200 application/json` and `ping 204`. A redirect or HTML respo
 
 | Symptom | First check |
 | --- | --- |
+| Cloudflare error 1010 on `workers.dev` | [Browser Integrity Check](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/) can block automated requests before Terroir sees them. If you control the client, set a descriptive `User-Agent` header. |
 | The consent page names another host | Choose **Cancel**. The page shows the exact `terraform login` command it belongs to. Continue only if you ran that command. |
 | Login hangs after consent | Run the CLI and browser on the same computer. The callback uses `localhost` on one port from 10000 through 10010. For **Invalid or expired consent**, start a fresh login. |
 | HTTP 401 on the Terraform API | Check the shell’s `HOME`, `TF_CLI_CONFIG_FILE` and host-specific `TF_TOKEN_*` overrides without printing secrets. Run `terraform login` for the correct host. |

@@ -8,7 +8,9 @@ Run `pnpm run docs` after installing dependencies to open the [Astro manual](app
 
 ## Install on Cloudflare
 
-Use an exact [published CLI release](apps/docs/src/content/docs/reference/cli.md) or [install from source](apps/docs/src/content/docs/start/source.md). Choose your hostname, organization, owner and starter. Recovery defaults to Cloudflare only. Choose a vault or file at initialization for an independent key copy. Edit `platform/workspaces.tf` before deployment.
+Use an exact [published CLI release](apps/docs/src/content/docs/reference/cli.md) or [install from source](apps/docs/src/content/docs/start/source.md). By default, Terroir uses your account's [`workers.dev` subdomain](apps/docs/src/content/docs/reference/setup.md). Have your Cloudflare account ID and a temporary API token ready. To use your own domain, add `--hostname tf.example.org` to `init`.
+
+Choose your organization, owner and starter. Recovery defaults to Cloudflare only. Choose a vault or file at initialization for an independent key copy. Edit `platform/workspaces.tf` before deployment.
 
 ```sh
 npx @terroir-infra/cli@0.0.1 init ./platform

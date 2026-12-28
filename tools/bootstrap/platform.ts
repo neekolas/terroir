@@ -9,7 +9,7 @@ import { installedWorkspace, ownerConnection, runOrganization } from "./owner.ts
 import { privateParent } from "./private-directory.ts";
 import { Halt, probe, workers } from "./probes.ts";
 import { recoveryFilePath } from "./recovery-file.ts";
-import { confirm, interactive, secret, askPath } from "./prompt.ts";
+import { cloudToken, confirm, interactive, askPath } from "./prompt.ts";
 import { addAgentSignIn, deploymentBindings, provision, teardownPlan } from "./provision.ts";
 import { releaseIdentity, type Release } from "./runtime.ts";
 import {
@@ -30,19 +30,6 @@ function next(release: Release, step: string, root: string) {
   const cli =
     release.source === "checkout" ? "terroir" : "npx @terroir-infra/cli@" + release.version;
   return cli + " " + step + " '" + root.replaceAll("'", "'\\''") + "'";
-}
-
-async function cloudToken() {
-  const token = process.env.CLOUDFLARE_API_TOKEN;
-  if (token) return token;
-  if (!interactive())
-    throw new Halt(
-      "Inject a temporary CLOUDFLARE_API_TOKEN for this process. Do not pass it as an argument.",
-    );
-  console.error(
-    "Create a temporary deployment token at https://dash.cloudflare.com/profile/api-tokens",
-  );
-  return secret("Cloudflare API token");
 }
 
 function preview(
@@ -290,6 +277,11 @@ export async function platform(input: BootstrapOptions): Promise<CliStatus> {
     "Use the generated platform directory.",
   );
   const config = readInstallation(root);
+  if (config.workersDevAccount && input.account !== undefined)
+    ensure(
+      input.account === config.workersDevAccount,
+      "Use the workers.dev account selected during init.",
+    );
   ensure(
     input.recoveryFile === undefined || config.recovery === "file",
     "Only --recovery file accepts --recovery-file.",

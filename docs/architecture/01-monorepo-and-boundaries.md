@@ -66,6 +66,6 @@ Development and test mode use a loopback HTTPS origin, local key material, a loc
 
 ## Deployment ownership
 
-The [installer](../../apps/docs/src/content/docs/start/install.md) provisions storage, Access and the custom domain. It checks the installation identity, applies D1 migrations and deploys Worker code. Both Workers disable workers.dev and preview URLs. A change to the Terraform manifest requires a separate gateway deployment.
+The [installer](../../apps/docs/src/content/docs/start/install.md) provisions storage and Access, checks the installation identity, applies D1 migrations and deploys Worker code. The control plane serves one hostname. It uses the account's `workers.dev` subdomain by default and disables that route for a custom domain. The gateway has no public route. Both Workers disable preview URLs. A change to the Terraform manifest requires a separate gateway deployment.
 
 [Drain writers](../../apps/control-plane/MAINTENANCE.md) before changing either Worker or the image. Keep the same maintenance revision through verification. A running container can [keep its original image](https://developers.cloudflare.com/containers/configuration/scheduling-policy/) while a Worker update changes the API it needs to finish. Use the [release procedure](../../apps/docs/src/content/docs/operations/upgrade.md) with a separate deployment credential. Legacy bootstrap plan code can read the infrastructure token in state. Keep the deployment token out of that workspace.

@@ -19,11 +19,13 @@ Review the source and dependencies before granting deployment access. Keep the c
 
 ## Use the local CLI
 
+Follow the [same account and vault setup](/reference/setup/). By default, `init` needs your account ID and a temporary API token to read the `workers.dev` subdomain. For offline setup with a custom domain, add `--hostname tf.example.org`.
+
 ```sh
 node terroir/apps/cli/src/cli.ts init ./platform
 ```
 
-Follow the [same account and vault setup](/reference/setup/). Edit `platform/workspaces.tf` before deploying.
+Edit `platform/workspaces.tf` before deploying.
 
 ```sh
 node terroir/apps/cli/src/cli.ts install ./platform

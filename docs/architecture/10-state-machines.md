@@ -19,7 +19,7 @@ This is the implementation map. [Chapter 09](09-implementation-contracts.md) def
 | Installation transition | Required evidence |
 | --- | --- |
 | New → prepared | Nonsecret target and release lock, generated Terraform project |
-| Prepared → provisioning | Account, zone and owner reviewed, temporary deployment grant, confirmed preview |
+| Prepared → provisioning | Account, hostname, owner and any custom domain's zone reviewed, temporary deployment grant, confirmed preview |
 | Provisioning → deployed | Identified resources and vault bindings, key fingerprint, protected hostname and working machine paths |
 | Deployed → first run | Verified owner, reserved workspace, empty initial head, pinned configuration and admission record |
 | First run → verifying | Owner-approved apply, committed state, published marker, unlocked workspace |

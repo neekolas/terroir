@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { Halt } from "./probes.ts";
+import { Halt } from "./errors.ts";
 import { digest, ensure } from "./upgrade-api.ts";
 
 interface Result<T> {
@@ -25,7 +25,14 @@ export function cloudflare(token: string) {
         method,
         redirect: "manual",
         signal: AbortSignal.timeout(30_000),
-        headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+        headers: {
+          Authorization: "Bearer " + token,
+          "Content-Type": "application/json",
+          // Match cf's script API version for independent preview URL settings.
+          ...(method === "POST" && path.endsWith("/subdomain")
+            ? { "Cloudflare-Workers-Script-Api-Date": "2025-08-01" }
+            : {}),
+        },
         body: JSON.stringify(body),
       });
       status = response.status;
@@ -47,7 +54,9 @@ export function cloudflare(token: string) {
         ". " +
         (status === 403 || status === 401
           ? "Check token scope and expiry."
-          : "Check permissions and account resources before retrying."),
+          : path.endsWith("/workers/subdomain")
+            ? "Check the account ID and configure its workers.dev subdomain in Workers & Pages."
+            : "Check permissions and account resources before retrying."),
     );
   }
   async function list<T>(path: string): Promise<T[]> {
@@ -76,6 +85,20 @@ export function cloudflare(token: string) {
 }
 
 export type Cloudflare = ReturnType<typeof cloudflare>;
+
+export async function checkWorkerIdentity(api: Cloudflare, script: string, installationId: string) {
+  const { result } = await api.call<{ bindings: { name: string; type: string; text?: string }[] }>(
+    script + "/settings",
+  );
+  ensure(
+    result?.bindings?.some(
+      (b) =>
+        b.type === "plain_text" && b.name === "TERROIR_INSTALL_ID" && b.text === installationId,
+    ),
+    "Worker installation ID differs. Inspect the account before retrying.",
+  );
+}
+
 export type Journal = {
   get: (key: string) => string | undefined;
   put: (key: string, value: string) => Promise<void>;

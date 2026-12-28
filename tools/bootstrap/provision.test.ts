@@ -67,12 +67,14 @@ function visit(path: string, team: string) {
 }
 
 // A Cloudflare account with an installation from before agents.
-function installation() {
+function installation(workersDev = false) {
   const db = new DatabaseSync(":memory:");
-  const [host, uuid] = ["tf.example.org", "00000000-0000-4000-8000-000000000001"];
+  const uuid = "00000000-0000-4000-8000-000000000001";
+  const host = workersDev ? "tf-control-plane.acme.workers.dev" : "tf.example.org";
+  let subdomain = "acme";
   const [account, zone, idp, store] = [1, 2, 3, 4].map((n) => hex(n));
   // Cloudflare gives custom domains a longer ID than everything else.
-  const domain = hex(5, 40);
+  const domain = workersDev ? host : hex(5, 40);
   let attached = true;
   let visitor = (path: string) => visit(path, team);
   const team = "acme.cloudflareaccess.com";
@@ -84,7 +86,17 @@ function installation() {
     organization: "acme",
     owner: "owner@example.org",
     recovery: "cloudflare-only",
-    cloud: { account, zone, team, idp, store, db: uuid, fingerprint, deployed: true },
+    workersDevAccount: workersDev ? account : undefined,
+    cloud: {
+      account,
+      zone: workersDev ? undefined : zone,
+      team,
+      idp,
+      store,
+      db: uuid,
+      fingerprint,
+      deployed: true,
+    },
   };
   const { id, prefix, organization, owner, recovery } = config;
   const identity = [id, prefix, host, organization, owner, recovery, null, null, null];
@@ -93,7 +105,7 @@ function installation() {
   );
   const record = (key: string, value: string) =>
     db.prepare("INSERT INTO terroir_installation(key,value) VALUES(?,?)").run(key, value);
-  record("identity", digest(JSON.stringify([...identity, account, zone, team, idp])));
+  record("identity", digest(JSON.stringify([...identity, account, config.cloud!.zone, team, idp])));
   let n = 100;
   const add = (list: Item[], body: object) => {
     list.push({ ...body, id: hex(++n), aud: hex(n, 64) });
@@ -147,6 +159,23 @@ function installation() {
         return [{ success: true, results: db.prepare(sql).all(...params) }];
       },
     ],
+    ["/workers/subdomain", () => ({ subdomain })],
+    [
+      "/workers/scripts/tf-control-plane/settings",
+      () => ({ bindings: [{ name: "TERROIR_INSTALL_ID", type: "plain_text", text: id }] }),
+    ],
+    [
+      "/workers/scripts/tf-control-plane/subdomain",
+      (method, body) => {
+        if (
+          method === "POST" &&
+          body.previews_enabled === false &&
+          typeof body.enabled === "boolean"
+        )
+          attached = body.enabled;
+        return { enabled: attached, previews_enabled: false };
+      },
+    ],
     ["/zones", () => [{ name: "example.org", id: zone, account: { id: account } }]],
     ["/access/organizations", () => ({ auth_domain: team })],
     ["/access/identity_providers", () => [{ id: idp, name: "idp", type: "okta" }]],
@@ -177,9 +206,13 @@ function installation() {
       () => ({
         name,
         deployed_on: created,
-        subdomain: { enabled: false, previews_enabled: false },
+        subdomain: {
+          enabled: workersDev && name === "tf-control-plane" && attached,
+          previews_enabled: false,
+        },
         references: {
-          domains: name === "tf-control-plane" && attached ? [{ hostname: host }] : [],
+          domains:
+            !workersDev && name === "tf-control-plane" && attached ? [{ hostname: host }] : [],
         },
       }),
     ]),
@@ -187,6 +220,8 @@ function installation() {
   vi.stubGlobal("fetch", async (url: string, { method = "GET", body }: RequestInit = {}) => {
     const { hostname, pathname } = new URL(url);
     if (hostname === host) return visitor(pathname);
+    if (workersDev && (pathname.includes("/zones") || pathname.includes("/workers/domains")))
+      return new Response(null, { status: 403 });
     const answer = answers.find(([path]) => pathname.endsWith(path));
     if (!answer) throw new Error("Unexpected request " + pathname);
     const result = answer[1](method, JSON.parse(String(body ?? "{}")), pathname);
@@ -194,9 +229,10 @@ function installation() {
   });
   return {
     // Everything is deployed, but the hostname is not attached yet.
-    async expose(answer: (path: string, usual: Response) => Response) {
+    async expose(answer: (path: string, usual: Response) => Response, interrupted = false) {
       db.exec("DELETE FROM terroir_installation WHERE key='domain'");
-      attached = false;
+      attached = interrupted;
+      if (!interrupted) db.exec("DELETE FROM terroir_installation WHERE key='attaching'");
       visitor = (path) => answer(path, visit(path, team));
       const { deployed: _, ...cloud } = config.cloud!;
       const options = { dryRun: false, releaseDigest: "x", confirm: async () => {} };
@@ -207,6 +243,10 @@ function installation() {
       );
     },
     apps,
+    rename: () => {
+      subdomain = "other";
+    },
+    inventory: () => teardownPlan(config, "token"),
     agents: () => apps.filter((app) => app.domain === host + "/mcp"),
     stopAt: (key: string) => (broken = key),
     lock() {
@@ -300,4 +340,37 @@ test("the checks after a deployment notice that agents have no sign-in", async (
   expect(await check(redirect())).toEqual({ reached: false, warnings: 1 });
   const direct = Response.json({ errors: [{ status: "401" }] }, { status: 401 });
   expect(await check(direct)).toMatchObject({ reached: true });
+});
+
+test("workers.dev uses account-only access, survives propagation and refuses a renamed subdomain", async () => {
+  const a = installation(true);
+  let pending = true;
+  const result = await a.expose((path, response) => {
+    if (pending && path === "/.well-known/terraform.json") {
+      pending = false;
+      return new Response(null, { status: 404 });
+    }
+    return response;
+  });
+  expect(result).toEqual({ attached: true, error: "" });
+  expect((await a.bindings()).APP_ORIGIN).toBe("https://tf-control-plane.acme.workers.dev");
+  expect((await a.inventory()).join(" ")).toContain("Disable tf-control-plane.acme.workers.dev");
+  a.rename();
+  await expect(a.upgrade()).rejects.toThrow("subdomain changed");
+});
+
+test("unprotected workers.dev closes even after a crash between routing and verification", async () => {
+  const a = installation(true);
+  const result = await a.expose(
+    (path, response) => (path === "/" ? new Response("open") : response),
+    true,
+  );
+  expect(result.attached).toBe(false);
+  expect(result.error).toContain("Closed the new route");
+  a.apps.splice(
+    a.apps.findIndex((app) => app.name === "tf console"),
+    1,
+  );
+  const interrupted = await a.expose((_, response) => response, true);
+  expect(interrupted.error).toContain("Immediately check and disable");
 });

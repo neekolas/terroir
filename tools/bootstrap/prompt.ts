@@ -70,3 +70,16 @@ export async function askPath() {
     rl.close();
   }
 }
+
+export async function cloudToken() {
+  const token = process.env.CLOUDFLARE_API_TOKEN;
+  if (token) return token;
+  if (!interactive())
+    throw new Halt(
+      "Inject a temporary CLOUDFLARE_API_TOKEN for this process. Do not pass it as an argument.",
+    );
+  console.error(
+    "Create a temporary deployment token at https://dash.cloudflare.com/profile/api-tokens",
+  );
+  return secret("Cloudflare API token");
+}

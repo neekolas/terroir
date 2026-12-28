@@ -15,20 +15,20 @@ interface Help {
 
 const catalog = {
   init: {
-    title: "Create a shareable organization directory offline",
-    args: "<directory> [--hostname HOST --org NAME --owner EMAIL] [--starter workspace|empty|small-org] [--recovery cloudflare-only|infisical|external|file] [--vault-project ID --vault-env ENV --vault-path PATH] [--mfa required|optional]",
+    title: "Create a shareable organization directory",
+    args: "<directory> [--account ID | --hostname HOST] [--org NAME] [--owner EMAIL] [--starter workspace|empty|small-org] [--recovery cloudflare-only|infisical|external|file] [--vault-project ID --vault-env ENV --vault-path PATH] [--mfa required|optional]",
     prepare:
-      "Recovery defaults to cloudflare-only. Losing the only key makes encrypted state unrecoverable.\nFor file recovery, specify --recovery-file PATH during install.\nSign-in does not require MFA. Use --mfa required if your Access identity provider reports it.",
+      "Set up your account's workers.dev subdomain. Supply the account ID at the prompt, with --account or in CLOUDFLARE_ACCOUNT_ID.\nEnter a temporary token at the hidden prompt or set CLOUDFLARE_API_TOKEN.\nFor a custom domain, use --hostname tf.example.org instead. This works offline.\nRecovery defaults to cloudflare-only. Losing the only key makes encrypted state unrecoverable.\nFor file recovery, specify --recovery-file PATH during install.\nSign-in does not require MFA. Use --mfa required if your Access identity provider reports it.",
     effect:
-      "Creates Terraform files, release pins and agent instructions. No cloud writes or secrets.",
+      "Reads the workers.dev subdomain by default. Writes Terraform files, release pins and agent instructions locally. No cloud writes or saved credentials.",
     recover: "Edit workspaces.tf and run terroir install with the same directory.",
-    example: "init ./platform --hostname tf.example.org --org acme --owner owner@example.org",
+    example: "init ./platform --account ACCOUNT_ID --org acme --owner owner@example.org",
   },
   install: {
     title: "Deploy to Cloudflare and open the first remote plan",
     args: "<directory> [--account ID] [--idp ID] [--recovery-file PATH] [--dry-run | --confirm SHA256] [--deploy-only] [--retry RUN --reason TEXT]",
     prepare:
-      "Use a temporary Cloudflare API token. For file recovery, choose a private path outside the project. Use --dry-run --json to review a headless deployment.",
+      "Use a temporary Cloudflare API token. For workers.dev, the account must match init. For file recovery, choose a private path outside the project. Use --dry-run --json to review a headless deployment.",
     effect:
       "Confirms deployment before writes. --deploy-only stops before owner sign-in. The owner approves Terraform in the browser.",
     recover:

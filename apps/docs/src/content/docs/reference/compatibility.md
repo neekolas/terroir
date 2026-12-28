@@ -68,6 +68,7 @@ A separate test application checked what [AI agents](/workspaces/agents/) need f
 
 ## What still needs a live check
 
+- **Default hostname.** The hosted installation used a custom domain. Verify a `workers.dev` install without zone permissions, browser sign-in, WebSocket logs, stock Terraform, the TFE provider, remote runners and GitHub Actions on the generated hostname.
 - **Release and upgrade.** Verify a published npm installation, image transfer into the customer registry without Docker, the maintenance window, owner approval and resumption after an interruption against a real deployment. The hosted installation built the image locally from source.
 - **Recovery and self-management.** Verify vault recovery and a later `apply` of organization changes against a real deployment. The hosted installation used the `cloudflare-only` recovery option. Verify a sign-in with `mfa` set to `required` through a provider that reports it.
 - **AI agents.** Verify a real agent against a deployed Terroir, from the sign-in to an event and a webhook. Verify that an open Terroir tab in the same browser stays signed in, and what signing out does to a connected agent. The sign-in uses Managed OAuth, which is a beta. The [MCP server](/workspaces/agents/) itself was checked locally with the official MCP client and a synthetic sign-in.

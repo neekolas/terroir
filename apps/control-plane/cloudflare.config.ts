@@ -4,7 +4,7 @@ import { defineConfig } from "cf/config";
 import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
 
 export default defineConfig(({ mode, isPreview }) => {
-  if (isPreview) throw Error("Deployments must use an Access-protected custom domain");
+  if (isPreview) throw Error("Deployments must use an Access-protected hostname");
   const local = mode === "development" || mode === "test";
   const { worker, containers } = controlConfig(process.env, version, local);
   return {

@@ -56,7 +56,9 @@ Use these exact machine exceptions. A Bypass policy skips the interactive login 
 | `/internal/tf-credentials/*` | Bypass | Phase bearer, run ID and activation epoch |
 | `/internal/executor/*` | Bypass | Phase bearer and runner secret, with a separate bounded recovery check |
 
-Keep the default protection over every browser route. The [Worker configuration](../../tools/bootstrap/deploy-config.ts) sends every request to the Worker before static assets. That routing grants no Access exception. The router maps `/api/internal/v2/` and `/api/internal/admin/` to shared handlers. It selects the **credential type from the original URL**. A bearer cannot stand in for browser SSO, and an Access assertion cannot replace machine authorization. Mixed credentials fail authentication on those protected routes. Both Workers disable preview URLs and `workers.dev`.
+Keep the default protection over every browser route. The [Worker configuration](../../tools/bootstrap/deploy-config.ts) sends every request to the Worker before static assets. That routing grants no Access exception. The router maps `/api/internal/v2/` and `/api/internal/admin/` to shared handlers. It selects the **credential type from the original URL**. A bearer cannot stand in for browser SSO, and an Access assertion cannot replace machine authorization. Mixed credentials fail authentication on those protected routes.
+
+Use [hostname-based Access](https://developers.cloudflare.com/workers/configuration/cloudflare-access/) for either the generated `workers.dev` hostname or a custom domain. Worker-level Access rejects WebSocket upgrades. Expose only the chosen hostname and keep preview URLs off. The OIDC gateway stays private.
 
 ### 3.2 Verifying `Cf-Access-Jwt-Assertion`
 
