@@ -9,7 +9,7 @@ export function runtimeInput(file: string) {
     /^tools\/bootstrap\/deploy-(?:gateway-)?config\.ts$/,
     /^tools\/release\/runtime-version\.ts$/,
     /^infra\/bootstrap\/(?:[\w-]+\/)*(?:[\w-]+\.tf|\.terraform\.lock\.hcl|\.gitignore|\.terraformignore|installation\.auto\.tfvars\.example)$/,
-    /^apps\/docs\/public\/beret\.svg$/,
+    /^apps\/docs\/public\/(?:beret|mark)\.svg$/,
     /^apps\/control-plane\/migrations\/[\w-]+\.sql$/,
     /^apps\/(?:control-plane|oidc-gateway|web)\/(?:package\.json|tsconfig\.json|index\.html|vite\.config\.ts|cloudflare\.config\.ts|build\.ts)$/,
     /^packages\/[\w-]+\/package\.json$/,

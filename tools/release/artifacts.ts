@@ -34,7 +34,14 @@ for (const dir of [...directories, "apps/cli"]) {
     execFileSync("tar", ["-xOzf", path, "package/package.json"], { encoding: "utf8" }),
   );
   assert.equal(packed.license, "MIT");
-  assert(contents.includes("package/LICENSE"), "Missing license in " + file);
+  // The docs package ships the site's copy. Its font licenses can suppress
+  // pnpm's automatic inclusion of the workspace license.
+  const license = dir === "apps/docs" ? "package/dist/mit.txt" : "package/LICENSE";
+  assert.deepEqual(
+    execFileSync("tar", ["-xOzf", path, license]),
+    readFileSync("LICENSE"),
+    "Incorrect license in " + file,
+  );
   assert.equal(packed.name, name);
   assert.equal(packed.version, version);
   assert(!packages.has(name));

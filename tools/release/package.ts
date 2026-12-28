@@ -55,6 +55,7 @@ for (const name of [
   "tools/lane.ts",
   "tools/local.ts",
   "apps/docs/public/beret.svg",
+  "apps/docs/public/mark.svg",
   "infra/bootstrap/.terraform.lock.hcl",
 ]) {
   if (!entries.has(name)) throw new Error("Missing deployment input from the Git index: " + name);
