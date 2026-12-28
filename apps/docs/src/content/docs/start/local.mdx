@@ -14,11 +14,10 @@ The local runner executes Terraform and providers directly on your computer. Kee
 
 ## 1. Start the service
 
-From a trusted [Terroir checkout](https://github.com/neekolas/terroir), use Node 24.22.1, pnpm 10.33.4, Terraform 1.17.3 and [mkcert](https://github.com/FiloSottile/mkcert) with its local certificate authority already trusted. Keep this terminal open.
+Use Node.js @@NODE@@ or later, pnpm @@PNPM@@, Terraform @@TERRAFORM@@ and [mkcert](https://github.com/FiloSottile/mkcert) with its local certificate authority already trusted. Once this release is on npm, run the following command in a terminal and leave it open.
 
 ```sh
-pnpm install --frozen-lockfile
-pnpm dev
+npx @@CLI@@ local
 ```
 
 Open the temporary owner link in your browser. Note the port after `127.0.0.1` in **that link**. The service chooses free ports at startup. If the browser rejects the certificate, check your local mkcert setup before continuing.
@@ -27,7 +26,7 @@ Open the temporary owner link in your browser. Note the port after `127.0.0.1` i
 
 In **Workspaces**, choose **New workspace**. Name it `hello`. Pick **Default Project**, use remote execution and leave the working directory empty.
 
-In a second terminal, open a new, empty directory outside the checkout. Save the following file and replace `PORT` with the port you noted above. The built-in `terraform_data` resource stores a string without calling a cloud provider.
+In a second terminal, open a new, empty directory. Save the following file and replace `PORT` with the port you noted above. The built-in `terraform_data` resource stores a string without calling a cloud provider.
 
 <Code code={demo} lang="hcl" title="main.tf" />
 

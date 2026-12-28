@@ -1,81 +1,60 @@
 ---
-title: Install with an agent
-description: Give a local or hosted agent a bounded setup task. Review the deployment and finish the first run as the owner.
+title: Agent setup and owner handoff
+description: Prepare an installation, review the deployment digest and transfer the project to the owner.
 ---
 
-An agent can prepare and deploy Terroir on `workers.dev` when its host can inject a temporary Cloudflare API token. With a custom domain it can prepare the files offline. **Keep owner sign-in and Terraform approval with the owner.** A cloud agent never needs access to your browser or a copy of an owner session.
-
-## Give the agent this task
-
-Replace the example values and select an exact [published release](/reference/cli/). Use a private working directory that you can retrieve after the agent exits.
-
-```text
-Prepare Terroir using @terroir-infra/cli@0.0.1 for acme on workers.dev.
-The first owner is sam@example.org. Use the workspace starter.
-Use the default Cloudflare-only recovery for this trial.
-Use only the existing workers.dev subdomain of Cloudflare account ACCOUNT_ID.
-
-Run the pinned CLI's instructions command first. Use --json throughout.
-If ./platform already exists, inspect status and resume from that directory.
-Otherwise initialize it. Show me the Terraform changes and the install
-dry run, including the target account, identity provider and digest.
-Wait for my approval of that digest before deploying.
-
-If the host cannot provide credentials privately, stop and tell me
-where to resume. Never ask for credentials in chat.
-Stop after deployment. Give me the updated directory, the hostname,
-the recovery fingerprint and the next owner command.
-Do not approve Terraform, change account-wide settings or create CI jobs.
-```
-
-## Pick a trusted CLI
-
-Run from a trusted directory outside the customer repository. Use a clean Node.js environment and the intended npm registry. The exact version chooses the publisher's software. The CLI checks the bundled files against its release hashes. If you require a checksum before executing any package code, use the [download instructions](/reference/cli/#check-a-download) first. A modified checkout can also change its own instructions. Compare against the pinned CLI and the operator's task.
+Start with the [copyable setup request](/start/install/#copy-to-your-agent). Choose a [private platform repository](/reference/repository/) and agree on its maintainers. Ask the operator to [sign in with the Cloudflare CLI](https://developers.cloudflare.com/cf/get-started/) for account discovery if needed. The installer separately requires a temporary API token. **Keep owner sign-in and Terraform approval with the owner.**
 
 ```sh
-npx @terroir-infra/cli@0.0.1 instructions --json
+npx @@CLI@@ instructions --json
 ```
 
-The generated `AGENTS.md` carries the same instructions. It stays out of Terraform uploads.
+The generated `AGENTS.md` contains these instructions. It stays out of Terraform uploads.
 
 ## Prepare and review
 
-Replace `ACCOUNT_ID` with the approved Cloudflare account ID. Have a trusted host inject a temporary `CLOUDFLARE_API_TOKEN` to read the [account's subdomain](/reference/setup/#choose-a-hostname). Keep the directory across sessions. For an existing installation, run `status ./platform --json` instead of initializing a second root.
+For an existing installation, run `status ./plans/terroir --json` and resume with the same directory. For a **new** installation, [Cloudflare Zero Trust](/start/login/) is a hard requirement. Confirm the account ID with the operator. Before `init`, inject a temporary `CLOUDFLARE_API_TOKEN` with Access organization and identity provider read permission on the trusted host.
 
 ```sh
-npx @terroir-infra/cli@0.0.1 init ./platform --json \
-  --account ACCOUNT_ID --org acme --owner sam@example.org
+npx @@CLI@@ check-login --account "$CLOUDFLARE_ACCOUNT_ID" --json
 ```
 
-For a custom domain, replace `--account ACCOUNT_ID` with `--hostname tf.example.org` in the `init` command. That option needs no token until `install`.
+If you know the provider ID, include `--idp "$IDP_ID"` in the check. If several providers match, confirm the choice with the operator and repeat the check with that flag. Require exit 0 and `phase: "login-configured"`. Confirm `login.account`, `login.team`, `login.type` and `login.idp` with the operator. Ask the owner to [test the provider](/start/login/#test-the-owner-and-continue). Stop on missing credentials, an unclear result or a failed test. Leave MFA settings unchanged. The operator decides how to enforce MFA.
 
-The default keeps the only key in Cloudflare. Losing it makes state unrecoverable. For an independent backup, specify the [recovery method](/reference/setup/#choose-a-recovery-vault) during initialization. For example, append `--recovery infisical --vault-project PROJECT_ID --vault-env prod --vault-path /terroir`. Never switch a requested vault to Cloudflare-only if access fails.
-
-Edit [the organization's Terraform](/start/organization/). Review all uploaded HCL, provider pins and modules. Terraform can execute provider code during planning. Never put credentials in the files.
-
-Use a trusted host's secret injection to supply a temporary `CLOUDFLARE_API_TOKEN` to the deployment commands. See [account preparation](/reference/setup/). A process that can read the token can use its privileges. If you cannot trust the agent host with those privileges, run the remaining commands on your own machine.
+Use the confirmed `login.idp` as `IDP_ID`. Have the host inject a temporary API token with permission to read the account’s existing [`workers.dev` subdomain](/reference/setup/#choose-a-hostname). For offline initialization with a custom domain, replace `--account "$CLOUDFLARE_ACCOUNT_ID"` with `--hostname tf.example.org` in the `init` command. Keep the generated directory across sessions.
 
 ```sh
-npx @terroir-infra/cli@0.0.1 install ./platform --account ACCOUNT_ID --dry-run --json
+npx @@CLI@@ init ./plans/terroir --json \
+  --account "$CLOUDFLARE_ACCOUNT_ID" --org acme --owner sam@example.org --idp "$IDP_ID" --recovery file
 ```
 
-Check the account, hostname, owner, Access identity provider, recovery location, release and upload list. For a custom domain, check the zone too. Use `--idp ID` if several identity providers match. For a custom Infisical host, supply the approved `INFISICAL_API_URL` on both commands. Repeat those flags on the deployment. The preview digest covers the deployment and the exact Terraform archive. Obtain approval for that digest. Never automatically copy the latest digest into a deploy command.
+Use `mkdir -p -m 700 ~/.terroir` on the owner’s encrypted machine. If the host is ephemeral, hand off the files before deployment. For an independent backup, specify the [recovery method](/reference/setup/#choose-a-recovery-vault) during initialization. For example, replace `--recovery file` with `--recovery infisical --vault-project PROJECT_ID --vault-env prod --vault-path /terroir`. Never switch a requested vault to Cloudflare-only if access fails.
+
+Prepare [GitHub trust and the workflow](/start/github/) for the first plan. Edit [the organization's Terraform](/start/organization/). Review all uploaded HCL, provider pins and modules. Terraform can execute provider code during planning. Never put credentials in the files.
+
+Use the host’s secret injection to supply a temporary `CLOUDFLARE_API_TOKEN` to the deployment commands. See [account preparation](/reference/setup/). A process that can read the token can use its privileges. If you cannot trust the agent host with those privileges, run the remaining commands on your own machine.
+
+```sh
+npx @@CLI@@ install ./plans/terroir --account "$CLOUDFLARE_ACCOUNT_ID" --recovery-dir ~/.terroir --dry-run --json
+```
+
+Check the account, hostname, owner, Access identity provider, recovery location, release and upload list. For a custom domain, check the zone too. The installer reuses the provider pinned during initialization. For a custom Infisical host, supply the approved `INFISICAL_API_URL` on both commands. Repeat those flags on the deployment. The preview digest covers the deployment and the exact Terraform archive. Obtain approval for that digest. Never automatically copy the latest digest into a deploy command.
 
 ## Deploy and hand off
 
-Use file recovery only when the operator explicitly requests it and controls durable private storage on the host. Pass the operator-selected `--recovery-file PATH` to preview and deployment. Never include this file in an agent handoff. On an ephemeral host, stop after initialization and let the operator deploy on a trusted machine.
+Pass the same folder for preview and deployment. Keep the key out of the handoff. Omit `--recovery-dir` for other vaults.
 
 For Infisical, inject `INFISICAL_TOKEN` for this step. For a custom vault, use a trusted helper installed on the agent host. Keep all tokens out of prompts, arguments, logs and artifacts.
 
 ```sh
-npx @terroir-infra/cli@0.0.1 install ./platform --account ACCOUNT_ID --json \
+npx @@CLI@@ install ./plans/terroir --account "$CLOUDFLARE_ACCOUNT_ID" --recovery-dir ~/.terroir --json \
   --confirm REVIEWED_SHA256 --deploy-only
 ```
 
-Preserve the **updated** directory, including hidden files. The installer records the resolved account and public recovery fingerprint in `terroir.json`. Transfer the reviewed files privately. Revoke the temporary deployment and vault credentials. On a machine with a browser, the owner runs the following command from the parent of that directory.
+Preserve the **updated** directory, including hidden files. The installer records the resolved account and public recovery fingerprint in `terroir.json`. Transfer the reviewed files privately. Revoke the temporary deployment and vault credentials. On a machine with a browser, the owner runs the following command from the repository root.
 
 ```sh
-npx @terroir-infra/cli@0.0.1 install ./platform
+npx @@CLI@@ install ./plans/terroir
 ```
 
 Sign in through Access and approve the exact plan. The CLI checks publication and a second plan. A verified installation reports `managed`. A deployment alone reports `deployed`.

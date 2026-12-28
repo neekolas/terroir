@@ -46,6 +46,10 @@ export function cloudflare(token: string) {
     } catch {
       /* Non-JSON and interrupted responses leave writes uncertain. */
     }
+    if (status === 404 && path.endsWith("/access/organizations"))
+      throw new Halt(
+        "Zero Trust organization not found. Confirm the account and permissions before configuring login.",
+      );
     throw new Halt(
       "Cloudflare " +
         action +

@@ -57,7 +57,7 @@ Confirm discovery and ping succeed, an invalid bearer gets HTTP 401 and anonymou
 
 ## Configure the organization and revoke setup access
 
-Review `$platform.private/org.tf`. Leave it in place for the installer. To include the [small organization example](/start/organization/), replace the default `$platform/workspaces.tf` with the example now. Leave automated trust off through the initial state transfer.
+Review `$platform.private/org.tf`. Leave it in place for the installer. To include the [workspace example](/start/organization/), replace the default `$platform/workspaces.tf` with the example now. Leave automated trust off through the initial state transfer.
 
 ```sh
 "$legacy_cli" org "$platform"

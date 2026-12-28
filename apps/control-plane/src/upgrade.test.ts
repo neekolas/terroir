@@ -168,7 +168,7 @@ test("only the pinned owner run can manage an empty installation and verificatio
     }
     const owner = await token("u");
     const member = await token("v");
-    const installationId = "test-install";
+    const installationId = "a".repeat(32);
     const seed = Buffer.alloc(32, 1).toString("base64");
     const fingerprint = sha256Hex(publicKeyForSeed(seed));
     const configDigest = "a".repeat(64);
@@ -240,6 +240,7 @@ test("only the pinned owner run can manage an empty installation and verificatio
     const reserved = await post("prepare");
     expect(await post("prepare")).toEqual(reserved);
     const workspaceId = reserved.workspaceId;
+    expect(workspaceId).toMatch(/^ws-[1-9A-HJ-NP-Za-km-z]{16}$/);
     const configurationId = "cv-0123456789abcdef-" + workspaceId;
     cv = {
       [configurationId]: {

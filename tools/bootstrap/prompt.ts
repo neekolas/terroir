@@ -11,9 +11,10 @@ export async function secret(prompt: string): Promise<string> {
     );
   const input = process.stdin;
   const wasRaw = input.isRaw;
-  process.stderr.write(prompt + " (hidden) ");
+  // A terminal helper may paste the token as soon as it sees the prompt.
   input.setRawMode(true);
   try {
+    process.stderr.write(prompt + " (hidden) ");
     const value = await new Promise<string>((resolve, reject) => {
       let line = "";
       function finish(ok: boolean) {
@@ -63,7 +64,7 @@ export async function askPath() {
   try {
     return (
       await rl.question(
-        "Where should the plaintext recovery key be saved? Enter a file path outside the platform directory. ",
+        "Where should the plaintext recovery key be saved? Enter an existing private folder outside the platform directory. ",
       )
     ).trim();
   } finally {
@@ -71,15 +72,17 @@ export async function askPath() {
   }
 }
 
-export async function cloudToken() {
+export async function cloudToken(readOnly = false, unattended = false) {
   const token = process.env.CLOUDFLARE_API_TOKEN;
   if (token) return token;
-  if (!interactive())
+  if (unattended || !interactive())
     throw new Halt(
       "Inject a temporary CLOUDFLARE_API_TOKEN for this process. Do not pass it as an argument.",
     );
   console.error(
-    "Create a temporary deployment token at https://dash.cloudflare.com/profile/api-tokens",
+    readOnly
+      ? "Use a temporary API token with Zero Trust organization and identity provider read access."
+      : "Create a temporary deployment token at https://dash.cloudflare.com/profile/api-tokens",
   );
   return secret("Cloudflare API token");
 }

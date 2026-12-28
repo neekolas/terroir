@@ -11,7 +11,7 @@ export interface BootstrapOptions {
   flags?: Record<string, string | undefined>;
   confirm?: string;
   deployOnly?: boolean;
-  recoveryFile?: string;
+  recoveryDir?: string;
   reason?: string;
   account?: string;
   idp?: string;
@@ -31,6 +31,12 @@ export interface CliStatus {
   files?: string[];
   url?: string;
   instructions?: string;
+  login?: {
+    account: string;
+    team: string;
+    idp: string;
+    type: string;
+  };
   configurationDigest?: string;
   digest?: string;
   fingerprint?: string;

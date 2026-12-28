@@ -5,12 +5,14 @@ description: Prepare a Cloudflare account, choose a vault and understand which c
 
 ## Prepare the account
 
-Choose a Cloudflare account with Workers, Workflows, Containers, D1, R2, Secrets Store and Zero Trust enabled. Configure an Access identity provider. To enforce MFA, choose [one that reports it](#require-mfa). Confirm the first owner controls the email address and keep independent administrator access to the account.
+Prefer a [dedicated Cloudflare account](/start/why/#keep-terroir-in-a-separate-account) for the service. Choose an account with Workers, Workflows, Containers, D1, R2 and Secrets Store enabled.
+
+**Cloudflare Zero Trust is required.** [Configure login](/start/login/), check the team and test the owner's provider before running `init`. Confirm the first owner controls the email address and keep independent administrator access to the account.
 
 ## Choose a hostname
 
 - **Default** — [Set up the account's `workers.dev` subdomain](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/) before running `init`. The CLI reads it using the account ID and a temporary API token. It generates a unique hostname for the installation. No zone or DNS permissions are needed.
-- **Custom domain** — Choose an unused hostname in an active zone you administer in that account. Avoid overlapping DNS entries, Worker routes and Access applications. Run `init ./platform --hostname tf.example.org` with your hostname. This step works offline. The CLI [attaches the hostname](https://developers.cloudflare.com/api/workers/domains/methods/update/) during `install`.
+- **Custom domain** — Choose an unused hostname in an active zone you administer in that account. Avoid overlapping DNS entries, Worker routes and Access applications. Run `init ./plans/terroir --hostname tf.example.org` with your hostname. This step works offline. The CLI [attaches the hostname](https://developers.cloudflare.com/api/workers/domains/methods/update/) during `install`.
 
 [Cloudflare recommends a custom domain for production](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/). On `workers.dev`, Browser Integrity Check can block some automated clients before they reach Terroir. You cannot turn it off. [Live verification of Terroir on `workers.dev` is pending](/reference/compatibility/#what-still-needs-a-live-check).
 
@@ -27,16 +29,16 @@ Keep the chosen hostname for the life of the installation. The CLI does not swit
 
 [Binding a secret to a Worker requires Secrets Store Edit](https://developers.cloudflare.com/secrets-store/access-control/). The CLI never needs to administer your account tokens.
 
-Use the hidden prompt or inject `CLOUDFLARE_API_TOKEN` through a trusted environment. For `workers.dev`, supply a token to both `init` and `install`. The CLI never saves it. Check the selected account and identity provider before confirming. If several match, repeat `install` with `--account` and `--idp` set to the intended IDs. Revoke the temporary token at Cloudflare after deployment, including after an interrupted deployment. Closing the shell only ends your local session.
+Use the hidden prompt or inject `CLOUDFLARE_API_TOKEN` through a trusted environment. For `workers.dev`, supply a token to both `init` and `install`. The CLI never saves it. Check the selected account and identity provider before confirming. The account must match the one used for `workers.dev` at initialization. If you omitted `--idp` at initialization, you can select the provider with `install --idp ID`. Revoke the temporary token at Cloudflare after deployment, including after an interrupted deployment. Closing the shell only ends your local session.
 
 ## Require MFA
 
-New projects set `"mfa": "optional"` in `terroir.json`. Access then admits the owner through any identity provider you configured, and it is up to that provider whether it asks for a second factor. **With emailed codes, anyone who can read the owner's email can sign in** and reach your state and secrets. The installer uses emailed codes only if the account has no other provider or you select them with `--idp ID`.
+New projects set `"mfa": "optional"` in `terroir.json`. Access then admits the owner through the selected identity provider, and it is up to that provider whether it asks for a second factor. **With emailed codes, anyone who can read the owner's email can sign in** and reach your state and secrets. The installer uses emailed codes only if the account has no other provider or you select them with `--idp ID`.
 
 To admit only sign-ins with MFA, choose `required` when you create the project, or change the line before you run `install`.
 
 ```sh
-npx @terroir-infra/cli@0.0.1 init ./platform --mfa required
+npx @@CLI@@ init ./plans/terroir --mfa required
 ```
 
 ### What counts as MFA
@@ -57,7 +59,7 @@ The second factor itself can be an authenticator app, a security key or anything
 
 ### Ask for a second factor with any provider
 
-Access can also [ask for a second factor itself](https://developers.cloudflare.com/cloudflare-one/access-controls/access-settings/independent-mfa/), whichever provider you use. It accepts authenticator apps, security keys and biometrics. Keep `"mfa": "optional"` and turn it on for the account in Zero Trust. We have not tested this with Terroir yet.
+Access can also [ask for a second factor itself](https://developers.cloudflare.com/cloudflare-one/access-controls/access-settings/independent-mfa/), whichever provider you use. It accepts authenticator apps, security keys and biometrics. Keep `"mfa": "optional"` and have the administrator review this option for the Terroir application. We have not tested this with Terroir yet.
 
 ### Change the setting later
 
@@ -95,13 +97,14 @@ On read, return exit code 3 only for an absent key. Other nonzero results stop s
 Choose `file` to save the **plaintext recovery key** to a location you control. Use encrypted storage outside the project, preferably on a separate device. Limit access to recovery administrators. Keep a protected backup separate from the state bucket credentials.
 
 ```sh
-npx @terroir-infra/cli@0.0.1 init ./platform --recovery file
-npx @terroir-infra/cli@0.0.1 install ./platform --recovery-file /protected/acme.key
+mkdir -p -m 700 ~/.terroir
+npx @@CLI@@ init ./plans/terroir --account "$CLOUDFLARE_ACCOUNT_ID" --org acme --owner sam@example.org --idp "$IDP_ID" --recovery file
+npx @@CLI@@ install ./plans/terroir --recovery-dir ~/.terroir
 ```
 
-Replace the example path with an unused filename in an existing directory that other users cannot write to. You can also enter the path at the install prompt. The CLI creates a private file (mode `0600`), reads it back and verifies the fingerprint before uploading the runtime key. It never overwrites a file. Only the recovery choice and public fingerprint go into the project. Record the location separately.
+Choose an existing folder outside the project that other users cannot write to. The CLI generates `<bootstrap-workspace-id>.key`, creates it with mode `0600` and verifies its fingerprint before uploading the runtime key. It never overwrites an existing file. The key covers the whole installation. The folder stays local.
 
-Use the same path for preview and deployment. If interrupted, resume with the original file. Normal operation and upgrades do not require the file. For [offline recovery](/operations/backup/#recover-offline-from-r2), pass `--recovery-file PATH` to `pull-state` with the protected copy on the recovery machine.
+Use the same folder for preview, deployment and retries. Ordinary runs and upgrades need no key file. For [offline recovery](/operations/backup/#recover-offline-from-r2), pass `--recovery-dir DIR` to `pull-state` and preserve the generated filename, even when recovering another workspace. For installations made by a CLI that accepted an explicit filename, use the original CLI and original file for recovery.
 
 ## What stays on the machine
 
@@ -111,10 +114,10 @@ To inspect the published bytes, see [release checks](/reference/cli/#check-a-dow
 
 ## Retire an installation
 
-Use the matching release from the parent of the reviewed project. Supply a temporary Cloudflare token to inspect the inventory.
+Use the matching release from the repository root. Supply a temporary Cloudflare token to inspect the inventory.
 
 ```sh
-npx @terroir-infra/cli@0.0.1 teardown-plan ./platform
+npx @@CLI@@ teardown-plan ./plans/terroir
 ```
 
 This produces a manual removal plan. Pause other writers, verify the resource IDs and confirm that state, audit history, receipts and keys are safely retained before removing anything. Keep Access in place until you disable the installation's `workers.dev` route or detach the custom domain. Preserve the account's shared subdomain and Secrets Store. Revoke temporary credentials after inspection.

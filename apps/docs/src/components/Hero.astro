@@ -11,6 +11,7 @@ import ShieldCheck from "@lucide/astro/icons/shield-check";
 import SquareTerminal from "@lucide/astro/icons/square-terminal";
 import Terminal from "@lucide/astro/icons/terminal";
 import Workflow from "@lucide/astro/icons/workflow";
+const versions = __DOC_VERSIONS__;
 import { sections } from "../navigation";
 import Contours from "./Contours.astro";
 
@@ -32,7 +33,7 @@ terraform plan`;
   <div class="intro-text">
     <a class="version" href={base + "/reference/compatibility/"}>
       <span>Release candidate</span>
-      Terraform 1.17.3
+      Terroir {versions.RELEASE} · Terraform {versions.TERRAFORM}
       <ChevronRight size={14} aria-hidden="true" />
     </a>
     <h1 id="_top">
@@ -40,14 +41,14 @@ terraform plan`;
       on Cloudflare<span>.</span>
     </h1>
     <p>
-      Keep state in your own account, run plans remotely and review changes with your team. Use the
-      Terraform CLI you already have.
+      Deploy from GitHub Actions with OIDC. Use temporary AWS and Google Cloud credentials and keep
+      state in your own Cloudflare account. <a href={base + "/start/why/"}>Why Terroir</a>
     </p>
     <div class="actions">
-      <a href={base + "/start/local/"}>
-        Try it locally <ArrowRight size={16} aria-hidden="true" />
+      <a href={base + "/start/install/"}>
+        Install on Cloudflare <ArrowRight size={16} aria-hidden="true" />
       </a>
-      <a href={base + "/start/install/"}>Install Terroir</a>
+      <a href={base + "/start/local/"}>Try it locally</a>
     </div>
   </div>
   <div class="sample">

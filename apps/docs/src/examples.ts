@@ -1,6 +1,5 @@
 import readme from "../../../README.md?raw";
 import organization from "../../../tools/bootstrap/scaffold-template.ts?raw";
-import workspaceDefaults from "../../../infra/examples/small-org.tf.example?raw";
 
 // Fail the docs build if a section boundary disappears.
 function excerpt(text: string, start: string, end: string) {
@@ -17,7 +16,6 @@ export const installedOrg = excerpt(
   "import {\n  to = tfe_organization",
   "# Terroir owns",
 );
-export const bootstrapRule = excerpt(workspaceDefaults, "bootstrap_github =", "\n\n").replace(
-  /^  /gm,
-  "",
-);
+export const bootstrapRule = excerpt(organization, "bootstrap_github =", "\n\n")
+  .replace(/^  /gm, "")
+  .replace(/^  # /gm, "  ");

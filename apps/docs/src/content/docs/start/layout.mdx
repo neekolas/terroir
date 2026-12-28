@@ -1,0 +1,109 @@
+---
+title: Project layout
+description: Keep the platform and service Terraform roots in one repository and deploy each with its own GitHub Actions workflow.
+---
+
+Keep one Terraform root per workspace under `plans/`. The platform root, `plans/terroir`, defines the organization, workspaces, permissions and GitHub trust. The service roots define the resources those workspaces deploy.
+
+```text
+acme/platform/
+├── .github/
+│   ├── CODEOWNERS
+│   └── workflows/
+│       ├── platform.yml
+│       ├── api.yml
+│       └── worker.yml
+└── plans/
+    ├── terroir/
+    │   ├── backend.tf
+    │   ├── modules/
+    │   ├── org.tf
+    │   ├── terroir.json
+    │   ├── terroir.lock.json
+    │   └── workspaces.tf
+    ├── api/
+    │   └── main.tf
+    └── worker/
+        └── main.tf
+```
+
+| Changed directory | Workflow | Workspace |
+| --- | --- | --- |
+| `plans/terroir/` | [platform.yml](/start/github/) | `platform-bootstrap` |
+| `plans/api/` | `api.yml` | `api-dev` |
+| `plans/worker/` | `worker.yml` | `worker-dev` |
+
+A merge changing both services starts two jobs with separate state, plans and approvals. If a service depends on a new workspace or grant, merge the platform change first. Have the owner approve it before merging the service.
+
+## Connect each workspace
+
+In `plans/terroir/workspaces.tf`, edit the generated `api_dev` module and add a second module for the worker. Replace the repository slug and both [numeric IDs](/start/github/#configure-trust-during-installation). Each rule names exactly one workflow.
+
+```hcl
+locals {
+  service_push = {
+    repository          = "acme/platform"
+    repository_id       = "12345"
+    repository_owner_id = "67890"
+    events              = ["push"]
+    ref                 = "refs/heads/main"
+    environment         = "production"
+    permission          = "queue"
+  }
+}
+
+module "api_dev" {
+  source      = "./modules/terroir-workspace"
+  project     = tfe_project.apps
+  name        = "api-dev"
+  github_oidc = { main = merge(local.service_push, { workflow = "api.yml" }) }
+}
+
+module "worker_dev" {
+  source      = "./modules/terroir-workspace"
+  project     = tfe_project.apps
+  name        = "worker-dev"
+  github_oidc = { main = merge(local.service_push, { workflow = "worker.yml" }) }
+}
+```
+
+## Deploy the API
+
+Save the workflow below in `.github/workflows/api.yml`. Replace the hostname and organization. The action uploads the committed files under `plans/api`. Leave the workspace’s working directory empty because the uploaded files already start at the Terraform root.
+
+```yaml
+name: API
+on:
+  push:
+    branches: [main]
+    paths:
+      - "plans/api/**"
+      - ".github/workflows/api.yml"
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  propose:
+    if: github.ref == 'refs/heads/main' && github.ref_protected
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: neekolas/terroir/actions/terroir-run@@@ACTION@@
+        with:
+          hostname: tf.example.org
+          organization: acme
+          workspace: api-dev
+          working-directory: plans/api
+          mode: apply
+          auto-approve: "false"
+```
+
+Create `.github/workflows/worker.yml` from the same file. Change the name to `Worker`, both path filters to `plans/worker/**` and `.github/workflows/worker.yml`, the workspace to `worker-dev` and the action’s working directory to `plans/worker`.
+
+Path filters decide when jobs run. Protect all Terraform, workflow and ownership files with [repository rules](/reference/repository/). If a service needs shared modules outside its directory, [upload the repository root](/runs/github/#run-the-job), set the workspace directory to the service path and include shared module changes in its filters.

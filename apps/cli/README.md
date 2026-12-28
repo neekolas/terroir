@@ -11,20 +11,24 @@ pnpm dlx @terroir-infra/cli@0.0.1 help upgrade
 
 ## First installation
 
-[Prepare your Cloudflare account and vault](https://github.com/neekolas/terroir/blob/main/apps/docs/src/content/docs/reference/setup.md). By default, `init` uses your account ID and a temporary API token to read your existing `workers.dev` subdomain. To use a custom domain, add `--hostname tf.example.org` to `init`. That option works offline. Both choices need a token for `install`.
+[Prepare your Cloudflare account and vault](https://github.com/neekolas/terroir/blob/main/apps/docs/src/content/docs/reference/setup.md). By default, `init` uses your account ID and a temporary API token to read your existing `workers.dev` subdomain. To use a custom domain, replace `--account "$CLOUDFLARE_ACCOUNT_ID"` with `--hostname tf.example.org` in the `init` command. That option works offline. Both choices need a token for `install`.
 
-Choose an unused path. Edit `workspaces.tf` between the commands or keep the generated starter.
+Choose an unused path. Edit `workspaces.tf` between the commands or keep the generated starter. Use a private folder on encrypted storage for the plaintext recovery key.
+
+**Cloudflare Zero Trust is required.** [Configure login](https://github.com/neekolas/terroir/blob/main/apps/docs/src/content/docs/start/login.md), set the account and provider IDs, and test the owner's login before initialization.
 
 ```sh
-npx @terroir-infra/cli@0.0.1 init ./platform
-npx @terroir-infra/cli@0.0.1 install ./platform
+npx @terroir-infra/cli@0.0.1 check-login --account "$CLOUDFLARE_ACCOUNT_ID" --idp "$IDP_ID"
+mkdir -p -m 700 ~/.terroir
+npx @terroir-infra/cli@0.0.1 init ./plans/terroir --account "$CLOUDFLARE_ACCOUNT_ID" --org acme --owner sam@example.org --idp "$IDP_ID" --recovery file
+npx @terroir-infra/cli@0.0.1 install ./plans/terroir --account "$CLOUDFLARE_ACCOUNT_ID" --recovery-dir ~/.terroir
 ```
 
-Review the deployment and approve the first remote plan as the organization owner. Commit the reviewed project to a private repository. Run `apply ./platform` for later organization changes. For setup from another machine, follow the [agent guide](https://github.com/neekolas/terroir/blob/main/apps/docs/src/content/docs/start/agents.md). For a root with a `.private` sibling, follow the [legacy procedures](https://github.com/neekolas/terroir/blob/main/apps/docs/src/content/docs/operations/legacy.md).
+Review the deployment and approve the first remote plan as the organization owner. Commit the reviewed project to a private repository. Run `apply ./plans/terroir` for later organization changes. For setup from another machine, follow the [agent guide](https://github.com/neekolas/terroir/blob/main/apps/docs/src/content/docs/start/agents.md). For a root with a `.private` sibling, follow the [legacy procedures](https://github.com/neekolas/terroir/blob/main/apps/docs/src/content/docs/operations/legacy.md).
 
 ## Upgrade
 
-Run the **target** release against the reviewed platform root. Start with `upgrade ./platform --dry-run`. Review the [upgrade guide](https://github.com/neekolas/terroir/blob/main/apps/docs/src/content/docs/operations/upgrade.md) before entering maintenance. The owner approves the exact bootstrap run through the CLI.
+Run the **target** release against the reviewed platform root. Start with `upgrade ./plans/terroir --dry-run`. Review the [upgrade guide](https://github.com/neekolas/terroir/blob/main/apps/docs/src/content/docs/operations/upgrade.md) before entering maintenance. The owner approves the exact bootstrap run through the CLI.
 
 Use `--help` on any command. With `--json`, check `phase`, `desired`, `running`, `blockers` and `nextCommand`. Exit codes are 0 for success, 1 for failure, 2 for usage and 3 for a blocked operation or pending approval.
 

@@ -48,6 +48,9 @@ test("a fresh clone sends only deterministic Terraform inputs to the first run",
   expect(body("backend.tf")).toContain('name = "platform-bootstrap"');
   expect(body("org.tf")).toContain('data "tfe_workspace" "bootstrap"');
   expect(body("workspaces.tf")).toContain('module "api_dev"');
+  expect(body("workspaces.tf")).toContain('# module "api_prod"');
+  expect(body("workspaces.tf")).toContain('#   workflow            = "platform.yml"');
+  expect(body("workspaces.tf")).not.toMatch(/^ *main = /m);
   for (const { name, content } of files) {
     expect(name).toMatch(/(?:\.tf|\.terraform\.lock\.hcl)$/);
     expect(new TextDecoder().decode(content)).not.toMatch(
@@ -154,4 +157,26 @@ test("default init pins the account and its workers.dev host in the generated Te
   ]);
   config.workersDevAccount = config.cloud.account = "b".repeat(32);
   expect(() => writeInstallation(root, config)).toThrow("installation identity");
+});
+
+test("init locks the public Cloudflare provider ID without storing provider credentials", async ({
+  onTestFinished,
+}) => {
+  const dir = mkdtempSync(join(tmpdir(), "terroir-login-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const root = join(dir, "platform");
+  const idp = "11111111-2222-3333-4444-555555555555";
+  await expect(
+    initialize(root, release, { ...flags, idp: "google-client.apps.googleusercontent.com" }, true),
+  ).rejects.toThrow(/provider ID/);
+  expect(existsSync(root)).toBe(false);
+  await initialize(root, release, { ...flags, idp }, true);
+  const config = readInstallation(root);
+  expect(config.idp).toBe(idp);
+  verifyInstallation(root, release);
+  expect(readFileSync(join(root, "AGENTS.md"), "utf8")).toContain(
+    "check-login --account ID --json",
+  );
+  writeFileSync(join(root, "terroir.json"), JSON.stringify({ ...config, idp: "a".repeat(32) }));
+  expect(() => lockedRelease(root)).toThrow(/differs from the lock/);
 });

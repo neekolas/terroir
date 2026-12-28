@@ -6,9 +6,8 @@ description: Let a trusted workflow queue a workspace plan with a short-lived OI
 import { Code } from "@astrojs/starlight/components";
 import RuleTester from "../../../components/RuleTester.astro";
 import rule from "../../../../../../infra/examples/github-rule.tf.example?raw";
-import { bootstrapRule } from "../../../examples";
 
-This example lets `acme/infra` queue a plan for `api-prod` on a protected push to `main`. The job publishes a link and exits. A person [reviews and approves](/runs/approvals/) the exact plan in Terroir. No long-lived Terroir token is stored in GitHub.
+This example lets `acme/platform` queue a plan for `api-prod` on a protected push to `main`. The job publishes a link and exits. A person [reviews and approves](/runs/approvals/) the exact plan in Terroir. No long-lived Terroir token is stored in GitHub.
 
 ## Protect the repository
 
@@ -17,7 +16,7 @@ A plan can run arbitrary provider code with access to state and credentials. Pro
 Find the immutable IDs for **the repository that runs the workflow**. Replace the example slug, IDs, host, organization and workspace throughout this guide.
 
 ```sh
-gh api repos/acme/infra --jq '{repository_id:.id,owner_id:.owner.id}'
+gh api repos/acme/platform --jq '{repository_id:.id,owner_id:.owner.id}'
 ```
 
 ## Add trust to the workspace
@@ -30,7 +29,7 @@ Terraform enables a new rule by default. To stage it without granting access, ad
 
 Run the reviewed platform change and have an owner approve the rule.
 
-If you manage rules through the UI, open **Settings → GitHub Actions callers → Allow caller** as an organization owner. Set the same conditions. The form starts with **Enable this rule** unchecked. Select it when you are ready to grant access. The full workflow reference for this example is `acme/infra/.github/workflows/terraform.yml@refs/heads/main`. Rules marked **Managed by Terraform** are read-only here. Change them in the organization configuration. You can still test claims against them.
+If you manage rules through the UI, open **Settings → GitHub Actions callers → Allow caller** as an organization owner. Set the same conditions. The form starts with **Enable this rule** unchecked. Select it when you are ready to grant access. The full workflow reference for this example is `acme/platform/.github/workflows/api-prod.yml@refs/heads/main`. Rules marked **Managed by Terraform** are read-only here. Change them in the organization configuration. You can still test claims against them.
 
 ## Test a caller
 
@@ -44,13 +43,14 @@ The actual exchange also verifies the signature, issuer, expiry, proof ID and au
 
 ## Run the job
 
-Save this workflow in the **application repository** as `.github/workflows/terraform.yml`. Pin both actions to reviewed commits. The example points to the Terroir repository at a known revision. For a private repository, enable access from the caller or point `uses` to your reviewed copy.
+Save this workflow in the [infrastructure repository](/start/layout/) as `.github/workflows/api-prod.yml`. Pin both actions to reviewed commits. The example points to the Terroir repository at a known revision. For a private repository, enable access from the caller or point `uses` to your reviewed copy.
 
 ```yaml
 name: Terraform
 on:
   push:
     branches: [main]
+    paths: ["plans/api-prod/**", ".github/workflows/api-prod.yml"]
 permissions:
   contents: read
   id-token: write
@@ -66,16 +66,17 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
-      - uses: neekolas/terroir/actions/terroir-run@67cc8bf1c49906efbcb70155682d898237867d87
+      - uses: neekolas/terroir/actions/terroir-run@@@ACTION@@
         with:
           hostname: tf.example.org
           organization: acme
           workspace: api-prod
+          working-directory: plans/api-prod
           mode: apply
           auto-approve: "false"
 ```
 
-The [job permissions](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-cloud-providers) let GitHub issue a proof. Terroir decides what it can do. The action reads the committed files at `GITHUB_SHA`. Keep the checkout at repository root for `api/prod` and any shared modules.
+The [job permissions](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-cloud-providers) let GitHub issue a proof. Terroir decides what it can do. The action reads the committed files at `GITHUB_SHA`. This job uploads only `plans/api-prod`. For shared modules, omit the action’s `working-directory`, configure the workspace directory as `plans/api-prod` and include shared module changes in the path filters.
 
 `mode: apply` requests a run that can apply. With `auto-approve: "false"`, the action requests **queue** access only. A successful job can leave the run waiting for your decision. If the job ends with `incomplete`, inspect the run in Terroir before trying again.
 
@@ -98,10 +99,10 @@ For a separate speculative job, use `mode: plan` and add a second rule inside `r
 
 ```hcl
 review = {
-  repository          = "acme/infra"
+  repository          = "acme/platform"
   repository_id       = "123456"
   repository_owner_id = "7890"
-  workflow            = "terraform.yml"
+  workflow            = "api-prod.yml"
   ref                 = "refs/pull/*/merge"
   events              = ["pull_request"]
   permission          = "plan"
@@ -112,8 +113,4 @@ A base repository ID alone cannot prove the source branch belongs to a trusted c
 
 ### Platform bootstrap
 
-Use only the protected push job in the **platform repository**. After [the first remote run](/start/install/), replace the empty `bootstrap_github` map in `workspaces.tf` with the example below and uncomment the `main` entry. Use the platform repository’s IDs and workflow filename. Keep the workflow disabled until an owner approves this configuration and verifies a clean run.
-
-<Code code={bootstrapRule} lang="hcl" title="workspaces.tf · inside locals" />
-
-Bootstrap permits only the queue rule. Speculative PR plans and automatic apply are disabled. Merged plan code can read any secrets in state before the owner approves the apply. Legacy state also includes a Cloudflare write token. See [trust boundaries](/reference/trust/).
+Use the [platform workflow](/start/github/) for organization changes. It allows only a protected push with queue permission.

@@ -31,8 +31,12 @@ test.skipIf(process.platform === "win32")(
       // Interrupted commands leave directories behind. Never touch a recent one.
       const [stale, recent] = [privateDirectory("terroir-"), privateDirectory("terroir-")];
       const past = new Date(Date.now() - 2 * 86_400_000);
+      const backup = join(home, ".terroir", "terroir-prod");
+      mkdirSync(backup);
+      utimesSync(backup, past, past);
       utimesSync(stale, past, past);
       privateDirectory("terroir-");
+      expect(existsSync(backup)).toBe(true);
       expect([existsSync(stale), existsSync(recent)]).toEqual([false, true]);
       vi.stubEnv("HOME", nested);
       expect(() => privateDirectory("d-")).toThrow("Set TMPDIR");

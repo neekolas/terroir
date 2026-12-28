@@ -39,7 +39,9 @@ The [control plane](../../apps/control-plane/src/artifacts.ts) uses the Secrets 
 
 ### 3.1 Protected and bypassed paths
 
-The [installer](../../apps/docs/src/content/docs/start/install.md) protects the hostname with a self-hosted Access application. Its initial allow policy selects the configured owner and a single IdP. It also requires MFA if `mfa` in `terroir.json` is `required` or missing. Add a domain only if every eligible address may join.
+The [installer](../../apps/docs/src/content/docs/start/install.md) protects the hostname with a self-hosted Access application. Its initial policy admits only the configured owner through a single identity provider. Add an email domain only if every eligible address may join.
+
+Run [`check-login`](../../apps/docs/src/content/docs/start/login.md) to check the Zero Trust team and provider. Terroir uses a one-time PIN only if it is the sole option or the operator selects it explicitly. We recommend MFA. New installations leave MFA to Access or the identity provider by default. To require an MFA claim, use `--mfa required` with a provider that reports MFA. Existing installations with no `mfa` field in `terroir.json` still require that claim.
 
 Use these exact machine exceptions. A Bypass policy skips the interactive login step. The Worker still applies the check in the last column.
 

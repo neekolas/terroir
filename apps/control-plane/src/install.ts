@@ -1,5 +1,5 @@
 import { publicKeyForSeed, sha256Hex } from "@terroir-infra/crypto";
-import { terminal } from "@terroir-infra/domain";
+import { bootstrapWorkspaceId, terminal } from "@terroir-infra/domain";
 import { bootstrapName, settings, workspaceSettings } from "./directory/input";
 import { audit } from "./events";
 import { requirePermission } from "./identity";
@@ -14,7 +14,7 @@ async function prepare(c: Ctx, installationId: string, fingerprint: string): Pro
     fingerprint,
     ownerId: c.var.principal.id,
     projectId: id("prj"),
-    workspaceId: id("ws"),
+    workspaceId: bootstrapWorkspaceId(installationId),
     runId: null,
     verifyRunId: null,
     headId: null,

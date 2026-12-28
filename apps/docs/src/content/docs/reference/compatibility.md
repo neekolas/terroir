@@ -3,18 +3,18 @@ title: Compatibility and release status
 description: Check the qualified CLI and provider versions, supported operations, limits and outstanding production validation.
 ---
 
-**Release candidate · 17 December 2026.** Start with a [local run](/start/local/) or an isolated deployment. Keep production state on its current backend until the remaining live checks pass.
+**Release candidate.** Start with a [local run](/start/local/) or an isolated deployment. Keep production state on its current backend until the remaining live checks pass.
 
 ## Client versions
 
 | Client | Evidence |
 | --- | --- |
-| Terraform 1.17.3 | Stock CLI with `cloud {}`, login, initialization, local and remote execution, state operations, output, saved plans, apply and destroy. |
-| `hashicorp/tfe` 0.84.0 | [Organization import and Terraform resources](/workspaces/provider/), teams, team grants, variables, output consumers and triggers. |
+| Terraform @@TERRAFORM@@ | Stock CLI with `cloud {}`, login, initialization, local and remote execution, state operations, output, saved plans, apply and destroy. |
+| `hashicorp/tfe` @@TFE@@ | [Organization import and Terraform resources](/workspaces/provider/), teams, team grants, variables, output consumers and triggers. |
 | `go-tfe` 1.112.0 | Selected API scenarios including directories, runs, state, locks and output access. |
-| `Mastercard/restapi` 2.0.1 | Terroir administration. Only the legacy infrastructure root pins `cloudflare/cloudflare` 5.30.0. |
+| `Mastercard/restapi` @@RESTAPI@@ | Terroir administration. Only the legacy infrastructure root pins `cloudflare/cloudflare` @@CLOUDFLARE@@. |
 
-Use the pinned versions first. The current workspace template and installer select Terraform 1.17.3. Qualify other stable releases with the same workflows before switching. OpenTofu, private registries, VCS webhooks, external agent pools, policy checks and run tasks are outside this release.
+Use the pinned versions first. The current workspace template and installer select Terraform @@TERRAFORM@@. Qualify other stable releases with the same workflows before switching. OpenTofu, private registries, VCS webhooks, external agent pools, policy checks and run tasks are outside this release.
 
 Terroir serves **one organization per installation**. The organization exists at service startup. The installer imports it into Terraform. Organization create, rename and delete operations are unavailable. Use Cloudflare Access for browser login and [GitHub Actions](/runs/github/) for repository automation.
 
@@ -46,15 +46,15 @@ The upstream checks kept the original assertions. Adapted cases changed fixture 
 
 The SDK has one upstream skip and one failed assertion. The failed case expects a sensitive historical value in plaintext. Terroir returns `null` in output lists, following the [current API](https://developer.hashicorp.com/terraform/cloud-docs/api-docs/state-version-outputs). An authorized caller can still retrieve a sensitive value individually.
 
-One [provider assertion](https://github.com/hashicorp/terraform-provider-tfe/blob/v0.84.0/internal/provider/resource_tfe_workspace_test.go#L2081) expects new workspaces to share state with the entire organization. Terroir uses the [current private default](https://developer.hashicorp.com/terraform/cloud-docs/api-docs/workspaces#create-a-workspace). [Approve output consumers explicitly](/workspaces/variables/#share-outputs-from-core-network-with-api-dev).
+One [provider assertion](https://github.com/hashicorp/terraform-provider-tfe/blob/v@@TFE@@/internal/provider/resource_tfe_workspace_test.go#L2081) expects new workspaces to share state with the entire organization. Terroir uses the [current private default](https://developer.hashicorp.com/terraform/cloud-docs/api-docs/workspaces#create-a-workspace). [Approve output consumers explicitly](/workspaces/variables/#share-outputs-from-core-network-with-api-dev).
 
 Two Terraform scenarios timed out waiting for an older tag migration prompt and plaintext variable overrides. Separate CLI checks verified the migrated state and final values. A tags-to-name case also failed once at workspace creation and passed on eight subsequent runs. Its initial failure remains unexplained.
 
 ## What ran locally
 
-The new installer ran against a local service with Terraform 1.17.3. The first organization plan waited for owner approval, published state and passed a second plan with no proposed changes. Repeating the install left it managed. A separate approved run added a second workspace. The first refresh of a new workspace reported differences in the optional `trigger_patterns` and `trigger_prefixes` fields with no proposed changes.
+The new installer ran against a local service with Terraform @@TERRAFORM@@. The first organization plan waited for owner approval, published state and passed a second plan with no proposed changes. Repeating the install left it managed. A separate approved run added a second workspace. The first refresh of a new workspace reported differences in the optional `trigger_patterns` and `trigger_prefixes` fields with no proposed changes.
 
-A local upgrade rehearsal used Terraform with a simulated change from `0.0.1` to `0.0.2` and a simulated gateway. Both interactive approval and separate approval reached `online`. The second run rejected an unrelated run ID before accepting the reviewed one.
+A local upgrade rehearsal used Terraform with a simulated patch upgrade and a simulated gateway. Both interactive approval and separate approval reached `online`. The second run rejected an unrelated run ID before accepting the reviewed one.
 
 ## What ran on Cloudflare
 
@@ -72,6 +72,7 @@ A separate test application checked what [AI agents](/workspaces/agents/) need f
 - **Release and upgrade.** Verify a published npm installation, image transfer into the customer registry without Docker, the maintenance window, owner approval and resumption after an interruption against a real deployment. The hosted installation built the image locally from source.
 - **Recovery and self-management.** Verify vault recovery and a later `apply` of organization changes against a real deployment. The hosted installation used the `cloudflare-only` recovery option. Verify a sign-in with `mfa` set to `required` through a provider that reports it.
 - **AI agents.** Verify a real agent against a deployed Terroir, from the sign-in to an event and a webhook. Verify that an open Terroir tab in the same browser stays signed in, and what signing out does to a connected agent. The sign-in uses Managed OAuth, which is a beta. The [MCP server](/workspaces/agents/) itself was checked locally with the official MCP client and a synthetic sign-in.
+- **Login and recovery setup.** Verify Zero Trust team creation, Google sign-in, file recovery and resumption from a fresh clone with a new credential.
 - **Cloud identities.** Verify exchange, scope, refresh and revocation on dedicated AWS and Google Cloud targets. A Cloudflare-managed proof and provider refresh with simulated responses have separate evidence.
 
 See the [provider inventory](https://github.com/neekolas/terroir/blob/main/docs/architecture/07-bootstrap-and-terraform-module.md#3-official-hashicorptfe-provider-inventory) for individual resources.

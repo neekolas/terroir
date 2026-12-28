@@ -3,28 +3,22 @@ import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
 import { sections } from "./src/navigation.ts";
 
-const site = process.env.TERROIR_DOCS_SITE && new URL(process.env.TERROIR_DOCS_SITE);
-const base = site ? site.pathname.replace(/\/$/, "") : "";
-
-// Astro prefixes generated routes. The manual also has root-relative Markdown links.
-function projectLinks() {
-  function visit(node) {
-    if (node.url?.startsWith("/") && !node.url.startsWith("//")) node.url = base + node.url;
-    node.children?.forEach(visit);
-  }
-  return visit;
-}
-
+import { docsSubstitutions, versions } from "./versions.mjs";
+const site = process.env.TERROIR_DOCS_SITE?.replace(/\/$/, "");
+const base = site ? new URL(site).pathname.replace(/\/$/, "") : "";
 export default defineConfig({
-  site: site?.origin,
+  site: site && new URL(site).origin,
   base: base || "/",
   redirects: { "/docs": `${base}/start/install/` },
   markdown: {
-    processor: unified({ remarkPlugins: [projectLinks] }),
+    processor: unified({
+      remarkPlugins: [[docsSubstitutions, { site: site && site + "/llms.txt", base }]],
+    }),
   },
   server: { host: "127.0.0.1", port: Number(process.env.PORT || 4321) },
   vite: {
     build: { license: { fileName: "THIRD-PARTY-NOTICES.md" } },
+    define: { __DOC_VERSIONS__: JSON.stringify(versions) },
     server: { strictPort: true },
   },
   devToolbar: { enabled: false },

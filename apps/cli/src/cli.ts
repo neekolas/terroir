@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { once } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -13,7 +14,7 @@ const initFlags = [
   "hostname",
   "org",
   "owner",
-  "starter",
+  "idp",
   "recovery",
   "vault-project",
   "vault-env",
@@ -21,7 +22,7 @@ const initFlags = [
   "mfa",
 ];
 const installFlags = [
-  "recovery-file",
+  "recovery-dir",
   "dry-run",
   "deploy-only",
   "account",
@@ -40,7 +41,7 @@ function options(step: Command, args: string[], json: boolean): BootstrapOptions
       tokens: true,
       options: {
         ...Object.fromEntries(initFlags.map((name) => [name, { type: "string" as const }])),
-        "recovery-file": { type: "string" },
+        "recovery-dir": { type: "string" },
         "deploy-only": { type: "boolean" },
         account: { type: "string" },
         idp: { type: "string" },
@@ -61,6 +62,15 @@ function options(step: Command, args: string[], json: boolean): BootstrapOptions
   const flags: string[] = tokens.filter((t) => t.kind === "option").map((t) => t.name);
   if (new Set(flags).size !== flags.length) throw new Usage("Supply each option only once.");
   const { "dry-run": dryRun = false, resume = false, approve, retry } = values;
+  if (step === "check-login") {
+    if (
+      positionals.length ||
+      !values.account ||
+      flags.some((name) => name !== "account" && name !== "idp")
+    )
+      throw new Usage("Supply --account ID and optionally --idp ID.");
+    return { step, target: "", json, dryRun, resume, account: values.account, idp: values.idp };
+  }
   const file = values["pq-seed-file"];
   if (step === "fingerprint") {
     if (!file || positionals.length || flags.length !== 1)
@@ -109,7 +119,7 @@ function options(step: Command, args: string[], json: boolean): BootstrapOptions
       reason,
       account,
       idp,
-      recoveryFile: values["recovery-file"],
+      recoveryDir: values["recovery-dir"],
     };
   }
   if (
@@ -155,6 +165,33 @@ async function execute(step: Command, args: string[], json: boolean): Promise<Cl
       throw error;
     }
   }
+  if (step === "local") {
+    if (args.length || json) throw new Usage("Run terroir local without arguments.");
+    const { installRuntime, runtimeRoot } =
+      await import("../../../tools/release/package-runtime.ts");
+    const { spawn } = await import("node:child_process");
+    const { releaseIdentity } = await import("../../../tools/bootstrap/runtime.ts");
+    releaseIdentity();
+    installRuntime();
+    const child = spawn(process.execPath, ["tools/lane.ts", process.execPath, "tools/local.ts"], {
+      cwd: runtimeRoot(),
+      stdio: "inherit",
+      detached: true,
+    });
+    const forward = (signal: NodeJS.Signals) => child.kill(signal);
+    const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+    for (const signal of signals) process.on(signal, forward);
+    try {
+      const [code] = await once(child, "close");
+      if (code !== 0)
+        throw new Halt(
+          "Local service stopped unexpectedly. Check the prerequisites in terroir local --help.",
+        );
+      return status("stopped");
+    } finally {
+      for (const signal of signals) process.off(signal, forward);
+    }
+  }
   if (step === "instructions") {
     if (args.length) throw new Usage("Instructions take no arguments.");
     const { agentInstructions } = await import("../../../tools/bootstrap/agent-instructions.ts");
@@ -166,6 +203,7 @@ async function execute(step: Command, args: string[], json: boolean): Promise<Cl
     return { ...status(step), digest: deployment(input.target).digest };
   }
   if (
+    step === "check-login" ||
     step === "init" ||
     step === "install" ||
     step === "apply" ||

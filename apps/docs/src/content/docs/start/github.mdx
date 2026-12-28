@@ -1,0 +1,78 @@
+---
+title: Deploy from GitHub Actions
+description: Queue a platform-bootstrap plan on each platform merge to main with GitHub OIDC and leave the apply decision to the owner.
+---
+
+import { Code } from "@astrojs/starlight/components";
+import { bootstrapRule } from "../../../examples";
+
+Use the [protected platform repository](/reference/repository/) for organization changes. GitHub requests a short-lived credential for each job. The job queues a plan in **platform-bootstrap**. Only an organization owner can approve it. Use the [Terroir CLI](/operations/upgrade/) for service upgrades.
+
+## Configure trust during installation
+
+Look up the repository and owner IDs for the **platform** repository.
+
+```sh
+gh api repos/acme/platform --jq '{repository_id:.id,owner_id:.owner.id}'
+```
+
+In `plans/terroir/workspaces.tf`, uncomment the `main` entry inside `locals`. Replace the slug and both IDs. Keep the workflow filename, environment, event, ref and permission aligned with the job below.
+
+<Code code={bootstrapRule} lang="hcl" title="workspaces.tf · inside locals" />
+
+Include this rule in the [first install](/start/install/#3-deploy-and-sign-in). For an existing installation without GitHub trust, run `npx @@CLI@@ apply ./plans/terroir` from the repository root and have the owner review and approve that plan.
+
+## Merge the workflow
+
+After the installer verifies a clean second run, merge this file into `main`. The [push trigger](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow) selects changes to the platform root or its workflow. Require pull requests so only reviewed merges reach it. Replace the hostname and organization. Confirm the repository can access the pinned action.
+
+Save as `.github/workflows/platform.yml`.
+
+```yaml
+name: Platform
+on:
+  push:
+    branches: [main]
+    paths:
+      - "plans/terroir/**"
+      - ".github/workflows/platform.yml"
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  propose:
+    if: github.ref == 'refs/heads/main' && github.ref_protected
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: neekolas/terroir/actions/terroir-run@@@ACTION@@
+        with:
+          hostname: tf.example.org
+          organization: acme
+          workspace: platform-bootstrap
+          working-directory: plans/terroir
+          mode: apply
+          auto-approve: "false"
+```
+
+Open the linked run. For a workflow-only change, expect **planned and finished**. For a configuration change, [review the plan](/runs/approvals/) as owner. A successful job can leave a plan waiting for approval. Never add a Cloudflare token or a Terroir owner token to this job.
+
+Next, [add a workflow for each service](/start/layout/).
+
+## Copy to your agent
+
+```text
+Read @@MANUAL@@ and follow Deploy from GitHub Actions.
+Confirm the platform repository, its numeric IDs, hostname and organization.
+Check main branch protection, code owners and the production environment.
+Configure queue-only OIDC for platform-bootstrap and write platform.yml
+for protected pushes to main affecting plans/terroir or the workflow. Disable auto-approval. Show me the diff.
+Leave workflow activation until the owner verifies installation and trust.
+After the first merge, report the run link and status. Never approve it.
+```

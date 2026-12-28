@@ -1,4 +1,12 @@
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { Halt } from "./probes.ts";
@@ -35,12 +43,21 @@ export function privateParent(): string {
 
 // An interrupted process leaves its directory behind. Don't handle signals to
 // prevent that. A handler would let a deployment continue with its next step.
+// This directory can also hold long-lived operator backups. A name alone
+// cannot tell us whether Terroir created a directory for temporary work.
+const marker = ".terroir-scratch";
 function removeStale(home: string) {
   const day = 86_400_000;
   for (const name of readdirSync(home)) {
     const path = join(home, name);
     try {
-      if (name.startsWith("terroir-") && Date.now() - lstatSync(path).mtimeMs > day)
+      if (!name.startsWith("terroir-")) continue;
+      const stat = lstatSync(path);
+      if (
+        stat.isDirectory() &&
+        Date.now() - stat.mtimeMs > day &&
+        lstatSync(join(path, marker), { throwIfNoEntry: false })?.isFile()
+      )
         rmSync(path, { recursive: true, force: true });
     } catch {
       // Another command removed it, or it belongs to another user, such as root.
@@ -50,6 +67,9 @@ function removeStale(home: string) {
 
 /** Create a work directory. The caller removes it. */
 export function privateDirectory(prefix: string, parent = privateParent()): string {
-  if (basename(parent) === ".terroir") removeStale(parent);
-  return mkdtempSync(join(parent, prefix));
+  const inHome = basename(parent) === ".terroir";
+  if (inHome) removeStale(parent);
+  const dir = mkdtempSync(join(parent, prefix));
+  if (inHome) writeFileSync(join(dir, marker), "", { flag: "wx", mode: 0o600 });
+  return dir;
 }

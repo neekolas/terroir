@@ -1,3 +1,4 @@
+import { recoveryFile } from "./recovery-file.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { accountSubdomain, workersHostname } from "./hostname.ts";
 import { Halt, probe, Unready, workers, type Bindings } from "./probes.ts";
@@ -5,6 +6,7 @@ import {
   accessIds,
   access,
   cloudId,
+  describeLogin,
   discover,
   mfaRequired,
   routeChecks,
@@ -24,7 +26,7 @@ import { checkVault, provisionVault } from "./vault.ts";
 type Cloud = NonNullable<Installation["cloud"]>;
 type Options = {
   dryRun: boolean;
-  recoveryFile?: string;
+  recoveryDir?: string;
   account?: string;
   idp?: string;
   releaseDigest: string;
@@ -114,7 +116,7 @@ async function prepare(
   options: { account?: string; idp?: string },
   token: string,
 ) {
-  const cloud = await discover(api, c, options);
+  const { cloud, login } = await discover(api, c, options);
   const env = names(c, cloud);
   const base = "/accounts/" + cloud.account;
   const dbPath = base + "/d1/database";
@@ -181,7 +183,7 @@ async function prepare(
       "A container or workflow name is already in use.",
     );
   }
-  return { cloud, base, env, current, log, key, dbPath, missing, agents };
+  return { cloud, login, base, env, current, log, key, dbPath, missing, agents };
 }
 
 async function buckets(api: Cloudflare, base: string, c: Installation, log: Journal) {
@@ -376,7 +378,7 @@ export async function provision(
   options: Options,
 ): Promise<string[]> {
   const api = cloudflare(token);
-  const { cloud, env, base, dbPath, key, current, missing } = await prepare(
+  const { cloud, login, env, base, dbPath, key, current, missing } = await prepare(
     api,
     config,
     options,
@@ -395,16 +397,16 @@ export async function provision(
     cloud.store,
     current ?? empty,
     root,
-    options.recoveryFile,
+    options.recoveryDir,
   );
   const preview = [
-    ...(options.recoveryFile ? ["Plaintext recovery key file " + options.recoveryFile] : []),
+    ...(options.recoveryDir
+      ? ["Plaintext recovery key file " + recoveryFile(root, config.id, options.recoveryDir).path]
+      : []),
     "Installation " + config.id + " / " + config.prefix,
     "Account " + cloud.account + (cloud.zone ? " / zone " + cloud.zone : " / workers.dev"),
     "Access " +
-      cloud.team +
-      " / provider " +
-      cloud.idp +
+      describeLogin(login) +
       (current?.get("domain") ? " / existing roster" : " / owner only") +
       (mfaRequired(config) ? ", MFA required" : ", MFA not required"),
     "Secrets Store " + (cloud.store ?? "create shared account store"),
@@ -461,7 +463,7 @@ export async function provision(
       cloud.store,
       log,
       root,
-      options.recoveryFile,
+      options.recoveryDir,
     );
     cloud.fingerprint = keys.fingerprint;
     await log.put("pqName", keys.pqName);

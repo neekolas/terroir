@@ -22,12 +22,16 @@ Open the loopback URL Astro prints. Search is available in the built site. Use C
 
 ## Publish the website
 
-[Publish website](../../.github/workflows/pages.yml) builds the [homepage](src/pages/index.astro) and the [manual](src/content/docs/start/install.md) from `main`. Run it from GitHub Actions or use `gh workflow run pages.yml --ref main`. Only `apps/docs/dist/` goes to [GitHub Pages](https://neekolas.github.io/terroir/). The workflow runs on request and ships no packages. Publish the release first. The site uses the newest published GitHub release, including prereleases, to pin CLI examples in its build checkout.
+The [release workflow](../../.github/workflows/release.yml) publishes the [homepage](src/pages/index.astro) and [manual](src/content/docs/start/install.md) as an npm package and a versioned GitHub release ZIP. When `TERROIR_DOCS_SITE` is set, the Pages job deploys the checked build after release publication.
+
+For a separate update, run [Publish website](../../.github/workflows/pages.yml) from GitHub Actions or use `gh workflow run pages.yml --ref main`. It builds from `main` and pins the CLI examples to the newest published GitHub release, including prereleases. Only `apps/docs/dist/` goes to [GitHub Pages](https://neekolas.github.io/terroir/). This manual workflow ships no packages.
 
 Set the Pages source to GitHub Actions and the repository variable `TERROIR_DOCS_SITE` to `https://neekolas.github.io/terroir`. To preview the project path locally, run `TERROIR_DOCS_SITE=https://neekolas.github.io/terroir pnpm run docs` and open `/terroir/` on the preview server.
 
 ## Publish a static build
 
-Set `TERROIR_DOCS_SITE` to the final HTTPS URL, including the repository path, when running `pnpm run docs:build` to include canonical URLs and a sitemap. Without it Astro skips the sitemap and emits a warning. Serve the contents of `apps/docs/dist/` at that path. Use `404.html` for missing pages and preserve the 404 status. Serve WebAssembly as `application/wasm` for Pagefind search.
+Use `@@CLI@@` for the versioned npm command, `@@RELEASE@@` for the CLI and module release number, and `@@ACTION@@` for the release commit. [versions.mjs](versions.mjs) reads the root VERSION and resolves external tool pins from their own sources. The [agent index](src/pages/llms.txt.ts) includes every guide.
+
+Set `TERROIR_DOCS_SITE` to the final HTTPS URL when running `pnpm run docs:build` to include canonical URLs and a sitemap. Without it Astro skips the sitemap and emits a warning. Serve the contents of `apps/docs/dist/` at the configured base path. Use `404.html` for missing pages and preserve the 404 status. Serve WebAssembly as `application/wasm` for Pagefind search.
 
 The build is independent of the Terroir application. Publishing a manual requires no Terraform state, account credentials or deployment of the service.

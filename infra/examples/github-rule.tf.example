@@ -3,10 +3,10 @@ module "api_prod_github" {
   workspace = tfe_workspace.api_prod
   rules = {
     main = {
-      repository          = "acme/infra"
+      repository          = "acme/platform"
       repository_id       = "123456"
       repository_owner_id = "7890"
-      workflow            = "terraform.yml"
+      workflow            = "api-prod.yml"
       ref                 = "refs/heads/main"
       events              = ["push"]
       environment         = "production"

@@ -1,24 +1,38 @@
 // Plain text is also available before init via the pinned binary.
 export const agentInstructions = `# Operating this Terroir installation
 
-Use a trusted, exact version of @terroir-infra/cli. Get the expected version
-from the owner or reviewed release lock. Run from outside the checkout.
+Use @terroir-infra/cli from npm at the version in the release lock.
+Use plans/terroir in a private repository and separate workflows per service.
+Require reviewed merges to main. Prefer a dedicated Cloudflare account for
+Terroir and OIDC federation for AWS and Google Cloud.
 Pass the platform directory explicitly. Use --json for every agent command.
 Never copy secrets into chat, flags, files, or Git. Do not run Terraform locally.
 
-For a new directory run init <directory> --json --account ID --org ORG
---owner EMAIL as one command with operator-supplied values. Have the host
-inject a temporary CLOUDFLARE_API_TOKEN to read the existing workers.dev
-subdomain. Stop if the token or subdomain is missing. For an operator-selected
-custom domain, replace --account ID with --hostname HOST to prepare offline.
-Recovery defaults to cloudflare-only. Explain that losing the only key makes
-state unrecoverable.
-If the operator requests independent recovery, use the selected --recovery
-option at init. Never fall back to the default if the vault is unavailable.
-Sign-in does not require MFA by default. Use --mfa required if the operator
-wants it and has an Access identity provider that reports MFA.
-Use init --help for other starters and vaults. If deployment credentials are
-unavailable, return any reviewed files privately and stop before deployment.
+For an existing directory use status and resume. For a new directory confirm
+the Cloudflare account, organization, owner email and GitHub repository.
+Cloudflare Zero Trust is required. Before init, run check-login --account ID --json
+with a temporary CLOUDFLARE_API_TOKEN injected by the host for Access organization
+and identity provider reads. If ambiguous, ask which provider to use and
+repeat with --idp ID. Require exit 0 and phase login-configured. Confirm the
+account, team and provider with the operator. Have the owner test sign-in
+and verify their email. Stop if unverified. Never sign in as the owner.
+Leave shared Zero Trust and MFA settings unchanged. Recommend MFA. Use
+--mfa required only if requested and supported by the selected provider.
+
+Use the confirmed login.idp for init <directory> --json --account ID --org ORG
+--owner EMAIL --idp ID. Supply a temporary token through the host to read the
+account's existing workers.dev subdomain. For an operator-selected custom domain,
+confirm the zone and replace --account ID with --hostname HOST to prepare offline.
+The default recovery choice keeps the only key in Cloudflare. Losing that key
+makes state unrecoverable. Use --recovery file only with approval and a durable
+private folder outside Git. For another vault see init --help. Never silently
+switch recovery methods.
+
+Prepare queue-only bootstrap_github trust with verified repository IDs,
+production environment and protected pushes to refs/heads/main. Write
+.github/workflows/platform.yml to queue platform-bootstrap with OIDC and
+working-directory plans/terroir and auto-approve false. Merge only after
+the owner verifies the first clean run.
 
 1. Read terroir.json and terroir.lock.json. Confirm the intended hostname,
    organization, owner, recovery method and release. Review the Terraform diff.
@@ -28,19 +42,19 @@ unavailable, return any reviewed files privately and stop before deployment.
    Do not initialize a replacement directory after an interruption.
 3. For a new install use install <directory> --dry-run --json with a temporary
    CLOUDFLARE_API_TOKEN injected by the host. Check changes, files and digest
-   with the operator. Pass --account ID and --idp ID when specified. Repeat
-   them for deployment. For Infisical verify the vault origin and project.
+   with the operator. Pass the checked --account ID for both preview and
+   deployment. The directory pins the provider. For Infisical verify the vault origin and project.
    Stop on the wrong target or unexpected changes.
    For file recovery require explicit approval and durable private storage.
-   Use --recovery-file PATH for preview and deployment. Never include the
-   key in a handoff. On an ephemeral host let the operator install instead.
+   Use --recovery-dir ~/.terroir or the selected private folder for preview
+   and deployment. Never include the key in a handoff. On an ephemeral host let the operator install instead.
 4. Only after authorization run install <directory> --confirm <reviewed-digest>
    --deploy-only --json. For Infisical inject INFISICAL_TOKEN only in this
    trusted process. Keep the approved INFISICAL_API_URL for both steps.
    Preserve the updated nonsecret directory privately. Ask the operator to
    revoke deployment and vault access and run install <directory> interactively
    from that directory on their workstation. They review the exact plan.
-5. For later organization changes use apply <directory>. For releases use the
+5. For later changes use the protected workflow or apply <directory>. For releases use the
    new pinned CLI and upgrade <directory> --dry-run, then upgrade <directory>
    after authorization. Never approve or retry a run on the owner's behalf.
 

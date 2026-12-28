@@ -1,8 +1,8 @@
 # Build a small organization
 
-Choose `--starter small-org` during [initialization](../../apps/docs/src/content/docs/start/install.md) to copy [small-org.tf.example](small-org.tf.example) to `platform/workspaces.tf`. Edit it before running `install`. Keep `local.bootstrap_github` empty until the first apply and verification finish.
+After [initialization](../../apps/docs/src/content/docs/start/install.md), replace the starter in `plans/terroir/workspaces.tf` with [small-org.tf.example](small-org.tf.example). Carry over any repository trust settings in `local.bootstrap_github`. Keep the workflow inactive until the owner verifies the installation.
 
-The first plan imports the existing organization as `tfe_organization.this`. The service creates and manages the reserved workspace. Keep the generated `org.tf` intact. For an existing organization, merge the resources you need into your Terraform and run `npx @terroir-infra/cli@0.0.1 apply ./platform`. Review the plan as the owner.
+The first plan imports the existing organization as `tfe_organization.this`. The service creates and manages the reserved workspace. Keep the generated `org.tf` intact. For an existing organization, merge the resources you need into your Terraform and run `npx @terroir-infra/cli@0.0.1 apply ./plans/terroir`. Review the plan as the owner.
 
 ## Follow the references
 
@@ -11,12 +11,14 @@ The first plan imports the existing organization as `tfe_organization.this`. The
 | `tfe_organization.this.name` | Set `organization` on `tfe_project.apps` and `tfe_team.developers`.                      |
 | `tfe_project.apps`           | Use `.id` as the `project_id` of each application workspace.                             |
 | `tfe_project.apps.id`        | Attach `tfe_variable_set.region` with `tfe_project_variable_set`.                        |
-| `tfe_workspace.api_prod.id`  | Grant the team read access with `tfe_team_access` or identify a run trigger destination. |
+| `tfe_workspace.api_prod.id`  | Use `tfe_team_access` to let the team read runs without state or variable access.        |
 | `tfe_team.developers.id`     | Use the same team for multiple grants. Membership is independent of the grants.          |
+
+The built-in `read` role includes state access. The production example uses custom permissions to grant read access to runs only.
 
 Declare a `tfe_workspace` for each root and a `tfe_workspace_settings` for its execution and sharing policy. Reference the resource directly, for example `workspace_id = tfe_workspace.api_prod.id`. The generated `org.tf` looks up the reserved workspace.
 
-The example pins Terraform 1.17.3, remote execution, manual approval and private state. Set `working_directory` relative to the uploaded repository, or omit it for a root-level configuration. The production workspace checks for drift daily at 06:00 UTC.
+The example pins Terraform 1.17.3, remote execution, manual approval and private state. Each service workflow uploads its own root from `plans/`. Leave the workspace working directory empty. The production workspace checks for drift daily at 06:00 UTC.
 
 ## Share outputs by reference
 
@@ -39,7 +41,7 @@ resource "tfe_run_trigger" "network_to_production" {
 
 ## Trust a GitHub repository
 
-After [verifying self-management](../bootstrap/README.md#verify-self-management), protect the repository, workflow and environment using the [Actions checklist](../../actions/README.md). Read the immutable IDs with `gh api repos/acme/infra --jq '{repository_id:.id,owner_id:.owner.id}'`. Use decimal strings for both IDs.
+Protect the repository, workflow and environment using the [Actions checklist](../../actions/README.md) before granting access. Enable the workflow after [verifying the installation](../../apps/docs/src/content/docs/start/install.md). Read the immutable IDs with `gh api repos/acme/platform --jq '{repository_id:.id,owner_id:.owner.id}'`. Use decimal strings for both IDs.
 
 Copy [github-rule.tf.example](github-rule.tf.example) to `github.tf` beside `workspaces.tf`. Its `workspace` argument references `tfe_workspace.api_prod`. Set your repository, IDs, workflow filename, ref, environment and allowed events. The example permits a production push to main to queue a plan. The job exits after posting the link. A person approves the apply in Terroir.
 
@@ -80,4 +82,4 @@ gateway_grants = module.api_prod_grants.gateway_grants
 
 For multiple grant modules, use `concat(module.api_dev_grants.gateway_grants, module.api_prod_grants.gateway_grants)`. Include only approved sources. Leave the list empty to grant no cloud access.
 
-The generated [org.tf](../bootstrap/org.tf) passes that list to the [gateway module](../bootstrap/modules/terroir-cloud-grant-gateway/main.tf). The root publishes the desired software version in `terroir_version` and the validated grant list in `gateway_manifest`. The manifest's `version = 1` identifies its schema. Only the owner CLI deploys the Worker. Review each configured phase. Follow the [gateway deployment and verification steps](../bootstrap/README.md#deploy-a-release-or-gateway-change) before enabling any grant.
+The generated [org.tf](../../tools/bootstrap/scaffold-template.ts) passes that list to the [gateway module](../bootstrap/modules/terroir-cloud-grant-gateway/main.tf). The root publishes the desired software version in `terroir_version` and the validated grant list in `gateway_manifest`. The manifest's `version = 1` identifies its schema. Only the owner CLI deploys the Worker. Review each configured phase. Follow the [gateway deployment and verification steps](../../apps/docs/src/content/docs/runs/credentials.md#3-deploy-verify-and-enable) before enabling any grant.

@@ -40,7 +40,7 @@
     <label>
       Workflow
       <select name="workflow">
-        <option value="terraform.yml">terraform.yml</option>
+        <option value="api-prod.yml">api-prod.yml</option>
         <option value="build.yml">build.yml</option>
       </select>
     </label>
@@ -66,10 +66,10 @@
     enabled: true,
     workspace_id: target.id,
     project_id: null,
-    repository_pattern: "acme/infra",
+    repository_pattern: "acme/platform",
     repository_id: "123456",
     repository_owner_id: "7890",
-    workflow_ref_pattern: "acme/infra/.github/workflows/terraform.yml@refs/heads/main",
+    workflow_ref_pattern: "acme/platform/.github/workflows/api-prod.yml@refs/heads/main",
     ref_pattern: "refs/heads/main",
     events: ["push"],
     environment: "production",
@@ -92,18 +92,18 @@
           : "refs/heads/main";
     const claims = {
       sub:
-        "repo:acme/infra:" +
+        "repo:acme/platform:" +
         (environment
           ? "environment:" + environment
           : event === "pr"
             ? "pull_request"
             : "ref:" + ref),
-      repository: "acme/infra",
+      repository: "acme/platform",
       repository_id: "123456",
       repository_owner_id: "7890",
       event_name: event === "pr" ? "pull_request" : "push",
       ref,
-      workflow_ref: `acme/infra/.github/workflows/${value("workflow")}@${ref}`,
+      workflow_ref: `acme/platform/.github/workflows/${value("workflow")}@${ref}`,
       ...(environment && { environment }),
     };
     const result = evaluateGitHubOidcTrust([rule], target, claims, permission, 900);
@@ -124,7 +124,7 @@
       text.textContent = "The rule allows pushes only. A pull request needs its own plan rule.";
     } else if (mismatch === "workflow" || mismatch === "ref") {
       text.textContent =
-        "The workflow must be terraform.yml on refs/heads/main. The workflow claim includes its ref.";
+        "The workflow must be api-prod.yml on refs/heads/main. The workflow claim includes its ref.";
     } else if (mismatch === "environment") {
       text.textContent = "This job must run in the production environment.";
     } else {

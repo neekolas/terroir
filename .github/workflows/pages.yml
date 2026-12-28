@@ -31,6 +31,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag=$(gh release list --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName')
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)
+          echo "TERROIR_ACTION_SHA=$sha" >> "$GITHUB_ENV"
           node tools/release/version.ts set "${tag#v}"
       - name: Build homepage and manual
         run: |
@@ -38,6 +40,7 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm --filter @terroir-infra/docs check
           pnpm run docs:build
+          node tools/release/docs.ts
           test -s apps/docs/dist/index.html
           test -s apps/docs/dist/start/install/index.html
           test -s apps/docs/dist/docs/index.html

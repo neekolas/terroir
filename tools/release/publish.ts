@@ -20,9 +20,14 @@ assert.equal(manifest.schema, 2);
 const artifacts: { name: string; file: string; sha256: string }[] = manifest.packages;
 assert(artifacts.some((item) => item.name === "@terroir-infra/cli"));
 assert.equal(artifacts.length, new Set(artifacts.map((item) => item.name)).size);
+assert.equal(manifest.manual.file, "terroir-docs-" + manifest.version + ".zip");
+assert.equal(
+  manifest.manual.sha256,
+  createHash("sha256").update(readFileSync(manifest.manual.file)).digest("hex"),
+);
 assert.deepEqual(
   readdirSync(".").sort(),
-  [...artifacts.map((item) => item.file), "terroir.json"].sort(),
+  [...artifacts.map((item) => item.file), manifest.manual.file, "terroir.json"].sort(),
 );
 const todo = [];
 const registry = "https://registry.npmjs.org/";
@@ -36,6 +41,7 @@ for (const { name, file, sha256 } of artifacts) {
       execFileSync("tar", ["-xOzf", file, "package/dist/" + path], { maxBuffer: 48 * 1024 * 1024 });
     const expected = { ...manifest };
     delete expected.packages;
+    delete expected.manual;
     assert.deepEqual(JSON.parse(member("release.json").toString()), expected);
     assert.equal(createHash("sha256").update(member("cli.js")).digest("hex"), manifest.cliSha256);
     assert.equal(

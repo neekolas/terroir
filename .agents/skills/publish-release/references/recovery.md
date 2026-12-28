@@ -4,7 +4,7 @@ If the publishing job stops, **rerun only the failed jobs**. This reuses the ori
 
 - **Before the tag exists**, rerun within 24 hours of the start of the run. After that, start a new run.
 - **After the tag exists**, rerun within 30 days, while GitHub keeps the artifact.
-- **After the GitHub release exists**, the release is complete and only the version on `main` is missing. The rerun repeats just that step. It does nothing if `main` already has this version or a higher one. The next release works without it, because the workflow counts from npm.
+- **After the GitHub release exists**, the release is complete. Check for a failed version update on `main` or a failed Pages deployment. Rerun only the failed jobs to finish those steps. It does nothing if `main` already has this version or a higher one. The next release works without it, because the workflow counts from npm.
 
 **If creating the tag fails with a 403**, a later run may have moved the branch `release-candidate`, which must hold the workflow files of the commit. Point it back at the commit of the stopped run, then rerun the failed jobs. If GitHub refuses the command, run `gh auth refresh --scopes workflow` first.
 

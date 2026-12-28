@@ -14,21 +14,41 @@ interface Help {
 }
 
 const catalog = {
+  local: {
+    title: "Start a disposable local Terroir service",
+    args: "",
+    example: "local",
+    prepare: "Install the pnpm and Terraform versions in the local guide and trust your mkcert CA.",
+    effect: "Runs Terraform on this machine. Use only synthetic data. Keep the owner link private.",
+    recover: "Press Ctrl+C to discard local state.",
+  },
+  "check-login": {
+    title: "Check Cloudflare Zero Trust before initialization",
+    args: "--account ID [--idp ID]",
+    example: "check-login --account ACCOUNT_ID --json",
+    prepare:
+      "Use a temporary API token with Access organization and identity provider read access.\nFor --json, inject CLOUDFLARE_API_TOKEN through the host.",
+    effect:
+      "Reads the team and provider settings. Does not change Cloudflare or test a user login.",
+    recover:
+      "Confirm the account and configure login before init. Pass the selected Cloudflare provider ID to init --idp.",
+  },
   init: {
     title: "Create a shareable organization directory",
-    args: "<directory> [--account ID | --hostname HOST] [--org NAME] [--owner EMAIL] [--starter workspace|empty|small-org] [--recovery cloudflare-only|infisical|external|file] [--vault-project ID --vault-env ENV --vault-path PATH] [--mfa required|optional]",
+    args: "<directory> [--account ID | --hostname HOST] [--org NAME] [--owner EMAIL] [--idp ID] [--recovery cloudflare-only|infisical|external|file] [--vault-project ID --vault-env ENV --vault-path PATH] [--mfa required|optional]",
     prepare:
-      "Set up your account's workers.dev subdomain. Supply the account ID at the prompt, with --account or in CLOUDFLARE_ACCOUNT_ID.\nEnter a temporary token at the hidden prompt or set CLOUDFLARE_API_TOKEN.\nFor a custom domain, use --hostname tf.example.org instead. This works offline.\nRecovery defaults to cloudflare-only. Losing the only key makes encrypted state unrecoverable.\nFor file recovery, specify --recovery-file PATH during install.\nSign-in does not require MFA. Use --mfa required if your Access identity provider reports it.",
+      "Run check-login first. Use --idp with the returned Cloudflare provider ID.\nSet up your account's workers.dev subdomain. Supply the account ID at the prompt, with --account or in CLOUDFLARE_ACCOUNT_ID.\nEnter a temporary token at the hidden prompt or set CLOUDFLARE_API_TOKEN.\nFor a custom domain, use --hostname tf.example.org instead. This works offline.\nRecovery defaults to cloudflare-only. Losing the only key makes encrypted state unrecoverable.\nFor file recovery, specify --recovery-dir DIR during install.\nSign-in does not require MFA. Use --mfa required if your Access identity provider reports it.",
     effect:
       "Reads the workers.dev subdomain by default. Writes Terraform files, release pins and agent instructions locally. No cloud writes or saved credentials.",
     recover: "Edit workspaces.tf and run terroir install with the same directory.",
-    example: "init ./platform --account ACCOUNT_ID --org acme --owner owner@example.org",
+    example:
+      "init ./plans/terroir --account ACCOUNT_ID --org acme --owner owner@example.org --idp ID --recovery file",
   },
   install: {
     title: "Deploy to Cloudflare and open the first remote plan",
-    args: "<directory> [--account ID] [--idp ID] [--recovery-file PATH] [--dry-run | --confirm SHA256] [--deploy-only] [--retry RUN --reason TEXT]",
+    args: "<directory> [--account ID] [--idp ID] [--recovery-dir DIR] [--dry-run | --confirm SHA256] [--deploy-only] [--retry RUN --reason TEXT]",
     prepare:
-      "Use a temporary Cloudflare API token. For workers.dev, the account must match init. For file recovery, choose a private path outside the project. Use --dry-run --json to review a headless deployment.",
+      "The provider selected at init is reused. Use --idp only for an unpinned directory.\nUse a temporary Cloudflare API token. For workers.dev the account must match init. For file recovery, choose an existing private folder outside the project. Use --dry-run --json to review a headless deployment.",
     effect:
       "Confirms deployment before writes. --deploy-only stops before owner sign-in. The owner approves Terraform in the browser.",
     recover:
@@ -50,7 +70,7 @@ const catalog = {
     title: "Print operating instructions for a local or cloud agent",
     args: "",
     example: "instructions --json",
-    prepare: "Use a trusted, pinned CLI.",
+    prepare: "Use the npm version recorded in the release lock.",
     effect: "Works offline without an installation.",
     recover: "No files are written.",
   },
@@ -150,7 +170,7 @@ const catalog = {
     recover:
       "Keep maintenance enabled after interruption. Use --resume to inspect progress before taking any further action.",
     example:
-      "upgrade ./platform\n  terroir upgrade ./platform --dry-run\n  terroir upgrade ./platform --resume --approve <run-id>",
+      "upgrade ./plans/terroir\n  terroir upgrade ./plans/terroir --dry-run\n  terroir upgrade ./plans/terroir --resume --approve <run-id>",
   },
   gateway: {
     title: "Deploy the applied cloud grant manifest under maintenance",
@@ -187,7 +207,7 @@ const catalog = {
   },
   "pull-state": {
     title: "Recover a verified state copy from R2 without the service",
-    args: "--workspace-id ID --version-id ID --sha256 HEX --writers-fenced [--max-body-bytes BYTES]\n  (--installation DIR --destination-helper PATH [--recovery-file PATH] | --account-id ID --bucket NAME --pq-seed-file FILE --out FILE)",
+    args: "--workspace-id ID --version-id ID --sha256 HEX --writers-fenced [--max-body-bytes BYTES]\n  (--installation DIR --destination-helper PATH [--recovery-dir DIR] | --account-id ID --bucket NAME --pq-seed-file FILE --out FILE)",
     prepare:
       "Stop all writers independently. Prove the latest version ID and SHA-256 from receipts. Verify the seed fingerprint. Set read-only R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY and optional R2_SESSION_TOKEN in the environment.",
     effect:
@@ -195,7 +215,7 @@ const catalog = {
     recover:
       "Keep writers stopped if evidence conflicts. Check commit receipts and pending checkpoints before repair.",
     example:
-      'pull-state --installation ./platform --workspace-id "$WORKSPACE_ID" --version-id "$VERSION_ID" --sha256 "$SHA256" --destination-helper /trusted/backup --writers-fenced',
+      'pull-state --installation ./plans/terroir --workspace-id "$WORKSPACE_ID" --version-id "$VERSION_ID" --sha256 "$SHA256" --destination-helper /trusted/backup --writers-fenced',
   },
 } satisfies Record<string, Help>;
 
@@ -220,12 +240,15 @@ export function help(step?: Command) {
       "        terroir <command> --help",
       "        terroir --version",
       "",
-      "Start   terroir init ./platform",
-      "        terroir install ./platform",
+      "Start   terroir check-login --account ACCOUNT_ID",
+      "        terroir init ./plans/terroir --idp PROVIDER_ID",
+      "        terroir install ./plans/terroir",
       "",
       ...Object.entries(catalog)
         .filter(([name]) =>
           [
+            "local",
+            "check-login",
             "init",
             "install",
             "apply",
@@ -248,14 +271,22 @@ export function help(step?: Command) {
   return [
     entry.title,
     "",
-    "Usage   terroir " + step + " " + (entry.args ?? "<directory>") + " [--json]",
+    "Usage   terroir " +
+      step +
+      (entry.args === "" ? "" : " " + (entry.args ?? "<directory>")) +
+      (step === "local" ? "" : " [--json]"),
     "",
     entry.prepare,
     entry.effect,
     entry.recover,
     "",
     "Examples",
-    "  terroir " + (entry.example ?? step + " ./platform"),
+    "  terroir " +
+      (entry.example ??
+        step +
+          (["install", "apply", "status", "teardown-plan"].includes(step)
+            ? " ./plans/terroir"
+            : " ./platform")),
     "",
     ...(step === "upgrade"
       ? [
@@ -266,6 +297,6 @@ export function help(step?: Command) {
           "               Use with --resume. Never retry a running apply.",
         ]
       : []),
-    ...options,
+    ...(step === "local" ? options.slice(1) : options),
   ].join("\n");
 }

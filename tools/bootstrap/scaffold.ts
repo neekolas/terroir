@@ -21,6 +21,7 @@ export interface Installation {
   workersDevAccount?: string;
   organization: string;
   owner: string;
+  idp?: string;
   recovery: "infisical" | "external" | "file" | "cloudflare-only";
   vault?: { project: string; environment: string; path: string };
   // Whether Access admits only sign-ins with MFA. Without a value it does,
@@ -69,6 +70,7 @@ function validate(config: Installation) {
       "workersDevAccount",
       "organization",
       "owner",
+      "idp",
       "recovery",
       "vault",
       "mfa",
@@ -109,6 +111,11 @@ function validate(config: Installation) {
     "Choose required or optional for mfa.",
   );
   const { vault, cloud } = config;
+  check(
+    config.idp === undefined ||
+      (matches(config.idp, identifier) && (!cloud || config.idp === cloud.idp)),
+    "Supply the Cloudflare Zero Trust identity provider ID with --idp. It must match the installed provider.",
+  );
   if (config.recovery === "infisical") {
     check(
       vault &&
@@ -173,6 +180,7 @@ function identity(c: Installation) {
       c.vault?.path,
       // Keep the original lock digest for existing custom domains.
       ...(c.workersDevAccount ? [c.workersDevAccount] : []),
+      ...(c.idp ? [c.idp] : []),
     ]),
   );
 }
@@ -242,7 +250,7 @@ function lock(root: string) {
   );
   check(
     data.installation === identity(readInstallation(root)),
-    "The installation identity or recovery vault differs from the lock.",
+    "The installation identity, login provider or recovery vault differs from the lock.",
   );
   validateRelease(data.release);
   return data;
@@ -366,7 +374,6 @@ export async function initialize(
     throw new Halt("Supply --" + flag + " or run init in a terminal.");
   }
   const id = randomBytes(16).toString("hex");
-  let choice: string;
   let config: Installation;
   try {
     const hostname = flags.hostname?.trim().toLowerCase();
@@ -385,11 +392,6 @@ export async function initialize(
       );
     const organization = await ask("org", "Organization");
     const owner = (await ask("owner", "First owner email")).toLowerCase();
-    choice = await ask("starter", "Starter (workspace, empty, small-org)", "workspace");
-    check(
-      ["workspace", "empty", "small-org"].includes(choice),
-      "Choose --starter workspace, empty or small-org.",
-    );
     if (interactive && !flags.recovery)
       console.error(
         "Cloudflare stores the key that unlocks your state. Choose a vault or file if you need an independent backup.",
@@ -418,6 +420,7 @@ export async function initialize(
       recovery,
       mfa,
     };
+    if (flags.idp !== undefined) config.idp = flags.idp.trim();
     if (recovery === "infisical") {
       config.vault = {
         project: await ask("vault-project", "Infisical project ID"),
@@ -442,7 +445,7 @@ export async function initialize(
   const managed = templates(config, release.version);
   const files: Record<string, string> = {
     ...managed,
-    "workspaces.tf": starter(choice),
+    "workspaces.tf": starter(),
     ".gitignore": gitignore(),
     ".gitattributes":
       "*.tf text eol=lf\n*.tf.json text eol=lf\n*.hcl text eol=lf\n.terraformignore text eol=lf\n",
@@ -461,7 +464,7 @@ export async function initialize(
     config.recovery === "cloudflare-only"
       ? " Cloudflare holds the only key. If you lose it, you cannot recover encrypted state."
       : config.recovery === "file"
-        ? " At install, supply --recovery-file PATH on protected storage outside this project. It will contain the plaintext recovery key."
+        ? " At install, supply --recovery-dir DIR on protected storage outside this project. It will contain the plaintext recovery key."
         : "";
   return {
     phase: "prepared",

@@ -7,11 +7,11 @@ Use the **target** CLI version on a reviewed checkout of your platform project. 
 
 ## Run the upgrade
 
-For example, to upgrade to `0.0.2` once published, run the following from the parent directory. Substitute the published target and keep that version through verification.
+To upgrade an older installation, run the following from the repository root. Substitute the published target and keep that version through verification. A prerelease can upgrade to the stable release of the same version. It cannot upgrade to another prerelease of that same version.
 
 ```sh
-target=0.0.2
-npx "@terroir-infra/cli@$target" upgrade ./platform
+target=@@RELEASE@@
+npx "@terroir-infra/cli@$target" upgrade ./plans/terroir
 ```
 
 The CLI updates the bundled Terraform modules and provider lock in place. Your own Terraform stays intact. Sign in as the owner, review the remote plan in your terminal and confirm the exact run when prompted. The same command waits for the apply and checks the service. You do not need a local Terraform installation.
@@ -25,8 +25,8 @@ The first upgrade from a release whose login does not identify the server needs 
 To preview file changes offline first, add `--dry-run`.
 
 ```sh
-target=0.0.2
-npx "@terroir-infra/cli@$target" upgrade ./platform --dry-run
+target=@@RELEASE@@
+npx "@terroir-infra/cli@$target" upgrade ./plans/terroir --dry-run
 ```
 
 Review generated file changes. Keep your resources in `workspaces.tf` or separate Terraform files. Resolve conflicts before starting. Terraform can produce the real plan only after the new service is running.
@@ -40,7 +40,7 @@ The service pauses ordinary work and drains writers. The CLI deploys the core, r
 If you stopped at the prompt or ran without a terminal, the owner can approve separately. Use the reviewed run ID and the same directory.
 
 ```sh
-npx "@terroir-infra/cli@$target" upgrade ./platform --resume --approve run-REPLACE
+npx "@terroir-infra/cli@$target" upgrade ./plans/terroir --resume --approve run-REPLACE
 ```
 
 Wait for publication, unlock, private gateway deployment and service verification. Verify the expected release, sign-in and [cloud grants](/runs/credentials/#3-deploy-verify-and-enable). Revoke the deployment token at Cloudflare. Review and commit the release lock, generated files and modules. Require a [zero-change run](/operations/recovery/#check-the-remote-run) before resuming automation.
@@ -61,8 +61,8 @@ The same page shows every grant that is still off as **Disabled**.
 Confirm the previous process stopped. Keep other writers paused. Use the same target, reviewed directory and owner identity. Keep the local `.terroir` upgrade journal through verification.
 
 ```sh
-npx "@terroir-infra/cli@$target" status ./platform
-npx "@terroir-infra/cli@$target" upgrade ./platform --resume
+npx "@terroir-infra/cli@$target" status ./plans/terroir
+npx "@terroir-infra/cli@$target" upgrade ./plans/terroir --resume
 ```
 
 Resuming does not grant approval. A failed deployment or uncertain apply needs inspection before a retry. Keep maintenance active until you can identify the original operation and verify its outcome.
