@@ -7,11 +7,12 @@ import { gunzipSync } from "node:zlib";
 import {
   configurationPath,
   extractConfiguration,
+  phaseTimeoutMs,
   type PhaseCommand,
   type PhaseResult,
 } from "../../../packages/runner-port/src/index.ts";
 import { credentials } from "./credentials.ts";
-import { sensitiveValues, type Secret } from "./mask.ts";
+import { parseValues, sensitiveValues, type Secret } from "./mask.ts";
 import { ProtectedLog } from "./protected-log.ts";
 import { digest, relay } from "./relay.ts";
 import {
@@ -194,18 +195,26 @@ export async function phase(
     command.relaySecret,
     Buffer.from("run:" + command.token).toString("base64"),
   ]);
-  // Masking is a safeguard for errors, not a boundary. A diff or a rendered plan
-  // prints far more values, so only errors show any of Terraform's own text.
   const protectedLog =
     command.protectedLogs || command.managementToken || command.variables.some((v) => v.sensitive)
       ? { init: new ProtectedLog("init"), phase: new ProtectedLog(command.phase) }
       : undefined;
   if (command.managementToken) secrets.add(command.managementToken);
-  const io = relay(command, secrets, signal);
+  // Leave time for cleanup and for the control plane to collect a successful
+  // result. Optional log reads and delivery must never consume that window.
+  const remaining = command.boundAt + phaseTimeoutMs(command) - Date.now() - 10_000;
+  const logSignal = protectedLog
+    ? AbortSignal.any([
+        signal,
+        remaining > 0 ? AbortSignal.timeout(remaining) : AbortSignal.abort(),
+      ])
+    : signal;
+  const io = relay(command, secrets, signal, logSignal);
   let created = false;
   let close = () => {};
   let stage = "preparation";
-  let explain: (() => Promise<string>) | undefined;
+  let pending: ProtectedLog | undefined;
+  let finishLog: ((success: boolean) => Promise<void>) | undefined;
   try {
     if (
       command.terraformVersion !== "1.17.3" ||
@@ -268,6 +277,7 @@ export async function phase(
     const invoke = async (args: string[]) => {
       signal.throwIfAborted();
       const events = args[0] === "init" ? protectedLog?.init : protectedLog?.phase;
+      pending = events;
       if (events) args.splice(1, 0, "-json");
       const child = spawn(...confined(terraform, args), {
         ...confinedUser,
@@ -299,8 +309,12 @@ export async function phase(
       const drain = async (stream: NodeJS.ReadableStream, name: string) => {
         stream.setEncoding("utf8");
         for await (const text of stream) {
-          if (protectedLog) {
-            if (events && name === "stdout" && !signal.aborted && !io.logsIncomplete) {
+          if (events) {
+            if (!signal.aborted && !io.logsIncomplete) {
+              if (name === "stderr") {
+                events.stderr(String(text));
+                continue;
+              }
               const messages = events.write(String(text));
               if (messages) await io.log(messages, true);
             }
@@ -329,23 +343,34 @@ export async function phase(
       }
     };
 
-    const show = async (args: string[]) => {
-      const { stdout } = await execute(...confined(terraform, ["show", "-json", ...args]), {
-        ...confinedUser,
-        cwd,
-        env,
-        signal,
-        timeout: 60_000,
-        maxBuffer: 32 * 1024 * 1024,
-      });
+    const show = async (args: string[], format: "human" | "json" = "json", stop = logSignal) => {
+      stop.throwIfAborted();
+      const { stdout } = await execute(
+        ...confined(terraform, ["show", format === "human" ? "-no-color" : "-json", ...args]),
+        {
+          ...confinedUser,
+          cwd,
+          env,
+          signal: stop,
+          killSignal: "SIGKILL",
+          timeout: 60_000,
+          maxBuffer: format === "human" ? 4 * 1024 * 1024 : artifactLimit,
+        },
+      );
       return stdout;
     };
     // Terraform saves a plan even when planning fails. It holds secrets that
     // a data source returned in this run and that no state has yet.
     const planned = join(root, "saved.tfplan");
+    let planJson: string | undefined;
     const known = async (): Promise<Secret[] | null> => {
       if (!command.formerSecrets) return null;
-      const found = [
+      const protectedInputs = new Set(
+        command.variables
+          .filter((v) => v.sensitive && v.category === "terraform")
+          .map((v) => v.key),
+      );
+      let found = [
         ...[...secrets].map((value) => ({ value, hcl: false })),
         ...command.variables.filter((v) => v.sensitive),
         ...command.formerSecrets,
@@ -361,6 +386,8 @@ export async function phase(
           await writeFile(copy, refused, daemonFile);
           documents.push([copy]);
         }
+      } else if (planJson) {
+        found = found.concat(sensitiveValues(parseValues(planJson), protectedInputs));
       } else {
         const bytes = await readOutput(planned, artifactLimit);
         if (bytes) {
@@ -370,18 +397,39 @@ export async function phase(
         }
       }
       const shown = [];
-      for (const args of documents) shown.push(sensitiveValues(JSON.parse(await show(args))));
+      for (const args of documents)
+        shown.push(sensitiveValues(parseValues(await show(args)), protectedInputs));
       return found.concat(...shown);
     };
-    if (protectedLog)
-      explain = async () =>
-        protectedLog[result.started ? "phase" : "init"].failure(await known().catch(() => null));
+    // Only the human rendering of the pinned plan may enter the mask. Never
+    // substitute show -json, or turn a failed log read into a failed apply.
+    finishLog = async (success) => {
+      const log = pending;
+      pending = undefined;
+      if (!log || signal.aborted || io.logsIncomplete) return;
+      if (logSignal.aborted) {
+        result.logsIncomplete = true;
+        return;
+      }
+      const found = log.canShowDetails ? await known().catch(() => null) : null;
+      const complete = success && log === protectedLog?.phase;
+      const plan =
+        complete && found && planJson && result.hasChanges
+          ? await show([file], "human").catch(() => null)
+          : "";
+      const details = await log
+        .details(found, plan ?? "", logSignal)
+        .catch(() => "Unable to mask Terraform details.\n");
+      if (details) await io.log(details, true);
+      if (plan === null) await io.log("Could not display the full plan.\n", true);
+      if (complete) await io.log(log.success(result), true);
+    };
 
     if (protectedLog) {
       // The stock cloud client skips the first three apply log lines.
       await io.log(
         (command.phase === "apply" ? "Terroir remote apply\n" : "") +
-          "Sensitive details are hidden.\nInitializing Terraform.\n",
+          "Terroir masks known secrets.\nInitializing Terraform.\n",
         true,
       );
     } else if (command.phase === "apply")
@@ -400,6 +448,7 @@ export async function phase(
       ])) !== 0
     )
       throw new Error("Initialization failed");
+    await finishLog(true);
     const lockBytes = (await readOutput(lock, artifactLimit)) ?? Buffer.alloc(0);
     if (saved && digest(lockBytes) !== saved.lockDigest) throw new Error("Lock changed");
 
@@ -465,12 +514,12 @@ export async function phase(
       const planBytes = await readOutput(planned, artifactLimit);
       if (!planBytes) throw new Error("Missing saved plan");
       await writeFile(file, planBytes, daemonFile);
-      const stdout = await show([file]);
-      count(result, stdout);
+      planJson = await show([file], "json", signal);
+      count(result, planJson);
       stage = "saved plan upload";
       const plan = await io.upload("plan", planBytes);
       stage = "plan JSON upload";
-      const json = await io.upload("plan-json", Buffer.from(stdout));
+      const json = await io.upload("plan-json", Buffer.from(planJson));
       stage = "provider lock upload";
       const provider = lockBytes.length ? await io.upload("lock", lockBytes) : null;
       result.savedPlan = {
@@ -484,7 +533,7 @@ export async function phase(
       };
     }
     timing.execution = Math.round(performance.now() - executing);
-    if (protectedLog) await io.log(protectedLog.phase.success(result), true);
+    await finishLog(true);
     result.exitCode = 0;
   } catch {
     result.error = signal.aborted
@@ -492,10 +541,7 @@ export async function phase(
       : stage === "phase authorization"
         ? "Could not verify the current inputs and permissions. Check the workspace and queue a fresh plan."
         : "Runner failed during " + stage;
-    if (explain && !signal.aborted)
-      await explain()
-        .then((text) => io.log(text, true))
-        .catch(() => {});
+    await finishLog?.(false).catch(() => {});
     await io.log(result.error + "\n", true).catch(() => {});
   } finally {
     if (io.logsIncomplete) result.logsIncomplete = true;

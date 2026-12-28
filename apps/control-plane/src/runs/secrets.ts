@@ -5,8 +5,8 @@ import type { ResolvedVariable } from "../variables";
 type Secret = Pick<ResolvedVariable, "value" | "hcl">;
 
 // A provider can copy a secret into a field that nobody marks as sensitive. It
-// stays in the state after the variable is replaced or removed, where an error
-// can quote it. Keep the newest values that applies received, for masking only.
+// stays in the state after the variable is replaced or removed, where a later
+// plan can print it. Keep the newest values that applies received, for masking only.
 const limit = 1024 * 1024;
 
 export async function rememberSecrets(

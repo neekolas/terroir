@@ -29,6 +29,7 @@ export function relay(
   command: Pick<PhaseCommand, "origin" | "token" | "runId" | "relaySecret">,
   secrets: Set<string>,
   signal: AbortSignal,
+  logSignal = signal,
 ) {
   let sequence = 0;
   let logsIncomplete = false;
@@ -48,7 +49,8 @@ export function relay(
       ...(checkpoint ? { body: checkpointBody(body), duplex: "half" } : { body }),
       redirect: "error",
       signal:
-        recoveryWindow ?? AbortSignal.any([signal, AbortSignal.timeout(logs ? 5_000 : 90_000)]),
+        recoveryWindow ??
+        AbortSignal.any([logs ? logSignal : signal, AbortSignal.timeout(logs ? 5_000 : 90_000)]),
     });
     if (!response.ok) {
       await response.body?.cancel();
@@ -60,14 +62,15 @@ export function relay(
   // The log sequence and recovery content digest are idempotency keys.
   // Never retry dispatch, and never advance a sequence on lost acknowledgement.
   async function deliver(kind: "logs" | "recovery", body: Payload, recoveryWindow?: AbortSignal) {
+    const stop = kind === "logs" ? logSignal : (recoveryWindow ?? signal);
     for (let attempt = 0; ; attempt++) {
       try {
-        recoveryWindow?.throwIfAborted();
+        stop.throwIfAborted();
         await request(kind, body, recoveryWindow);
         return;
       } catch (error) {
-        if (attempt >= 2 || (recoveryWindow ?? signal).aborted) throw error;
-        await sleep(100 * (attempt + 1), undefined, { signal: recoveryWindow });
+        if (attempt >= 2 || stop.aborted) throw error;
+        await sleep(100 * (attempt + 1), undefined, { signal: stop });
       }
     }
   }

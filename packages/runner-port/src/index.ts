@@ -36,8 +36,8 @@ export interface PhaseSpec {
   gatewayRevision: string;
   managementToken?: string;
   protectedLogs?: boolean;
-  // Values that earlier applies received. The runner only masks them in errors.
-  // Without this list it must not show the text of an error.
+  // Values that earlier applies received. Used only for log masking.
+  // Without this list it withholds free-form text.
   formerSecrets?: { value: string; hcl: boolean }[];
   configKey: string;
   configDigest: string;

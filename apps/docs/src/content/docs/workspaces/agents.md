@@ -23,7 +23,7 @@ A rule for a workspace replaces the rule of its project. If you lose access to a
 
 No level lets an agent open state, outputs or the values of variables, change settings, approve a destroy run or reach `platform-bootstrap`.
 
-An agent reads logs as you do. Terroir hides or masks the secrets that it knows, but in a workspace without sensitive variables a log shows the ordinary values that Terraform prints.
+An agent reads the same [run logs](/workspaces/variables/#what-appears-in-run-logs) as you. Even when a run uses secrets, the log can include non-sensitive plan and output values.
 
 :::caution[Text in a run can mislead an agent]
 Anyone who can change a configuration can put text into a log, an error or a resource name. An agent may take it for an instruction. Allow **Approve runs** only where you accept that risk.

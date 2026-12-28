@@ -302,6 +302,14 @@ output "proof" { value = terraform_data.fixture.output }
     assert(!display.includes(JSON.stringify(name)), "Human plan disclosed the fixture value");
     const raw = JSON.parse(await cli("show", "-json", plan));
     assert.equal(raw.resource_changes[0].change.after.input, name);
+    // The CLI override protects this run. Ordinary changes must still be visible.
+    mkdirSync(join(client, "child"));
+    writeFileSync(
+      join(client, "child/main.tf"),
+      'resource "terraform_data" "worker" { count = 1 }\n',
+    );
+    configure(configuration + '\nmodule "app" { source = "./child" }\n');
+    await cli("init");
     const applied = await terraform(client, ["apply", "-var=label=" + privateLabel], "yes\n");
     assert(applied.includes("Only 'yes' will be accepted"), "Missing interactive confirmation");
     assert(
@@ -313,6 +321,13 @@ output "proof" { value = terraform_data.fixture.output }
     const head = await pull();
     assert.equal(head.resources[0].type, "terraform_data");
     assert.equal(await output(), privateLabel);
+    assert(
+      applied.includes("Created module.app.terraform_data.worker[0]"),
+      "Missing creation progress",
+    );
+    assert(applied.includes("Initializing modules..."), "Missing remote init details");
+    assert(applied.includes("will be created"), "Missing human-readable plan");
+    assert.deepEqual(applied.match(/^Plan: .*$/gm), ["Plan: 2 to add, 0 to change, 0 to destroy."]);
     assert(!applied.includes(privateLabel), "Apply logged an input override");
     const rejected = await terraform(client, ["apply", plan], "", 1);
     const parked = (await runs()).find((r) => r.id === bookmark.run_id);
