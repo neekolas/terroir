@@ -77,7 +77,7 @@ These rules hold at every level:
 - Agents cannot start or approve a destroy run, target single resources or set variables.
 - An approval needs a comment.
 - Canceling an apply takes the right to approve, because it can leave infrastructure half changed. For people, the right to start runs is enough.
-- Agents get the names of variables without values, planned changes without values, and logs as people see them. In a workspace that never held a secret, a log includes the ordinary values that Terraform prints. They get no download links.
+- Agents get the names of variables without values, planned changes without values, and logs as people see them. Logs can include non-sensitive plan and output values, even in runs that use secrets. Agents get no download links.
 - A workspace that the policy hides looks as if it did not exist. Only the audit log tells the two apart.
 
 ### 3.3 Tools and tasks

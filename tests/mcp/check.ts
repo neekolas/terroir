@@ -86,6 +86,7 @@ async function configure(id: string, terraform: string) {
 }
 
 const answers: string[] = [];
+const nonLogAnswers: string[] = [];
 async function connect(
   jwt = agentJwt,
   version = "2026-07-28",
@@ -106,14 +107,15 @@ async function connect(
       requestInit: { headers: { "Cf-Access-Jwt-Assertion": jwt } },
     }),
   );
-  function read(answer: Json) {
+  function read(answer: Json, log = false) {
     answers.push(JSON.stringify(answer));
+    if (!log) nonLogAnswers.push(JSON.stringify(answer));
     const [first, second] = answer.content.map((part: Json) => part.text);
     const value: Json = first.startsWith("{") ? JSON.parse(first) : { error: first };
     return { value, text: second as string | undefined, failed: !!answer.isError };
   }
   async function call(name: string, args: Json = {}) {
-    return read((await client.callTool({ name, arguments: args })) as Json);
+    return read((await client.callTool({ name, arguments: args })) as Json, name === "get_run_log");
   }
   async function refused(name: string, args: Json, error: RegExp) {
     const { value, failed } = await call(name, args);
@@ -326,9 +328,14 @@ assert.equal(applied.value.decisions[0].comment, "Read the plan");
 await agent.refused("approve_run", { run: first, comment: "Again" }, /does not wait/);
 await agent.refused("cancel_run", { run: first }, /has ended/);
 
+const planLog = await agent.call("get_run_log", { run: first, phase: "plan" });
+assert(planLog.text!.includes("terraform_data.each[…] will be created"));
+assert(planLog.text!.includes("planned-value"));
 const log = await agent.call("get_run_log", { run: first, phase: "apply" });
 assert.equal(log.value.log_finished, true);
 assert.match(log.text!, /Apply complete! Resources: 2 added/);
+assert(log.text!.includes("Created terraform_data.each[…]"));
+assert(log.text!.includes("planned-value"), "Ordinary outputs should appear in run logs");
 const search = { run: first, phase: "apply", search: "COMPLETE!" };
 const matches = await agent.call("get_run_log", search);
 assert.equal(matches.value.matches, 1);
@@ -559,7 +566,9 @@ await agent.refused(
   { ...webRun, targets: ["terraform_data.x"] },
   /Unrecognized key: "targets"/,
 );
-for (const secret of ["run-value", "plain-value", "secret-value", "planned-value", "instance-key"])
+// Only the explicit log read includes the ordinary output, never the structured plan.
+assert(!nonLogAnswers.some((answer) => answer.includes("planned-value")));
+for (const secret of ["run-value", "plain-value", "secret-value", "instance-key"])
   assert(!answers.some((answer) => answer.includes(secret)), secret);
 
 // Turning agents off ends every connection with its next request, and stops an

@@ -56,7 +56,7 @@ it("keeps ordinary words when a short value or an object is secret", async () =>
     [secret("4821"), secret("true"), secret('{ region = "us", password = "hunter22" }', true)],
   );
   expect(text).toBe(
-    'pin [sensitive] refused on port 48211 with enabled = true and region "us" for password [sensitive]',
+    'pin [sensitive] refused on port 48211 with enabled = true and region "[sensitive]" for password [sensitive]',
   );
 });
 
@@ -110,12 +110,28 @@ const failed = (...events: object[]) => {
 };
 
 it("explains an error, but not when a secret in it can't be known", async () => {
-  const explained = await failed().failure([secret("hunter22")]);
+  const explained = await failed().details([secret("hunter22")]);
   expect(explained).toContain("Password [sensitive] was refused");
   expect(explained).toContain("main.tf line 4");
-  const ephemeral = failed({ type: "ephemeral_op_start" }).failure([secret("other-secret")]);
-  for (const text of [await ephemeral, await failed().failure(null)]) {
+  const ephemeral = failed({ type: "ephemeral_op_start" }).details([secret("other-secret")]);
+  for (const text of [await ephemeral, await failed().details(null)]) {
     expect(text).toContain("main.tf line 4");
     expect(text).not.toMatch(/hunter22|Login/);
   }
+});
+
+it("hides embedded credentials and indented multiline values in ordinary output", async () => {
+  const [text] = await mask(
+    [
+      'Creating module.app[0].terraform_data.item\n  prefixA1_b2suffix\n  pin: 245\n  first\n  second\n  mode: "ok"',
+    ],
+    [
+      { value: '{ token = "A1_b2", pin = 245 }', hcl: true },
+      { value: "first\nsecond", hcl: false },
+      { value: "ok", hcl: false },
+    ],
+  );
+  expect(text).toBe(
+    'Creating module.app[0].terraform_data.item\n  prefix[sensitive]suffix\n  pin: [sensitive]\n  [sensitive]\n  [sensitive]\n  mode: "[sensitive]"',
+  );
 });

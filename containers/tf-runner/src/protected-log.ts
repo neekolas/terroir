@@ -1,9 +1,8 @@
 import type { Phase, PhaseResult } from "../../../packages/runner-port/src/index.ts";
 import { mask, type Secret } from "./mask.ts";
 
-// Terraform 1.17.3 JSON UI 1.3. The human message, IDs, diagnostic details,
-// provisioner output and even instance keys can contain current or prior state.
-// Only errors show Terraform's own text, after known secrets are masked.
+// Terraform 1.17.3 JSON UI 1.3. Stream structural progress immediately.
+// Text that can contain values waits for the plan and state to be available.
 const actions = new Map([
   ["create", ["Creating", "Created"]],
   ["read", ["Reading", "Read"]],
@@ -20,33 +19,89 @@ function row(value: unknown): Row {
   return typeof value === "object" && value !== null ? (value as Row) : {};
 }
 
+// Keys on parent modules can contain the same values as keys on resources.
+function hideKeys(text: string) {
+  return text.replace(/(?<=[\p{ID_Continue}\]-])\["(?:[^"\\]|\\.)*"\]/gu, "[…]");
+}
+
 function resource(value: unknown) {
-  const r = row(value);
-  const type = r.resource_type;
-  const name = r.resource_name;
-  const identifier = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
+  const {
+    addr,
+    module,
+    resource,
+    resource_type: type,
+    resource_name: name,
+    resource_key: key,
+  } = row(value);
   if (
-    r.module === "" &&
-    r.resource_key === null &&
-    r.resource_key_unknown === undefined &&
-    typeof type === "string" &&
-    typeof name === "string" &&
-    identifier.test(type) &&
-    identifier.test(name) &&
-    r.addr === type + "." + name &&
-    r.resource === r.addr
+    typeof addr !== "string" ||
+    typeof module !== "string" ||
+    typeof resource !== "string" ||
+    typeof type !== "string" ||
+    typeof name !== "string" ||
+    addr.length > 8192 ||
+    addr !== (module && module + ".") + resource
   )
-    return type + "." + name;
-  return "a resource";
+    return "a resource";
+  const identifier = /^[\p{ID_Start}_][\p{ID_Continue}-]*$/u;
+  if (!identifier.test(type) || !identifier.test(name)) return "a resource";
+  const path = module ? hideKeys(module) + "." : "";
+  if (!/^(?:module\.[\p{ID_Start}_][\p{ID_Continue}-]*(?:\[(?:\d+|…)\])?\.)*$/u.test(path))
+    return "a resource";
+  const index =
+    key === null
+      ? ""
+      : typeof key === "string"
+        ? "[…]"
+        : typeof key === "number" && Number.isSafeInteger(key) && key >= 0
+          ? "[" + key + "]"
+          : null;
+  const prefix = resource.startsWith("data.")
+    ? "data."
+    : resource.startsWith("ephemeral.")
+      ? "ephemeral."
+      : "";
+  const label = prefix + type + "." + name + index;
+  return index !== null && hideKeys(resource) === label ? path + label : "a resource";
+}
+
+function text(value: unknown) {
+  return typeof value === "string" ? value : "";
 }
 
 function place(diagnostic: Row) {
   const { filename, start } = row(diagnostic.range);
-  return typeof filename === "string" ? `${filename} line ${row(start).line}` : "";
+  const line = row(start).line;
+  return typeof filename === "string" && Number.isSafeInteger(line)
+    ? filename + " line " + line
+    : "";
+}
+
+function diagnostic(item: Row, level: string) {
+  const { code, values } = row(item.snippet);
+  const used = (Array.isArray(values) ? values : [])
+    .map(row)
+    .map(({ traversal, statement }) => "      " + text(traversal) + " " + text(statement) + "\n")
+    .join("");
+  const address = text(item.address);
+  const detail = text(item.detail);
+  return (
+    "\n" +
+    level +
+    ": " +
+    text(item.summary) +
+    "\n" +
+    (address && "  with " + address + "\n") +
+    (place(item) && "  on " + place(item) + "\n") +
+    (text(code) && "    " + text(code) + "\n") +
+    used +
+    (detail && "\n" + detail.trimEnd() + "\n") +
+    "\n"
+  );
 }
 
 // The cloud CLI and its integration tests expect Terraform's summary format.
-// Never forward @message or report a phase success before checking the exit code.
+// Use validated counts and wait until the exit code is known.
 function applySummary(changes: Row) {
   const { add, change, remove, import: imports, operation } = changes;
   if (
@@ -61,15 +116,20 @@ function applySummary(changes: Row) {
   return `Apply complete! Resources: ${imported}${add} added, ${change} changed, ${remove} destroyed.\n`;
 }
 
-const errorLimit = 1024 * 1024;
+const recordLimit = 1024 * 1024;
+const detailLimit = 4 * recordLimit;
 
 export class ProtectedLog {
   private readonly phase: Phase | "init";
-  private readonly errors: Row[] = [];
-  private errorSize = 0;
+  private messages = "";
+  private stderrText = "";
+  private stderrOverflow = false;
+  private diagnostics = "";
+  private locations = "";
   private omitted = false;
   private ephemeral = false;
   private ready = false;
+  private incomplete = false;
   private line: string | null = "";
   private summary?: string;
 
@@ -89,53 +149,51 @@ export class ProtectedLog {
     return `Plan: ${imports}${add} to add, ${change} to change, ${remove} to destroy.\n`;
   }
 
-  // Report the errors once Terraform has stopped and its secrets are known.
-  // Pass null when they are not. The place still comes from the source code.
-  async failure(secrets: Secret[] | null) {
-    // Terraform keeps ephemeral values out of the state and the plan, so
-    // nothing here can recognize one.
-    const reason = this.ephemeral
-      ? "this run uses ephemeral values"
-      : "its secrets could not be masked";
+  // Reserve a separate budget for diagnostics. A chatty provisioner must not
+  // displace the error that explains a failed apply.
+  private append(message: string) {
+    if (this.messages.length + message.length > detailLimit) this.omitted = true;
+    else this.messages += message;
+  }
+
+  stderr(chunk: string) {
+    if (this.stderrText.length + chunk.length > recordLimit) {
+      this.stderrText = "";
+      this.stderrOverflow = true;
+      this.omitted = true;
+    }
+    if (!this.stderrOverflow) this.stderrText += chunk;
+  }
+
+  get canShowDetails() {
+    return this.ready && !this.ephemeral && !this.incomplete && this.line === "";
+  }
+
+  async details(secrets: Secret[] | null, plan = "") {
     const more = this.omitted ? "Some messages were too long to show.\n" : "";
-    if (!this.errors.length) return more;
-    if (secrets && !this.ephemeral) {
-      const texts = this.errors.flatMap(({ summary, address, detail, snippet }) => {
-        const { code, values } = row(snippet);
-        const used = (Array.isArray(values) ? values : [])
-          .map(row)
-          .map(({ traversal, statement }) => `      ${traversal} ${statement}\n`);
-        return [summary, address, code, used.join(""), detail].map((text) =>
-          typeof text === "string" ? text : "",
-        );
-      });
+    // An ephemeral value never appears in the state or the plan. A missing
+    // version or partial event can also mean we missed an ephemeral operation.
+    if (this.canShowDetails && secrets) {
+      const texts = [this.messages, this.stderrText, this.diagnostics, plan].map((part) =>
+        // Remove framing before masking so it cannot split a known value.
+        hideKeys(part.replaceAll("\x02", "").replaceAll("\x03", "")).replace(
+          /\/signed\/[^\s"']+/g,
+          "/signed/[sensitive]",
+        ),
+      );
       const masked = await mask(texts, secrets).catch(() => null);
       if (masked)
         return (
-          this.errors
-            .map((error, index) => {
-              const [summary, address, code, used, detail] = masked.slice(index * 5);
-              return (
-                `\nError: ${summary}\n` +
-                (address && `  with ${address}\n`) +
-                (place(error) && `  on ${place(error)}\n`) +
-                (code && `    ${code}\n`) +
-                used +
-                (detail && `\n${detail.trimEnd()}\n`)
-              );
-            })
-            .join("") +
-          "\n" +
-          more
+          masked
+            .filter(Boolean)
+            .map((part) => (part.endsWith("\n") ? part : part + "\n"))
+            .join("") + more
         );
     }
-    return (
-      this.errors
-        .map((error) => `Terraform reported an error${place(error) && ` in ${place(error)}`}.\n`)
-        .join("") +
-      `The error text is hidden because ${reason}.\n` +
-      more
-    );
+    const reason = this.ephemeral
+      ? "this run uses ephemeral values"
+      : "secrets could not be masked";
+    return this.locations + "Terraform details are hidden because " + reason + ".\n" + more;
   }
 
   // Only complete newline-framed records can emit text. Drop an oversized
@@ -147,9 +205,9 @@ export class ProtectedLog {
       const end = newline < 0 ? chunk.length : newline;
       if (this.line !== null)
         this.line =
-          this.line.length + end - at > errorLimit ? null : this.line + chunk.slice(at, end);
+          this.line.length + end - at > recordLimit ? null : this.line + chunk.slice(at, end);
       if (newline < 0) break;
-      if (this.line === null) this.omitted = true;
+      if (this.line === null) this.omitted = this.incomplete = true;
       if (this.line) output += this.event(this.line);
       this.line = "";
       at = end + 1;
@@ -162,6 +220,7 @@ export class ProtectedLog {
     try {
       event = row(JSON.parse(line));
     } catch {
+      this.incomplete = true;
       return "";
     }
     if (event["@module"] !== "terraform.ui") return "";
@@ -170,20 +229,52 @@ export class ProtectedLog {
       return "";
     }
     if (!this.ready) return "";
+    if (typeof event.type === "string" && event.type.startsWith("ephemeral_op_"))
+      this.ephemeral = true;
     const hook = row(event.hook);
+    const target = resource(hook.resource);
+    const seconds = hook.elapsed_seconds;
+    const elapsed =
+      typeof seconds === "number" && Number.isSafeInteger(seconds) && seconds >= 0
+        ? " after " + seconds + "s"
+        : "";
     switch (event.type) {
-      case "diagnostic":
-        if (event["@level"] === "warn") return "Terraform reported a warning.\n";
-        if (event["@level"] !== "error") return "";
-        this.errorSize += line.length;
-        if (this.errorSize > errorLimit) this.omitted = true;
-        else this.errors.push(row(event.diagnostic));
+      case "diagnostic": {
+        const level = event["@level"] === "warn" ? "Warning" : "Error";
+        const item = row(event.diagnostic);
+        const message = diagnostic(item, level);
+        if (this.diagnostics.length + message.length > recordLimit) this.omitted = true;
+        else {
+          this.diagnostics += message;
+          const location = place(item);
+          this.locations += level + (location && " in " + location) + ".\n";
+        }
         return "";
-      case "ephemeral_op_start":
-        this.ephemeral = true;
+      }
+      case "init_output":
+      case "log":
+        if (typeof event["@message"] === "string") this.append(event["@message"] + "\n");
         return "";
+      case "outputs":
+        if (this.phase === "apply")
+          for (const [name, raw] of Object.entries(row(event.outputs))) {
+            const output = row(raw);
+            const value = output.sensitive === false ? JSON.stringify(output.value) : "[sensitive]";
+            if (value !== undefined) this.append(name + " = " + value + "\n");
+          }
+        return "";
+      case "provision_start":
+        return "Provisioning " + target + ".\n";
+      case "provision_progress":
+        if (typeof hook.output === "string") this.append(target + ": " + hook.output + "\n");
+        return "";
+      case "provision_complete":
+        return "Provisioned " + target + ".\n";
       case "refresh_start":
-        return "Refreshing " + resource(hook.resource) + ".\n";
+        return "Refreshing " + target + ".\n";
+      case "refresh_complete":
+        if (typeof hook.id_value === "string") this.append(target + ": id=" + hook.id_value + "\n");
+        return "Refreshed " + target + ".\n";
       case "resource_drift":
         return "Drift detected for " + resource(row(event.change).resource) + ".\n";
       case "planned_change": {
@@ -193,7 +284,7 @@ export class ProtectedLog {
         return "";
       }
       case "provision_errored":
-        return "Provisioning failed for " + resource(hook.resource) + ".\n";
+        return "Provisioning failed for " + target + ".\n";
       case "change_summary":
         if (this.phase === "apply") this.summary = applySummary(row(event.changes));
         return "";
@@ -201,14 +292,14 @@ export class ProtectedLog {
     if (typeof hook.action !== "string") return "";
     const verbs = actions.get(hook.action);
     if (!verbs) return "";
-    const target = resource(hook.resource);
     switch (event.type) {
       case "apply_start":
         return verbs[0] + " " + target + ".\n";
       case "apply_progress":
-        return "Still " + verbs[0].toLowerCase() + " " + target + ".\n";
+        return "Still " + verbs[0].toLowerCase() + " " + target + elapsed + ".\n";
       case "apply_complete":
-        return verbs[1] + " " + target + ".\n";
+        if (typeof hook.id_value === "string") this.append(target + ": id=" + hook.id_value + "\n");
+        return verbs[1] + " " + target + elapsed + ".\n";
       case "apply_errored":
         return "Failed to " + hook.action + " " + target + ".\n";
       default:

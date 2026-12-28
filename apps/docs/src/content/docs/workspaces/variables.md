@@ -48,9 +48,15 @@ An environment variable can change which servers a provider talks to and which p
 
 :::caution[Who can read a secret]
 **Sensitive · write only** hides a saved value in the UI and variable API. Anyone who can run arbitrary plan code can still read it. Leave the value blank when editing to preserve a secret. Supply a value to rotate it, remove sensitivity or change its key, category or HCL setting. If Terraform manages the variable and you change only `hcl`, run `terraform apply -replace=<address>`.
-
-When a run that involves secrets fails, everyone who may view the run sees Terraform's error with known secrets replaced by `[sensitive]`. Terroir cannot recognize values shorter than four characters or secrets that are not marked as sensitive. A run that opens an ephemeral resource shows only where the error is.
 :::
+
+## What appears in run logs
+
+Anyone who can read the run can see ordinary plan and output values in the log. Terroir automatically protects logs for bootstrap runs, sensitive inputs and CLI overrides. Protection stays on after an apply starts with sensitive inputs or Terraform saves sensitive values in state. Removing a variable can leave its old value in state.
+
+In a protected log, follow resources by module, name and numeric index. For example, `module.api[0].aws_instance.web[…]` hides the quoted instance key. Some details appear only after Terraform stops, when Terroir can check the plan and state for new secrets. Terroir replaces known secrets with `[sensitive]`. If it cannot check the secrets or the run opens an ephemeral resource, it withholds those details.
+
+Mark secrets as sensitive and run only trusted code. Masking can miss unmarked values, transformed secrets and old values Terroir never recorded.
 
 ## Share outputs from core-network with api-dev
 

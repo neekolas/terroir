@@ -9,18 +9,18 @@ export interface Secret {
 // A shared piece of this length is masked, so a secret that was cut short,
 // wrapped over lines or encoded together with other text stays hidden.
 const piece = 8;
-// Shorter values are ordinary words and numbers. Masking them hides the error
-// and protects nothing.
-const shortest = 4;
 const words = new Set(["true", "false", "null"]);
 const limit = 8 * 1024 * 1024;
 const mark = "[sensitive]";
 
-// Quoted strings are the values in an HCL expression. The attribute names
-// around them are not secret. A heredoc has no quotes, so keep its text.
+// Collect both string and numeric HCL literals. A heredoc may have no
+// quotes, so keep its text as well.
 function parts({ value, hcl }: Secret) {
   if (!hcl) return [value];
-  const quoted = [...value.matchAll(/"(?:[^"\\]|\\.)*"/g)].map(([text]) => {
+  const literals = [
+    ...value.matchAll(/"(?:[^"\\]|\\.)*"|(?<![\w.-])-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?![\w.-])/g),
+  ].flatMap(([text]) => {
+    if (!text.startsWith('"')) return [text, String(Number(text))];
     const literal = text.replace(/([$%])\1\{/g, "$1{");
     try {
       return String(JSON.parse(literal));
@@ -28,15 +28,16 @@ function parts({ value, hcl }: Secret) {
       return literal.slice(1, -1);
     }
   });
-  return quoted.length && !value.includes("<<") ? quoted : [...quoted, value.trim()];
+  return literals.length && !value.includes("<<") ? literals : [...literals, value.trim()];
 }
 
-// Errors rarely quote a secret as it was entered. Connection strings, request
+// Logs rarely quote a secret as it was entered. Connection strings, request
 // URLs and echoed JSON each write it in their own way.
 function* spellings(value: string) {
   yield value;
   const json = JSON.stringify(value).slice(1, -1);
   yield json;
+  yield json.replace(/[$%]\{/g, (prefix) => prefix[0] + prefix);
   yield JSON.stringify(json).slice(1, -1);
   // Go writes these three characters as escapes in JSON.
   yield json.replace(/[<>&]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
@@ -58,6 +59,11 @@ function* spellings(value: string) {
       .join("");
   yield bytes.toString("hex");
   yield bytes.toString("hex").toUpperCase();
+  // Include the complete encoding for short credentials. Partial Base64
+  // fragments shorter than a piece can match ordinary words.
+  yield bytes.toString("base64");
+  yield bytes.toString("base64url");
+  if (bytes.length < 6) return;
   // The text before a secret decides which of three Base64 forms it takes.
   // Leave out the characters at each end that also encode its neighbors.
   for (let shift = 0; shift < 3; shift++) {
@@ -65,70 +71,92 @@ function* spellings(value: string) {
       .toString("base64")
       .replace(/=+$/, "")
       .slice(shift && shift + 1, -1);
+    if (encoded.length < piece) continue;
     yield encoded;
     yield encoded.replaceAll("+", "-").replaceAll("/", "_");
   }
 }
 
-// Mask every text with the same secrets. Index the short texts, not the
-// secrets, which can hold many megabytes.
+// Index pieces of the secrets once, then scan the output. A long plan needs
+// only one byte per character for overlapping matches, not a map of positions.
+// Exceeding a bound withholds the text, never a partially masked result.
 export async function mask(texts: string[], secrets: Iterable<Secret>) {
+  if (texts.length > 65536 || texts.reduce((n, text) => n + text.length, 0) > limit)
+    throw new Error("Too much log text");
   const values = new Set<string>();
   let size = 0;
-  for (const secret of secrets)
+  for (const secret of secrets) {
+    size += secret.value.length;
+    if (size > limit || secret.value.length > 256 * 1024) throw new Error("Too many secrets");
     for (const value of parts(secret)) {
-      if (value.length < shortest || words.has(value) || values.has(value)) continue;
-      size += value.length;
-      if (size > limit) throw new Error("Too many secrets");
+      if (!value || words.has(value)) continue;
       values.add(value);
+      // Terraform adds indentation to heredocs and other multiline values.
+      if (value.includes("\n"))
+        for (const line of value.split("\n")) if (line.trim()) values.add(line.trim());
+      if (values.size > 65536) throw new Error("Too many secret values");
     }
-  const hidden = texts.map((text) => new Uint8Array(text.length));
-  const places = new Map<string, [number, number][]>();
-  texts.forEach((text, index) => {
-    for (let at = 0; at + piece <= text.length; at++) {
-      const key = text.slice(at, at + piece);
-      const found = places.get(key);
-      if (found) found.push([index, at]);
-      else places.set(key, [[index, at]]);
-    }
-  });
+  }
+  const patterns = new Map<number, Set<string>>();
+  let total = 0;
   let work = 0;
   for (const value of values) {
     for (const spelling of new Set(spellings(value))) {
-      for (let at = 0; at + piece <= spelling.length; at++) {
-        const key = spelling.slice(at, at + piece);
-        for (const [index, start] of places.get(key) ?? [])
-          hidden[index].fill(1, start, start + piece);
-        // One match hides every place, so the next secret need not repeat it.
-        places.delete(key);
+      const length = Math.min(piece, spelling.length);
+      if (!length) continue;
+      let group = patterns.get(length);
+      if (!group) patterns.set(length, (group = new Set()));
+      total += spelling.length;
+      if (total > 64 * 1024 * 1024) throw new Error("Too many secret spellings");
+      for (let at = 0; at + length <= spelling.length; at++) {
+        group.add(spelling.slice(at, at + length));
+        if (group.size > 1024 * 1024) throw new Error("Too many secret fragments");
       }
       work += spelling.length;
-    }
-    if (value.length < piece)
-      texts.forEach((text, index) => {
-        for (let at = text.indexOf(value); at >= 0; at = text.indexOf(value, at + 1))
-          if (
-            !/[\p{L}\p{N}_]$/u.test(text.slice(0, at)) &&
-            !/^[\p{L}\p{N}_]/u.test(text.slice(at + value.length))
-          )
-            hidden[index].fill(1, at, at + value.length);
-      });
-    // The daemon must keep answering while it works through a large state.
-    if (work > 1024 * 1024) {
-      work = 0;
-      await setImmediate();
+      if (work > 1024 * 1024) {
+        work = 0;
+        await setImmediate();
+      }
     }
   }
-  return texts.map((text, index) => {
+
+  const masked: string[] = [];
+  let remaining = limit;
+  for (const text of texts) {
+    const hidden = new Uint8Array(text.length);
+    for (const [length, group] of patterns) {
+      for (let at = 0; at + length <= text.length; at++) {
+        if (++work > 1024 * 1024) {
+          work = 0;
+          await setImmediate();
+        }
+        const part = text.slice(at, at + length);
+        if (!group.has(part)) continue;
+        // Avoid turning every 'a' or '1' in a plan into a redaction. Match
+        // tiny words as tokens, and short PINs separately from longer numbers.
+        if (length < piece) {
+          const adjacent = /^\d+$/.test(part) ? /\d/ : length < 4 ? /[\p{L}\p{N}_]/u : null;
+          if (
+            adjacent &&
+            (adjacent.test(text.charAt(at - 1)) || adjacent.test(text.charAt(at + length)))
+          )
+            continue;
+        }
+        hidden.fill(1, at, at + length);
+      }
+    }
     let output = "";
     for (let at = 0; at < text.length;) {
       const start = at;
-      const covered = hidden[index][at];
-      while (at < text.length && hidden[index][at] === covered) at++;
+      const covered = hidden[at];
+      while (at < text.length && hidden[at] === covered) at++;
       output += covered ? mark : text.slice(start, at);
+      if (output.length > remaining) throw new Error("Too much masked text");
     }
-    return output;
-  });
+    remaining -= output.length;
+    masked.push(output);
+  }
+  return masked;
 }
 
 function row(value: unknown): Row {

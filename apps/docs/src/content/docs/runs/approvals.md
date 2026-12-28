@@ -50,7 +50,7 @@ If state, effective variables, workspace cloud grants or GitHub trust changed, T
 
 ## Verify or stop the run
 
-Follow **Run console → Apply** until the run shows **applied**. Check **State** and the expected outputs. If the workspace shows **Locked**, check the holder and reason before asking the holder to unlock it.
+Follow **Run console → Apply** until the run shows **applied**. In a [protected log](/workspaces/variables/#what-appears-in-run-logs), some details appear only after Terraform stops. Check **State** and the expected outputs. If the workspace shows **Locked**, check the holder and reason before asking the holder to unlock it.
 
 Use **Cancel run** to request a graceful stop. After 30 seconds an admin can **Force cancel** a run still planning or applying. Cancellation cannot undo changes already made. For **Uncertain apply**, follow [recovery](/operations/recovery/) before starting another run.
 

@@ -453,8 +453,7 @@ export class RunDO extends DurableObject<Env> {
       }
       const tokenHash = await sha256(token);
       const sensitive = variables.some((variable) => variable.sensitive);
-      // Unreadable former values only cost the text of an error. They must not
-      // stop the run, and the runner hides that text without them.
+      // Unreadable former values suppress free-form log text, never the run.
       const secrets = await rememberSecrets(
         this.env,
         r.workspaceId,
@@ -472,7 +471,7 @@ export class RunDO extends DurableObject<Env> {
         timeoutMinutes,
         r.bootstrap || sensitive,
         bootstrapScope(r),
-        // An apply whose secrets were not recorded must hide later errors.
+        // An apply whose secrets were not recorded must withhold later log details.
         secrets ? secrets.applied : sensitive ? "unreadable" : undefined,
       );
       const active = this.activePreparation(job);
