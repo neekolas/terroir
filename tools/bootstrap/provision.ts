@@ -1,4 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { accountSubdomain, workersHostname } from "./hostname.ts";
 import { Halt, probe, Unready, workers, type Bindings } from "./probes.ts";
 import {
   accessIds,
@@ -8,7 +9,14 @@ import {
   mfaRequired,
   routeChecks,
 } from "./provision-access.ts";
-import { cloudflare, database, journal, type Cloudflare, type Journal } from "./provision-api.ts";
+import {
+  checkWorkerIdentity,
+  cloudflare,
+  database,
+  journal,
+  type Cloudflare,
+  type Journal,
+} from "./provision-api.ts";
 import { writeInstallation, type Installation } from "./scaffold.ts";
 import { digest, ensure } from "./upgrade-api.ts";
 import { checkVault, provisionVault } from "./vault.ts";
@@ -129,19 +137,35 @@ async function prepare(
       (!cloud.fingerprint || cloud.fingerprint === log.get("vaultFingerprint")),
     "Storage, deployment or recovery records differ. Check the selected installation.",
   );
-  const attached = await findDomain(api, base, c.hostname);
-  if (attached) {
+  if (cloud.zone) {
+    const attached = await findDomain(api, base, c.hostname);
+    if (attached) {
+      ensure(
+        log.get("workers") &&
+          log.get("attaching") === c.hostname &&
+          (!log.get("domain") || log.get("domain") === attached.id),
+        "The hostname is in use. No matching installation record.",
+      );
+      validateDomain(attached, c, cloud, env);
+    } else
+      ensure(!log.get("domain"), "The installed custom domain is missing. Inspect the deployment.");
+    await routeChecks(api, cloud.zone, c.hostname, !!attached);
+  } else if (log.get("domain")) {
     ensure(
-      log.get("workers") &&
-        log.get("attaching") === c.hostname &&
-        (!log.get("domain") || log.get("domain") === attached.id),
-      "The hostname is in use. No matching installation record.",
+      log.get("workers") && log.get("attaching") === c.hostname && log.get("domain") === c.hostname,
+      "The installed workers.dev hostname does not match the installation record.",
     );
-    validateDomain(attached, c, cloud, env);
-  } else
-    ensure(!log.get("domain"), "The installed custom domain is missing. Inspect the deployment.");
-  await routeChecks(api, cloud.zone, c.hostname, !!attached);
-  const agents = await access(api, c, cloud, log);
+    await workers(env, token, "attached");
+  }
+  // Preflight is read-only, including after a lost reply from route attachment.
+  const agents = await access(api, c, cloud, log).catch((error) => {
+    if (!cloud.zone && log.get("attaching") && !log.get("domain"))
+      throw new Halt(
+        "Cannot verify Access after interrupted setup. Immediately check and disable the control plane's workers.dev route before retrying. " +
+          (error instanceof Halt ? error.message : ""),
+      );
+    throw error;
+  });
   const missing = await buckets(api, base, c, log);
   if (!log.get("deploying")) {
     const [containers, workflows] = await Promise.all([
@@ -227,6 +251,71 @@ function validateDomain(d: Domain, c: Installation, cloud: Cloud, env: Bindings)
   );
 }
 
+async function verifyRoute(env: Bindings, token: string) {
+  await workers(env, token, "attached");
+  // DNS and certificates may take a little time to propagate. A definite
+  // authentication mismatch must close the route without waiting.
+  const deadline = Date.now() + 120_000;
+  for (;;) {
+    try {
+      await probe(env);
+      break;
+    } catch (e) {
+      const definite = e instanceof Halt && !(e instanceof Unready);
+      if (definite || Date.now() >= deadline) throw e;
+      await delay(2500);
+    }
+  }
+}
+
+// Publish only the control plane. The account-wide subdomain is read-only.
+// A crash after the POST can leave the route active with just the intent recorded.
+async function exposeWorkersDev(api: Cloudflare, token: string, env: Bindings, log: Journal) {
+  const account = env.CLOUDFLARE_ACCOUNT_ID;
+  const worker = env.WORKER_NAME;
+  const host = workersHostname(worker, await accountSubdomain(api, account));
+  ensure(
+    "https://" + host === env.APP_ORIGIN,
+    "The workers.dev hostname changed during deployment.",
+  );
+  const script = "/accounts/" + account + "/workers/scripts/" + worker;
+  await checkWorkerIdentity(api, script, env.TERROIR_INSTALL_ID);
+  const route = script + "/subdomain";
+  const { result } = await api.call<{ enabled: boolean; previews_enabled: boolean }>(route);
+  ensure(
+    typeof result.enabled === "boolean" && result.previews_enabled === false,
+    "Check the control plane's workers.dev route and disable preview URLs.",
+  );
+  if (result.enabled) {
+    ensure(
+      log.get("attaching") === host,
+      "Unexpected public workers.dev route. Inspect the deployment.",
+    );
+  } else {
+    await workers(env, token, "unrouted");
+    await log.put("attaching", host);
+  }
+  const setRoute = (enabled: boolean) =>
+    api.call(route, "POST", { enabled, previews_enabled: false });
+  try {
+    if (!result.enabled) await setRoute(true);
+    await verifyRoute(env, token);
+  } catch {
+    try {
+      await setRoute(false);
+      await workers(env, token, "unrouted");
+    } catch {
+      throw new Halt(
+        "Could not confirm route closure. Immediately disable the control plane's workers.dev route in Cloudflare.",
+      );
+    }
+    throw new Halt(
+      "Closed the new route after verification failed. Check Access and Worker health before resuming.",
+    );
+  }
+  await log.put("domain", host);
+}
+
 async function expose(
   api: Cloudflare,
   token: string,
@@ -236,6 +325,7 @@ async function expose(
   log: Journal,
 ) {
   const base = "/accounts/" + cloud.account;
+  if (!cloud.zone) return exposeWorkersDev(api, token, env, log);
   const existing = await findDomain(api, base, c.hostname);
   if (existing) {
     ensure(log.get("attaching") === c.hostname, "Hostname already in use.");
@@ -258,20 +348,7 @@ async function expose(
       })
     ).result;
     validateDomain(domain, c, cloud, env);
-    await workers(env, token, "attached");
-    // DNS and certificates may take a little time to propagate. A definite
-    // authentication mismatch must close the route without waiting.
-    const deadline = Date.now() + 120_000;
-    for (;;) {
-      try {
-        await probe(env);
-        break;
-      } catch (e) {
-        const definite = e instanceof Halt && !(e instanceof Unready);
-        if (definite || Date.now() >= deadline) throw e;
-        await delay(2500);
-      }
-    }
+    await verifyRoute(env, token);
   } catch {
     try {
       const actual = await findDomain(api, base, c.hostname);
@@ -323,7 +400,7 @@ export async function provision(
   const preview = [
     ...(options.recoveryFile ? ["Plaintext recovery key file " + options.recoveryFile] : []),
     "Installation " + config.id + " / " + config.prefix,
-    "Account " + cloud.account + " / zone " + cloud.zone,
+    "Account " + cloud.account + (cloud.zone ? " / zone " + cloud.zone : " / workers.dev"),
     "Access " +
       cloud.team +
       " / provider " +
@@ -335,7 +412,8 @@ export async function provision(
     missing.length ? "Create buckets " + missing.join(", ") : "Reuse the three recorded buckets",
     current?.get("domain")
       ? "Verify existing deployment"
-      : "Install Access policies, two Workers, runner, workflow and custom domain",
+      : "Install Access policies, two Workers, runner, workflow and " +
+        (cloud.zone ? "custom domain" : "workers.dev route"),
     ...(current ? ["Installation record " + current.snapshot] : []),
   ];
   ensure(
@@ -459,7 +537,15 @@ export async function teardownPlan(config: Installation, token: string): Promise
       cloud.account +
       ". Confirm recoverable backups before removing anything.",
     "Enable maintenance and drain all work. Confirm the reviewed account and resource IDs in Cloudflare.",
-    "Detach " + config.hostname + " (" + domainId(log.get("domain")) + ") and verify DNS removal.",
+    cloud.zone
+      ? "Detach " +
+        config.hostname +
+        " (" +
+        domainId(log.get("domain")) +
+        ") and verify DNS removal."
+      : "Disable " +
+        config.hostname +
+        " on the control plane and verify route closure. Keep the shared account subdomain.",
     "Remove " +
       env.WORKER_NAME +
       " and " +

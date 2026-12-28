@@ -6,6 +6,9 @@ import { isDeepStrictEqual } from "node:util";
 import type { CliStatus } from "../../apps/cli/src/cli-types.ts";
 import { isNewerRelease, isRelease } from "../../packages/domain/src/release.ts";
 import { agentInstructions } from "./agent-instructions.ts";
+import { accountSubdomain, isWorkersDev, workersHostname } from "./hostname.ts";
+import { cloudToken } from "./prompt.ts";
+import { cloudflare } from "./provision-api.ts";
 import { Halt } from "./probes.ts";
 import { platformArchive, regular, replaceFile, sha256, terraformFiles } from "./refresh.ts";
 import type { Release } from "./runtime.ts";
@@ -15,6 +18,7 @@ export interface Installation {
   id: string;
   prefix: string;
   hostname: string;
+  workersDevAccount?: string;
   organization: string;
   owner: string;
   recovery: "infisical" | "external" | "file" | "cloudflare-only";
@@ -24,7 +28,7 @@ export interface Installation {
   mfa?: "required" | "optional";
   cloud?: {
     account: string;
-    zone: string;
+    zone?: string;
     team: string;
     idp: string;
     store?: string;
@@ -62,6 +66,7 @@ function validate(config: Installation) {
       "id",
       "prefix",
       "hostname",
+      "workersDevAccount",
       "organization",
       "owner",
       "recovery",
@@ -77,6 +82,14 @@ function validate(config: Installation) {
     matches(config.hostname, hostname) && config.hostname.length <= 253,
     "Supply a hostname such as tf.example.org without a URL scheme or path.",
   );
+  if (config.workersDevAccount !== undefined) {
+    check(
+      matches(config.workersDevAccount, /^[a-f0-9]{32}$/) &&
+        config.hostname ===
+          workersHostname(config.prefix + "-control-plane", config.hostname.split(".")[1]),
+      "Unexpected workers.dev account or hostname. Restore terroir.json.",
+    );
+  } else check(!isWorkersDev(config.hostname), "Omit --hostname to use workers.dev.");
   check(
     matches(config.organization, slug),
     "Use letters, numbers, underscores or hyphens for the organization.",
@@ -109,7 +122,10 @@ function validate(config: Installation) {
   if (cloud !== undefined) {
     check(
       fields(cloud, ["account", "zone", "team", "idp", "store", "db", "fingerprint", "deployed"]) &&
-        [cloud.account, cloud.zone, cloud.idp].every((value) => matches(value, identifier)) &&
+        [cloud.account, cloud.idp].every((value) => matches(value, identifier)) &&
+        (config.workersDevAccount
+          ? cloud.zone === undefined && cloud.account === config.workersDevAccount
+          : matches(cloud.zone, identifier)) &&
         matches(cloud.team, /^[a-z0-9-]+\.cloudflareaccess\.com$/) &&
         (cloud.db === undefined || matches(cloud.db, identifier)) &&
         (cloud.store === undefined || matches(cloud.store, identifier)) &&
@@ -155,6 +171,8 @@ function identity(c: Installation) {
       c.vault?.project,
       c.vault?.environment,
       c.vault?.path,
+      // Keep the original lock digest for existing custom domains.
+      ...(c.workersDevAccount ? [c.workersDevAccount] : []),
     ]),
   );
 }
@@ -351,7 +369,20 @@ export async function initialize(
   let choice: string;
   let config: Installation;
   try {
-    const hostname = (await ask("hostname", "Hostname (tf.example.org)")).toLowerCase();
+    const hostname = flags.hostname?.trim().toLowerCase();
+    const workersDevAccount =
+      hostname === undefined
+        ? await ask(
+            "account",
+            "Cloudflare account ID for workers.dev",
+            process.env.CLOUDFLARE_ACCOUNT_ID,
+          )
+        : undefined;
+    if (workersDevAccount !== undefined)
+      check(
+        /^[a-f0-9]{32}$/.test(workersDevAccount),
+        "Supply the Cloudflare account ID with --account.",
+      );
     const organization = await ask("org", "Organization");
     const owner = (await ask("owner", "First owner email")).toLowerCase();
     choice = await ask("starter", "Starter (workspace, empty, small-org)", "workspace");
@@ -380,7 +411,8 @@ export async function initialize(
     config = {
       id,
       prefix: "terroir-" + id.slice(0, 12),
-      hostname,
+      hostname: hostname ?? "",
+      workersDevAccount,
       organization,
       owner,
       recovery,
@@ -397,10 +429,16 @@ export async function initialize(
         !["vault-project", "vault-env", "vault-path"].some((name) => flags[name] !== undefined),
         "Only Infisical accepts project, environment and path.",
       );
-    validate(config);
   } finally {
     rl?.close();
   }
+  // Close readline before reading the hidden token, so it cannot echo it.
+  if (config.workersDevAccount) {
+    const api = cloudflare(await cloudToken());
+    const subdomain = await accountSubdomain(api, config.workersDevAccount);
+    config.hostname = workersHostname(config.prefix + "-control-plane", subdomain);
+  }
+  validate(config);
   const managed = templates(config, release.version);
   const files: Record<string, string> = {
     ...managed,
@@ -436,6 +474,12 @@ export async function initialize(
       " install '" +
       root.replaceAll("'", "'\\''") +
       "'",
-    message: "Created " + root + ". Edit workspaces.tf or keep the starter." + warning,
+    message:
+      "Created " +
+      root +
+      " for " +
+      config.hostname +
+      ". Edit workspaces.tf or keep the starter." +
+      warning,
   };
 }

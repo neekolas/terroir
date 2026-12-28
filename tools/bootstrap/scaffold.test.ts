@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { extractConfiguration } from "../../packages/runner-port/src/archive.ts";
 import {
   archive,
@@ -108,4 +108,50 @@ test("a conflicting module stops refresh before any change, a partial refresh re
     JSON.stringify({ ...config, recovery: "cloudflare-only", vault: undefined }),
   );
   expect(() => archive(root)).toThrow(/vault/);
+});
+
+test("default init pins the account and its workers.dev host in the generated Terraform", async ({
+  onTestFinished,
+}) => {
+  const dir = mkdtempSync(join(tmpdir(), "terroir-workers-dev-"));
+  const root = join(dir, "platform");
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const account = "a".repeat(32);
+  const token = "synthetic-secret";
+  vi.stubEnv("CLOUDFLARE_API_TOKEN", token);
+  let subdomain = "not.a.label";
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (
+      url !== "https://api.cloudflare.com/client/v4/accounts/" + account + "/workers/subdomain" ||
+      init.method !== "GET"
+    )
+      throw Error("Unexpected cloud operation");
+    return Response.json({ success: true, result: { subdomain } });
+  });
+  const input = { account, org: flags.org, owner: flags.owner };
+  await expect(initialize(root, release, input, true)).rejects.toThrow("workers.dev subdomain");
+  expect(existsSync(root)).toBe(false);
+  subdomain = "acme";
+  const result = await initialize(root, release, input, true);
+  const config = readInstallation(root);
+  const host = config.prefix + "-control-plane.acme.workers.dev";
+  expect(config.hostname).toBe(host);
+  expect(config.workersDevAccount).toBe(account);
+  expect(result.message).toContain(host);
+  expect(JSON.stringify([result, config])).not.toContain(token);
+  for (const file of ["backend.tf", "org.tf"])
+    expect(readFileSync(join(root, file), "utf8")).toContain('"' + host + '"');
+  verifyInstallation(root, release);
+  config.cloud = { account, idp: "c".repeat(32), team: "acme.cloudflareaccess.com" };
+  writeInstallation(root, config);
+  expect(refresh(root, { ...release, version: "0.0.2" }, true)).toEqual([
+    "release.tf",
+    "terroir.lock.json",
+  ]);
+  config.workersDevAccount = config.cloud.account = "b".repeat(32);
+  expect(() => writeInstallation(root, config)).toThrow("installation identity");
 });

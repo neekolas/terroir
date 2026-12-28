@@ -11,7 +11,9 @@ pnpm dlx @terroir-infra/cli@0.0.1 help upgrade
 
 ## First installation
 
-[Prepare your Cloudflare account and vault](https://github.com/neekolas/terroir/blob/main/apps/docs/src/content/docs/reference/setup.md). Choose an unused path. Edit `workspaces.tf` between the commands or keep the generated starter.
+[Prepare your Cloudflare account and vault](https://github.com/neekolas/terroir/blob/main/apps/docs/src/content/docs/reference/setup.md). By default, `init` uses your account ID and a temporary API token to read your existing `workers.dev` subdomain. To use a custom domain, add `--hostname tf.example.org` to `init`. That option works offline. Both choices need a token for `install`.
+
+Choose an unused path. Edit `workspaces.tf` between the commands or keep the generated starter.
 
 ```sh
 npx @terroir-infra/cli@0.0.1 init ./platform

@@ -1,7 +1,11 @@
+import { Halt } from "./errors.ts";
+import { cloudflare } from "./provision-api.ts";
+import { accountSubdomain, isWorkersDev, workersHostname } from "./hostname.ts";
+
 export type Bindings = Record<string, string>;
-export class Halt extends Error {}
-// The service answered with a server error. A new hostname can do that until
-// Cloudflare has distributed the Worker, so a caller may try again.
+export { Halt };
+// A new hostname can briefly return server errors or a workers.dev discovery
+// 404 until Cloudflare has distributed the Worker. Only initial exposure retries.
 export class Unready extends Halt {}
 
 // Only curated messages cross the CLI boundary. A failed response can contain
@@ -42,6 +46,12 @@ export async function workers(
   token: string,
   expected: "absent" | "unrouted" | "attached",
 ) {
+  const workersDev = expected === "attached" && isWorkersDev(env.APP_ORIGIN);
+  if (workersDev) {
+    const subdomain = await accountSubdomain(cloudflare(token), env.CLOUDFLARE_ACCOUNT_ID);
+    if (env.APP_ORIGIN !== "https://" + workersHostname(env.WORKER_NAME, subdomain))
+      throw new Halt("The account's workers.dev hostname differs from this installation.");
+  }
   for (const name of [env.WORKER_NAME, env.GATEWAY_NAME]) {
     const result = await request(
       "https://api.cloudflare.com/client/v4/accounts/" +
@@ -56,7 +66,7 @@ export async function workers(
       result?: {
         name: string;
         deployed_on: string | null;
-        subdomain?: { enabled: boolean; previews_enabled: boolean };
+        subdomain?: { enabled: boolean; previews_enabled: boolean; url?: string };
         references?: { domains: { hostname: string }[] };
       };
     }>();
@@ -69,28 +79,40 @@ export async function workers(
     const worker = info.result;
     const domains = worker?.references?.domains;
     const attached = expected === "attached" && name === env.WORKER_NAME;
+    const custom = attached && !workersDev;
+    const subdomain = attached && workersDev;
     if (
       result.status !== 200 ||
       info.success !== true ||
       worker?.name !== name ||
       !worker.deployed_on ||
       !Array.isArray(domains) ||
-      domains.length !== (attached ? 1 : 0) ||
-      (attached && "https://" + domains[0].hostname !== env.APP_ORIGIN) ||
-      worker.subdomain?.enabled !== false ||
+      domains.length !== (custom ? 1 : 0) ||
+      (custom && "https://" + domains[0].hostname !== env.APP_ORIGIN) ||
+      worker.subdomain?.enabled !== subdomain ||
+      (subdomain &&
+        worker.subdomain?.url !== undefined &&
+        worker.subdomain.url !== env.APP_ORIGIN &&
+        worker.subdomain.url !== env.APP_ORIGIN + "/") ||
       worker.subdomain?.previews_enabled !== false
     )
       throw new Halt(
-        "Check both Worker deployments and custom domains. Disable public fallback hosts and previews.",
+        "Check both Worker deployments. Only the control plane may serve the chosen hostname. Disable previews.",
       );
   }
 }
 
 export async function probe(env: Bindings, report: (message: string) => void = console.error) {
   const origin = env.APP_ORIGIN;
-  const discovery = await get<{ "tfe.v2": string; "login.v1": { authz: string; token: string } }>(
-    origin + "/.well-known/terraform.json",
-  );
+  const response = await reach(origin + "/.well-known/terraform.json");
+  if (response.status === 404 && isWorkersDev(origin))
+    throw new Unready("The workers.dev hostname is not serving Terraform discovery yet.");
+  if (response.status !== 200)
+    throw new Halt("Check the Terraform discovery route. HTTP " + response.status);
+  const discovery = await response.json<{
+    "tfe.v2": string;
+    "login.v1": { authz: string; token: string };
+  }>();
   const ping = await reach(origin + "/api/v2/ping");
   const denied = await reach(origin + "/api/v2/account/details", "invalid");
   if (

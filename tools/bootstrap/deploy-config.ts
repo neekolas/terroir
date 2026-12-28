@@ -4,7 +4,13 @@ import { bindings, defineContainer, exports, triggers } from "cf/config";
 // Only public settings and references belong in the Build Output tree.
 type Settings = Record<string, string | undefined>;
 
-export function controlConfig(env: Settings, version: string, local: boolean, reference?: string) {
+export function controlConfig(
+  env: Settings,
+  version: string,
+  local: boolean,
+  reference?: string,
+  preserveWorkersDev = false,
+) {
   function value(key: string, fallback?: string) {
     const text = env[key] || (local ? fallback : undefined);
     if (!text) throw Error("Missing deployment setting " + key);
@@ -55,7 +61,8 @@ export function controlConfig(env: Settings, version: string, local: boolean, re
       compatibilityDate: "2026-12-16",
       // A webhook to a host in the same Cloudflare zone goes through Access.
       compatibilityFlags: ["global_fetch_strictly_public"],
-      workersDev: false,
+      // Initial installs attach the hostname separately after checking Access.
+      workersDev: preserveWorkersDev,
       previewUrls: false,
       triggers: [triggers.scheduled({ schedule: "* * * * *" })],
       assets: {

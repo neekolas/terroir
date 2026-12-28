@@ -24,7 +24,7 @@ Open the command palette with `⌘K` or `Ctrl+K`. Use a run link or exact ID to 
 
 ### Flow 1 · Install and approve the first plan
 
-1. Start with an unused hostname in a prepared account. Follow [the installer](../../apps/docs/src/content/docs/start/install.md). Choose the organization, owner, starter and recovery vault. Edit the resulting Terraform project or accept the starter.
+1. Start with a prepared account and its `workers.dev` subdomain or an unused custom hostname. Follow [the installer](../../apps/docs/src/content/docs/start/install.md). Choose the organization, owner, starter and recovery vault. Edit the resulting Terraform project or accept the starter.
 2. Review the deployment preview and approve Cloudflare changes. Temporary deployment access and vault access are separate from organization permissions. The installer creates runtime secrets, deploys the service, attaches the domain and checks Access. Revoke deployment authority at the issuer.
 3. The owner signs in and reviews the exact first plan. A [cloud agent](../../apps/docs/src/content/docs/start/agents.md) can hand off the updated nonsecret project. State goes directly into `platform-bootstrap`. Keep other automation off through publication and a clean second run.
 4. Preserve the project in a private, protected repository. For interruption, inspect `status` and return to the original install. For new configuration, run `apply` and approve the resulting run. Only an owner may approve bootstrap changes. Protect the merge because planning code can read state.

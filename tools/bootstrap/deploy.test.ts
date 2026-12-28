@@ -2,8 +2,9 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { cfEnvironment, stageWorker } from "./deploy.ts";
+import { Halt, workers } from "./probes.ts";
 
 const account = "a".repeat(32);
 const image = "registry.cloudflare.com/" + account + "/runner@sha256:" + "a".repeat(64);
@@ -27,6 +28,15 @@ const env = {
   SECRETS_STORE_ID: "b".repeat(32),
   HMAC_SECRET_NAME: "link",
   PQ_KEK_SECRET_NAME: "seed",
+};
+
+const origin = "https://tf-test-worker.acme.workers.dev";
+const managed = { ...env, APP_ORIGIN: origin };
+const release = {
+  version: "0.0.1",
+  digest: "a".repeat(64),
+  publicKey: null,
+  runnerImage: "ghcr.io/neekolas/terroir-runner@sha256:" + "a".repeat(64),
 };
 
 // Bootstrap owner. Use cf itself as the compatibility check. An unsupported
@@ -58,18 +68,15 @@ test("cf accepts both prebuilt Workers with vault bindings and no day-zero token
       const cwd = stageWorker(
         dir,
         root,
-        app,
-        env,
-        {
-          version: "0.0.1",
-          digest: "a".repeat(64),
-          publicKey: null,
-          runnerImage: "ghcr.io/neekolas/terroir-runner@sha256:" + "a".repeat(64),
-        },
+        app === "control-plane" ? "core" : "gateway",
+        managed,
+        release,
         image,
       );
       const output = join(cwd, ".cloudflare/output/v1/workers/default");
       const spec = JSON.parse(readFileSync(join(output, "worker.config.json"), "utf8"));
+      expect(spec.workersDev).toBe(app === "control-plane");
+      expect(spec.previewUrls).toBe(false);
       expect(spec.env.TERROIR_INSTALL_ID.value).toBe(env.TERROIR_INSTALL_ID);
       expect(spec.env.BOOTSTRAP_TOKEN_HASH).toBeUndefined();
       if (app === "control-plane") {
@@ -100,6 +107,19 @@ test("cf accepts both prebuilt Workers with vault bindings and no day-zero token
         },
       );
     }
+    // Never expose the control plane before Access is checked or give a
+    // custom-domain installation a second public address on upgrade.
+    for (const [mode, settings] of [
+      ["initial", managed],
+      ["core", env],
+    ] as const) {
+      const cwd = stageWorker(join(dir, mode), root, mode, settings, release, image);
+      const file = join(cwd, ".cloudflare/output/v1/workers/default/worker.config.json");
+      expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({
+        workersDev: false,
+        previewUrls: false,
+      });
+    }
     // This command reads project settings. With no API to reach it then fails.
     mkdirSync(join(dir, "control-plane/migrations"));
     writeFileSync(join(dir, "control-plane/migrations/0001_test.sql"), "SELECT 1;");
@@ -123,3 +143,40 @@ test("cf accepts both prebuilt Workers with vault bindings and no day-zero token
     rmSync(dir, { recursive: true, force: true });
   }
 }, 15000);
+
+test("workers.dev upgrades stop if either Worker has an unexpected public address", async () => {
+  const control = { enabled: true, previews_enabled: false, url: origin };
+  const gateway = { enabled: false, previews_enabled: false };
+  const domains: { hostname: string }[] = [];
+  let subdomain = "acme";
+  vi.stubGlobal("fetch", async (url: string) => {
+    const name = new URL(url).pathname.split("/").at(-1);
+    if (name === "subdomain") return Response.json({ success: true, result: { subdomain } });
+    return Response.json({
+      success: true,
+      result: {
+        name,
+        deployed_on: "2026-01-01T00:00:00Z",
+        subdomain: name === env.WORKER_NAME ? control : gateway,
+        references: { domains: name === env.WORKER_NAME ? domains : [] },
+      },
+    });
+  });
+  try {
+    const check = () => workers(managed, "token", "attached");
+    await check();
+    gateway.enabled = true;
+    await expect(check()).rejects.toThrow(Halt);
+    gateway.enabled = false;
+    control.previews_enabled = true;
+    await expect(check()).rejects.toThrow(Halt);
+    control.previews_enabled = false;
+    domains.push({ hostname: "tf.example.org" });
+    await expect(check()).rejects.toThrow(Halt);
+    domains.pop();
+    subdomain = "renamed";
+    await expect(check()).rejects.toThrow(Halt);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

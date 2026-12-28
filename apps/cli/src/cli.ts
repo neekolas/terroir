@@ -9,6 +9,7 @@ import type { BootstrapOptions, CliStatus } from "./cli-types.ts";
 class Usage extends Error {}
 
 const initFlags = [
+  "account",
   "hostname",
   "org",
   "owner",
@@ -57,7 +58,7 @@ function options(step: Command, args: string[], json: boolean): BootstrapOptions
     throw new Usage("Check the option names and their values.");
   }
   const { values, tokens, positionals } = parsed;
-  const flags = tokens.filter((t) => t.kind === "option").map((t) => t.name);
+  const flags: string[] = tokens.filter((t) => t.kind === "option").map((t) => t.name);
   if (new Set(flags).size !== flags.length) throw new Usage("Supply each option only once.");
   const { "dry-run": dryRun = false, resume = false, approve, retry } = values;
   const file = values["pq-seed-file"];
@@ -77,6 +78,8 @@ function options(step: Command, args: string[], json: boolean): BootstrapOptions
     if (flags.some((name) => !allowed.includes(name)))
       throw new Usage("Unexpected option for this command.");
     if (step === "init") {
+      if (flags.includes("account") && flags.includes("hostname"))
+        throw new Usage("Choose --account for workers.dev or --hostname for a custom domain.");
       const inputs = Object.fromEntries(
         tokens.flatMap((t) =>
           t.kind === "option" && t.value !== undefined ? [[t.name, t.value]] : [],

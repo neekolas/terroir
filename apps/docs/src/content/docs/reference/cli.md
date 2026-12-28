@@ -16,7 +16,7 @@ npx @terroir-infra/cli@0.0.1 help install
 | Task | Command |
 | --- | --- |
 | [Prepare an agent](/start/agents/) | `instructions --json` prints setup guidance offline. `init` includes it in the generated `AGENTS.md`. |
-| [Generate the organization](/start/install/) | `init ./platform` prompts for a hostname, organization, owner, starter and recovery choice. Recovery defaults to `cloudflare-only` when omitted. It makes no Cloudflare changes. |
+| [Generate the organization](/start/install/) | `init ./platform` reads the account's `workers.dev` subdomain with a temporary API token. Supply the account ID at the prompt, with `--account ID` or in `CLOUDFLARE_ACCOUNT_ID`. For offline setup with a custom domain use `--hostname HOST` instead of `--account`. Recovery defaults to `cloudflare-only`. |
 | [Preview deployment](/start/agents/) | `install ./platform --dry-run --json` lists proposed changes and the digest for review. |
 | [Deploy](/start/install/) | `install ./platform` confirms the account, deploys the service and starts a remote run. Use `--deploy-only` for a handoff before owner sign-in. Repeat `install` with the updated project to resume. |
 | [Change your organization](/start/organization/) | `apply ./platform` queues a new plan. The owner approves changes in Terroir. |
@@ -45,14 +45,14 @@ Without owner authentication this reports local configuration only. For a live c
 
 `npx` runs the selected npm package. You trust its publisher. The CLI checks the deployment bundle and records the release identity in `terroir.lock.json`. A checksum can detect a changed file. A publisher who can replace both the code and checksum can change both together.
 
-To check the CLI before running it, download `terroir.json` and the CLI archive from the same release. Run this in the download directory with Node.js. Replace the version with the one you chose.
+To check the CLI before running it, download `terroir.json` and the CLI archive from the same release. Run this in the download directory with Node.js. Use the exact package version you chose, including any prerelease suffix.
 
 ```sh
-node --input-type=module - 0.0.1 <<'JS'
+node --input-type=module - @terroir-infra/cli@0.0.1 <<'JS'
 import assert from "node:assert/strict";
 import { readFileSync as read } from "node:fs";
 import { createHash } from "node:crypto";
-const version = process.argv[2];
+const version = process.argv[2].split("@").at(-1);
 const manifest = JSON.parse(read("terroir.json", "utf8"));
 assert.equal(manifest.version, version);
 const cli = manifest.packages.find(p => p.name === "@terroir-infra/cli");
