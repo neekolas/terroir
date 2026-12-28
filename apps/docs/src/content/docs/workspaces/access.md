@@ -3,17 +3,15 @@ title: Projects and permissions
 description: Set workspace defaults, give a team access, and check which rights follow a member or a workspace.
 ---
 
-In the [small organization example](/start/organization/), `acme` has two projects for application and network infrastructure. Its `developers` team starts empty.
+In the [workspace example](/start/organization/), `acme` has two projects for application and network infrastructure. Its `developers` team starts empty.
 
 | Project | Workspace | Developers |
 | --- | --- | --- |
 | `apps` | `api-dev` | `write` |
-| `apps` | `api-prod` | `read` |
+| `apps` | `api-prod` | Read runs only |
 | `network` | `core-network` | No grant |
 
-:::caution[Production read access includes state]
-The `read` preset includes raw state, which can contain credentials. For a reviewer who only needs to inspect runs, use a separate custom grant. Check that the reviewer has no broader access through another team.
-:::
+The production grant uses custom permissions. Developers can follow runs and read logs. They cannot download production state through this grant.
 
 ## How to tell who manages a resource
 
@@ -35,7 +33,7 @@ Reading a resource, including during an import, does not claim it. The first API
 
 ## Add a teammate
 
-1. Check the [organization setup](/start/organization/). By default, Cloudflare Access admits only the owner's email. It [does not require MFA](/reference/setup/#require-mfa) unless you chose that. Add approved email addresses or email domains to the members policy in Access. Keep the owner in place, and the MFA requirement if you chose it. A whole domain allows everyone who authenticates with that domain to join.
+1. Check the [organization setup](/start/organization/). By default, Cloudflare Access admits only the owner's email through the selected provider. Add approved email addresses or email domains to the members policy in Access. Keep the owner and any [MFA requirement](/reference/setup/#require-mfa) in place. See [MFA recommendations](/start/login/#recommended-mfa). A whole domain allows everyone who authenticates with that domain to join.
 2. As the owner, open **Permissions → Members → Add member** and enter the email. An invitation alone cannot pass Access. Someone admitted by Access can also join on first sign-in.
 3. Open **Permissions → Teams** and select **Members** beside `developers`. Choose **Add member** for a direct assignment.
 4. For group membership, the owner can instead choose **Edit groups** in that panel. Enter one exact group name per line from the signed `custom.groups` or `groups` claim. Have the member sign in again and check the membership label.
@@ -59,12 +57,14 @@ An admin can revoke these tokens but cannot create replacements.
 
 1. In **Permissions → Teams**, create a **New team** named `reviewers`.
 2. In **Permissions → Access**, select the `api-prod` workspace, choose **Grant access** and select `reviewers`.
-3. Choose `custom`. Set **Runs** to `read`, **State** and **Variables** to `none` and leave **Lock workspaces** off. The `read-outputs` state setting would include sensitive outputs.
+3. Keep the default `custom` grant. Check that **Runs** is `read`, **State** and **Variables** are `none` and **Lock workspaces** is off. The `read-outputs` state setting would include sensitive outputs.
 4. Review logs for sensitive content, then add members to `reviewers`. Check their other grants before relying on this restriction.
 
 The access list shows grants at the selected target. Teams with organization-wide rights, such as **Manages all workspaces**, appear above it and in **Permissions → Teams**. Rights add up across project grants, workspace grants, organization privileges and teams. **Override this team’s project permissions** drops only this team's inherited project grant on this workspace. The team can then no longer change project variable sets that reach this workspace, unless it has variable write access here. Values it saved earlier stay in place, so review **Effective variables** after you add an override. **Revoke** removes one grant.
 
 Saving a grant with **Override this team’s project permissions** needs permission to manage team access on the project as well as `admin` on the workspace. A workspace admin alone cannot use it to limit the admins of the project, but can remove an override or the whole grant.
+
+The [Terraform Cloud presets](https://developer.hashicorp.com/terraform/cloud-docs/users-teams-organizations/permissions/workspace) all include raw state access. To reserve downloads for administrators, give other teams custom grants with **State** set to `none` across both projects and workspaces. Planning can still execute code that reads state.
 
 | Preset | What it allows |
 | --- | --- |
@@ -90,7 +90,7 @@ Configure [GitHub callers](/runs/github/) separately from team membership.
 
 ## Create or move a workspace
 
-The organization starts with **Default Project** and remote execution. Create a project in **Permissions → Projects** or use the default. In **Workspaces → New workspace**, choose the project and set the working directory relative to the uploaded root, such as `api/dev`. Execution can inherit from the project, then the organization. Ordinary workspaces allow speculative and destroy plans by default. Automatic applies and output sharing start off.
+The organization starts with **Default Project** and remote execution. Create a project in **Permissions → Projects** or use the default. In **Workspaces → New workspace**, choose the project and leave the working directory empty when the workflow uploads just `plans/api`. If you upload the entire repository, set it to `plans/api`. Execution can inherit from the project, then the organization. Ordinary workspaces allow speculative and destroy plans by default. Automatic applies and output sharing start off.
 
 To move a workspace you manage in the UI, open **Settings → Edit settings**, change **Project** and select **Save changes**. You need `admin` on both projects. Workspace admin alone is insufficient, and so is the `move` permission of a custom project grant. A team whose access to the workspace is limited by an override cannot move it. If the workspace changed during editing, reload and compare the current settings before saving again.
 

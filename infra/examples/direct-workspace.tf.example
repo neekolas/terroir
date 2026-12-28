@@ -4,7 +4,6 @@ resource "tfe_workspace" "reports" {
   organization      = tfe_organization.this.name
   project_id        = tfe_project.apps.id
   name              = "reports"
-  working_directory = "reports"
   terraform_version = "1.17.3"
 }
 
@@ -22,7 +21,7 @@ module "reports_github" {
   workspace = tfe_workspace.reports
   rules = {
     main = {
-      repository          = "acme/infra"
+      repository          = "acme/platform"
       repository_id       = "123456"
       repository_owner_id = "7890"
       workflow            = "reports.yml"

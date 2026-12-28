@@ -33,6 +33,8 @@ for (const dir of [...directories, "apps/cli"]) {
   const packed = JSON.parse(
     execFileSync("tar", ["-xOzf", path, "package/package.json"], { encoding: "utf8" }),
   );
+  assert.equal(packed.license, "MIT");
+  assert(contents.includes("package/LICENSE"), "Missing license in " + file);
   assert.equal(packed.name, name);
   assert.equal(packed.version, version);
   assert(!packages.has(name));

@@ -8,9 +8,11 @@ import { deploy } from "./deploy.ts";
 import { installedWorkspace, ownerConnection, runOrganization } from "./owner.ts";
 import { privateParent } from "./private-directory.ts";
 import { Halt, probe, workers } from "./probes.ts";
-import { recoveryFilePath } from "./recovery-file.ts";
+import { recoveryDirPath } from "./recovery-file.ts";
 import { cloudToken, confirm, interactive, askPath } from "./prompt.ts";
 import { addAgentSignIn, deploymentBindings, provision, teardownPlan } from "./provision.ts";
+import { describeLogin, inspectLogin, selectLogin } from "./provision-access.ts";
+import { cloudflare } from "./provision-api.ts";
 import { releaseIdentity, type Release } from "./runtime.ts";
 import {
   archive,
@@ -85,18 +87,18 @@ async function installCloud(
   if (!dryRun) privateParent();
   const files = uploadFiles(root);
   const configurationDigest = digest(bytes);
-  let recoveryFile: string | undefined;
+  let recoveryDir: string | undefined;
   if (
     config.recovery === "file" &&
-    (!config.cloud?.fingerprint || input.recoveryFile !== undefined)
+    (!config.cloud?.fingerprint || input.recoveryDir !== undefined)
   ) {
-    const location = input.recoveryFile ?? (interactive() ? await askPath() : undefined);
-    recoveryFile = recoveryFilePath(root, location);
+    const location = input.recoveryDir ?? (interactive() ? await askPath() : undefined);
+    recoveryDir = recoveryDirPath(root, location);
   }
   const token = await cloudToken();
   const resources = await provision(root, config, token, {
     dryRun,
-    recoveryFile,
+    recoveryDir,
     account,
     idp,
     releaseDigest: release.digest,
@@ -264,6 +266,29 @@ async function upgradePlatform(
 export async function platform(input: BootstrapOptions): Promise<CliStatus> {
   process.umask(0o077);
   const { step } = input;
+  if (step === "check-login") {
+    const login = await inspectLogin(
+      cloudflare(await cloudToken(true, input.json)),
+      input.account!,
+      input.idp,
+    );
+    return {
+      phase: "login-configured",
+      desired: null,
+      running: null,
+      blockers: [],
+      nextCommand: null,
+      login,
+      message:
+        "Account " +
+        login.account +
+        " / " +
+        describeLogin(login) +
+        "\nTest owner sign-in in Zero Trust. Use init --idp " +
+        login.idp +
+        " for this provider.",
+    };
+  }
   const root = resolve(input.target);
   ensure(!/[\p{Cc}\p{Cf}]/u.test(root), "Choose a path without control characters.");
   const release = releaseIdentity();
@@ -282,9 +307,10 @@ export async function platform(input: BootstrapOptions): Promise<CliStatus> {
       input.account === config.workersDevAccount,
       "Use the workers.dev account selected during init.",
     );
+  if (step === "install") selectLogin(config, input);
   ensure(
-    input.recoveryFile === undefined || config.recovery === "file",
-    "Only --recovery file accepts --recovery-file.",
+    input.recoveryDir === undefined || config.recovery === "file",
+    "Only --recovery file accepts --recovery-dir.",
   );
   if (step === "teardown-plan") {
     verifyInstallation(root, release);

@@ -48,8 +48,6 @@ try {
       "acme",
       "--owner",
       "owner@example.org",
-      "--starter",
-      "workspace",
       ...(from === version ? [] : ["--recovery", "cloudflare-only"]),
     );
     assert(!existsSync(root + ".private"));
@@ -59,6 +57,9 @@ try {
     const status = JSON.parse(run(from, "status", root, "--json"));
     assert.equal(status.desired, from);
     if (from === version) {
+      assert.match(run(from, "local", "--help"), /disposable/);
+      assert.doesNotMatch(run(from, "init", "--help"), /--starter/);
+      assert.match(run(from, "install", "--help"), /--recovery-dir/);
       const config = JSON.parse(readFileSync(join(root, "terroir.json"), "utf8"));
       assert.equal(config.recovery, "cloudflare-only");
       assert.equal(config.vault, undefined);
@@ -92,6 +93,14 @@ try {
     env,
     encoding: "utf8",
   });
+  const local = spawnSync(bin(version), ["local"], {
+    cwd: staging,
+    env,
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  assert.equal(local.status, 3);
+  assert.match(local.stderr, /verify the CLI/);
   assert.equal(result.status, 3);
   assert.match(JSON.parse(result.stdout).blockers.join(" "), /verify the CLI/);
 } finally {

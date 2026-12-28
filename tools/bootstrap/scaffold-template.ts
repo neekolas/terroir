@@ -6,30 +6,44 @@ import type { Installation } from "./scaffold.ts";
 const read = (path: string) => readFileSync(join(runtimeRoot(), "infra", path), "utf8");
 const bundled = (path: string) => read("bootstrap/" + path);
 
-export function starter(name: string) {
-  if (name === "small-org") return read("examples/small-org.tf.example");
-  const workspace = `resource "tfe_project" "apps" {
+export function starter() {
+  return `resource "tfe_project" "apps" {
   organization = tfe_organization.this.name
   name         = "apps"
 }
 
 module "api_dev" {
-  source    = "./modules/terroir-workspace"
-  project   = tfe_project.apps
-  name      = "api-dev"
-  directory = "api/dev"
+  source  = "./modules/terroir-workspace"
+  project = tfe_project.apps
+  name    = "api-dev"
+  # The workflow uploads plans/api as the root.
 }
 
-`;
-  return (
-    (name === "workspace" ? workspace : "# Add projects and workspaces here.\n") +
-    `locals {
-  # Configure protected branch access after the first successful install.
-  bootstrap_github = {}
-  gateway_grants   = []
+# Optional second workspace. Upload plans/api-prod from its own workflow.
+# module "api_prod" {
+#   source  = "./modules/terroir-workspace"
+#   project = tfe_project.apps
+#   name    = "api-prod"
+# }
+
+locals {
+  # Replace the examples with the protected platform repository's IDs.
+  bootstrap_github = {
+    # main = {
+    #   repository          = "acme/platform"
+    #   repository_id       = "12345"
+    #   repository_owner_id = "67890"
+    #   workflow            = "platform.yml"
+    #   events              = ["push"]
+    #   ref                 = "refs/heads/main"
+    #   environment         = "production"
+    #   permission          = "queue"
+    # }
+  }
+
+  gateway_grants = []
 }
-`
-  );
+`;
 }
 
 // These files are the complete set that refresh can replace. Keep the

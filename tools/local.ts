@@ -166,45 +166,87 @@ relay.on("upgrade", (req, socket, head) => {
   upstream.on("error", () => socket.destroy());
   socket.on("error", () => upstream.destroy());
 });
-const children = new Set<ChildProcess>();
+const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+let stopSignal: NodeJS.Signals | undefined;
+const shutdown = new AbortController();
+const onSignal = (signal: NodeJS.Signals) => {
+  if (stopSignal) return;
+  stopSignal = signal;
+  shutdown.abort(signal);
+};
+for (const signal of signals) process.on(signal, onSignal);
+const children = new Map<ChildProcess, Promise<void>>();
 function launch(file: string, args: string[], env: NodeJS.ProcessEnv, cwd = process.cwd()) {
   const child = spawn(file, args, { cwd, env, stdio: "inherit" });
-  children.add(child);
-  child.once("exit", () => children.delete(child));
+  const done = new Promise<void>((finish) => {
+    const clear = () => {
+      children.delete(child);
+      finish();
+    };
+    child.once("close", clear);
+    child.once("error", clear);
+  });
+  children.set(child, done);
   return child;
 }
-async function ready(url: string, process: ChildProcess) {
-  for (let i = 0; i < 240; i++) {
-    if (!children.has(process)) break;
-    if ((await fetch(url, { signal: AbortSignal.timeout(2000) }).catch(() => null))?.status === 204)
-      return;
-    await sleep(125);
+function runSync(
+  file: string,
+  args: string[],
+  options: { env?: NodeJS.ProcessEnv; cwd?: string } = {},
+) {
+  try {
+    execFileSync(file, args, { ...options, stdio: "inherit" });
+    return true;
+  } catch (error) {
+    const signal = (error as { signal?: NodeJS.Signals | null }).signal;
+    if (stopSignal || signal === "SIGINT" || signal === "SIGTERM" || signal === "SIGHUP") {
+      stopSignal ??= signal ?? "SIGINT";
+      shutdown.abort(stopSignal);
+      return false;
+    }
+    throw error;
   }
+}
+async function ready(url: string, child: ChildProcess) {
+  for (let i = 0; i < 240; i++) {
+    if (stopSignal) return;
+    if (!children.has(child)) break;
+    const response = await fetch(url, {
+      signal: AbortSignal.any([AbortSignal.timeout(2000), shutdown.signal]),
+    }).catch(() => null);
+    if (response?.status === 204) return;
+    if (stopSignal) return;
+    await sleep(125, undefined, { signal: shutdown.signal }).catch(() => {});
+  }
+  if (stopSignal) return;
   throw Error("Failed to start " + url);
 }
-try {
-  if (browser)
-    execFileSync("pnpm", ["--filter", "@terroir-infra/web", "build"], { stdio: "inherit" });
-  execFileSync(
-    cf,
-    [
-      "d1",
-      "migrations",
-      "apply",
-      worker.D1_DATABASE_ID,
-      "--mode",
-      "development",
-      "--local",
-      "--dir",
-      "migrations",
-      "--persist-to",
-      tmp + "/state",
-    ],
-    { env: worker, cwd: root, stdio: "inherit" },
-  );
+async function run() {
+  if (browser && !runSync("pnpm", ["--filter", "@terroir-infra/web", "build"])) return;
+  if (
+    !runSync(
+      cf,
+      [
+        "d1",
+        "migrations",
+        "apply",
+        worker.D1_DATABASE_ID,
+        "--mode",
+        "development",
+        "--local",
+        "--dir",
+        "migrations",
+        "--persist-to",
+        tmp + "/state",
+      ],
+      { env: worker, cwd: root },
+    )
+  )
+    return;
   auth.listen(Number(process.env.TERROIR_WEB_PORT), ip);
   relay.listen(tls, ip);
   await Promise.all([once(auth, "listening"), once(relay, "listening")]);
+  if (stopSignal) return;
   const runner = launch(process.execPath, ["containers/tf-runner/src/main.ts"], {
     ...base,
     ...local,
@@ -221,6 +263,7 @@ try {
     ready(local.LOCAL_RUNNER_ORIGIN + "/health", runner),
     ready(origin + "/api/v2/ping", api),
   ]);
+  if (stopSignal) return;
   const assertion = jwt();
   async function internal<T>(path: string, payload?: unknown) {
     const response = await fetch(origin + "/api/internal/" + path, {
@@ -231,41 +274,82 @@ try {
         "Content-Type": "application/json",
       },
       body: JSON.stringify(payload),
+      signal: shutdown.signal,
     });
     if (!response.ok) throw Error(path + " returned " + response.status);
     return (await response.json()) as T;
   }
-  const session = await internal<{ principal: { owner: boolean; id: string } }>("session");
+  const session = await internal<{ principal: { owner: boolean; id: string } }>("session").catch(
+    (error) => {
+      if (stopSignal) return undefined;
+      throw error;
+    },
+  );
+  if (!session || stopSignal) return;
   if (!session.principal.owner) throw Error("Local owner could not be established");
   if (browser) {
     console.log("Temporary local owner sign-in (trusted code only)\n" + origin + login);
-    await once(api, "exit");
-  } else {
-    const [command, ...args] = process.argv.slice(2);
-    const token = await internal<{ data: { attributes: { token: string } } }>(
-      "v2/users/" + session.principal.id + "/authentication-tokens",
-      {
-        data: {
-          type: "authentication-tokens",
-          attributes: { description: "Local checks", "manage-tokens": true },
-        },
+    if (api.exitCode === null && api.signalCode === null) {
+      const [code] = (await once(api, "exit", { signal: shutdown.signal }).catch(() => [0])) as [
+        number | null,
+      ];
+      if (!stopSignal) process.exitCode = code ?? 1;
+    } else if (!stopSignal) {
+      process.exitCode = api.exitCode ?? 1;
+    }
+    return;
+  }
+  const [command, ...args] = process.argv.slice(2);
+  const token = await internal<{ data: { attributes: { token: string } } }>(
+    "v2/users/" + session.principal.id + "/authentication-tokens",
+    {
+      data: {
+        type: "authentication-tokens",
+        attributes: { description: "Local checks", "manage-tokens": true },
       },
-    );
-    const child = launch(command, args, {
-      ...base,
-      TERROIR_MOCK_PORT: process.env.TERROIR_MOCK_PORT,
-      TERROIR_ACCESS_JWT: assertion,
-      TERROIR_AGENT_JWT: jwt(agentAudience),
-      TERROIR_LOCAL_LOGIN: origin + login,
-      TERROIR_TOKEN: token.data.attributes.token,
-      TERROIR_BOOT_TOKEN: boot,
-    });
-    const [code] = await once(child, "exit");
-    process.exitCode = code ?? 1;
+    },
+  ).catch((error) => {
+    if (stopSignal) return undefined;
+    throw error;
+  });
+  if (!token || stopSignal) return;
+  const child = launch(command, args, {
+    ...base,
+    TERROIR_MOCK_PORT: process.env.TERROIR_MOCK_PORT,
+    TERROIR_ACCESS_JWT: assertion,
+    TERROIR_AGENT_JWT: jwt(agentAudience),
+    TERROIR_LOCAL_LOGIN: origin + login,
+    TERROIR_TOKEN: token.data.attributes.token,
+    TERROIR_BOOT_TOKEN: boot,
+  });
+  const [code] = (await once(child, "exit", { signal: shutdown.signal }).catch(() => [null])) as [
+    number | null,
+  ];
+  if (!stopSignal) process.exitCode = code ?? 1;
+}
+try {
+  await run();
+  if (stopSignal && !browser) {
+    process.exitCode ||= stopSignal === "SIGINT" ? 130 : stopSignal === "SIGTERM" ? 143 : 129;
   }
 } finally {
   relay.closeAllConnections();
   relay.close();
+  auth.closeAllConnections();
   auth.close();
-  for (const child of children) child.kill();
+  // When stopped by a process-group signal (e.g. Ctrl+C via lane.ts), children
+  // already received that signal. Sending a second signal to `cf dev` causes it
+  // to escalate immediately to SIGKILL and race with Vite's shutdown on macOS.
+  if (!stopSignal) {
+    for (const child of children.keys()) child.kill("SIGTERM");
+  }
+  if (children.size) {
+    const timer = new AbortController();
+    await Promise.race([
+      Promise.allSettled(children.values()),
+      sleep(4000, undefined, { signal: timer.signal }).catch(() => {}),
+    ]);
+    timer.abort();
+  }
+  for (const signal of signals) process.off(signal, onSignal);
 }

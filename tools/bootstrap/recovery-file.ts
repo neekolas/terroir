@@ -1,20 +1,23 @@
 import { constants, lstatSync, realpathSync } from "node:fs";
 import { access, open, writeFile } from "node:fs/promises";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { homedir } from "node:os";
+import { bootstrapWorkspaceId } from "../../packages/domain/src/index.ts";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { Halt } from "./probes.ts";
 
 // The operator supplies this path on the machine creating or reading the key.
 // Never take a destination from a cloned Terraform project.
-export function recoveryFilePath(root: string, input?: string) {
-  if (!input || /[\p{Cc}\p{Cf}]/u.test(input) || input.endsWith(sep))
-    throw new Halt("Specify a private file outside the platform directory with --recovery-file.");
+export function recoveryDirPath(root: string, input?: string) {
+  if (!input || /[\p{Cc}\p{Cf}]/u.test(input))
+    throw new Halt("Specify a private folder outside the platform directory with --recovery-dir.");
   try {
-    const path = resolve(input);
-    const parent = realpathSync(dirname(path));
+    const parent = realpathSync(
+      input.startsWith("~/") ? resolve(homedir(), input.slice(2)) : resolve(input),
+    );
     const dir = lstatSync(parent);
-    const target = join(parent, basename(path));
-    const diff = relative(realpathSync(root), target);
-    if (dir.isDirectory() && !(dir.mode & 0o022) && diff.startsWith(".." + sep)) return target;
+    const diff = relative(realpathSync(root), parent);
+    if (dir.isDirectory() && !(dir.mode & 0o022) && (diff === ".." || diff.startsWith(".." + sep)))
+      return parent;
   } catch {
     // Do not include filesystem errors in CLI output.
   }
@@ -23,9 +26,13 @@ export function recoveryFilePath(root: string, input?: string) {
   );
 }
 
-export function recoveryFile(root: string, input?: string) {
-  const path = recoveryFilePath(root, input);
+export function recoveryFile(root: string, installationId: string, directory?: string) {
+  const path = join(
+    recoveryDirPath(root, directory),
+    bootstrapWorkspaceId(installationId) + ".key",
+  );
   return {
+    path,
     async checkNew() {
       try {
         if (!lstatSync(path, { throwIfNoEntry: false })) {
@@ -35,7 +42,7 @@ export function recoveryFile(root: string, input?: string) {
       } catch {
         // Never overwrite or truncate an existing entry.
       }
-      throw new Halt("Choose an unused, writable recovery file location.");
+      throw new Halt("Check the recovery folder. The key must be new and the folder writable.");
     },
     async create(seed: string) {
       try {

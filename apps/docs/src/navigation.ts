@@ -4,10 +4,12 @@ export const sections = [
     label: "Get started",
     items: [
       { slug: "start/install", label: "Install on Cloudflare" },
+      { slug: "start/login", label: "Configuring login" },
+      { slug: "start/github", label: "Deploy from GitHub Actions" },
+      { slug: "start/layout", label: "Project layout" },
+      { slug: "start/organization", label: "Example Workspace Setup" },
+      { slug: "start/why", label: "Why Terroir" },
       { slug: "start/local", label: "Try it locally" },
-      { slug: "start/organization", label: "A small organization" },
-      { slug: "start/agents", label: "Install with an agent" },
-      { slug: "start/source", label: "Install from source" },
     ],
   },
   {
@@ -42,6 +44,7 @@ export const sections = [
   {
     label: "Reference",
     items: [
+      { slug: "reference/repository", label: "Platform repository" },
       { slug: "reference/cli", label: "Terroir CLI" },
       { slug: "reference/setup", label: "Access and vaults" },
       { slug: "reference/compatibility", label: "Compatibility" },

@@ -3,7 +3,16 @@ title: Variables and outputs
 description: Share defaults across workspaces, resolve variable conflicts and grant a consumer access to current outputs.
 ---
 
-In the [small organization example](/start/organization/), `api-dev` and `api-prod` both inherit `AWS_REGION=us-west-2` from the `region` set. The `network` project receives nothing from this set. Configure [cloud credentials](/runs/credentials/) separately.
+Choose where to set a value based on how long it should last and who should share it.
+
+| Where | When to use it |
+| --- | --- |
+| Terraform CLI | Supply a declared input for one run with `terraform plan -var="region=us-west-2"` or `-var-file=dev.tfvars`. |
+| Bootstrap Terraform | Declare `tfe_variable`, `tfe_variable_set` and attachments in the platform repository to review changes in Git. Keep secret values out of Git. |
+| **Variable sets** | Share saved defaults across multiple projects or workspaces. |
+| **Workspace variables** | Save a value or override for a single workspace. |
+
+In the [workspace example](/start/organization/), `api-dev` and `api-prod` both inherit `AWS_REGION=us-west-2` from the `region` set. The `network` project receives nothing from this set. Configure [cloud credentials](/runs/credentials/) separately.
 
 ## Set a default and override it
 
@@ -45,7 +54,16 @@ When a run that involves secrets fails, everyone who may view the run sees Terra
 
 ## Share outputs from core-network with api-dev
 
-In the [small organization](/start/organization/), edit `tfe_workspace_settings.core_network` in `workspaces.tf`. The producer owns the grant. Set its consumer list to the workspace IDs allowed to read outputs.
+Choose where to set a value based on how long it should last and who should share it.
+
+| Where | When to use it |
+| --- | --- |
+| Terraform CLI | Supply a declared input for one run with `terraform plan -var="region=us-west-2"` or `-var-file=dev.tfvars`. |
+| Bootstrap Terraform | Declare `tfe_variable`, `tfe_variable_set` and attachments in the platform repository to review changes in Git. Keep secret values out of Git. |
+| **Variable sets** | Share saved defaults across multiple projects or workspaces. |
+| **Workspace variables** | Save a value or override for a single workspace. |
+
+In the [workspace example](/start/organization/), edit `tfe_workspace_settings.core_network` in `workspaces.tf`. The producer owns the grant. Set its consumer list to the workspace IDs allowed to read outputs.
 
 ```hcl
 remote_state_consumer_ids = [tfe_workspace.api_dev.id]

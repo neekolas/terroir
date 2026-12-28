@@ -46,11 +46,11 @@ Terroir checks the expected head under an exclusive lock and requires matching l
 
 1. Block new dispatch outside Terroir. Stop runners, revoke outstanding credentials or wait for expiration and verify no writer remains. Keep this fence through repair. `--writers-fenced` records your assertion. The CLI cannot enforce it.
 2. Prove the latest committed version and SHA-256 from independent receipts and audit records. Resolve any interrupted apply or publication delay first. A bucket listing cannot show whether the newest objects are missing.
-3. Use a verified release, a reviewed platform project and a trusted recovery host. Confirm that the installation fingerprint matches your independent record. Authorize your recovery vault. For file recovery, add `--recovery-file /protected/acme.key` to the command below. Use the original private file or a verified copy owned by you, with mode `0600` or `0400`. Provide read-only list and object access to the state bucket via `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and optional `R2_SESSION_TOKEN`.
+3. Use a verified release, a reviewed platform project and a trusted recovery host. Confirm that the installation fingerprint matches your independent record. Authorize your recovery vault. For file recovery, add `--recovery-dir ~/.terroir` to the command below. Use the original private file or a verified copy owned by you, with mode `0600` or `0400`. Provide read-only list and object access to the state bucket via `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and optional `R2_SESSION_TOKEN`.
 4. Supply an absolute path to a trusted executable outside the project. The helper consumes verified plaintext state from standard input and must return zero only after saving it to a private recovery destination. It receives `PATH`, `HOME` and `TERROIR_DESTINATION_*` variables and has two minutes to finish. Keep credentials and state out of logs and command arguments.
 
 ```sh
-npx @terroir-infra/cli@0.0.1 pull-state --installation ./platform \
+npx @@CLI@@ pull-state --installation ./plans/terroir \
   --workspace-id "$WORKSPACE_ID" --version-id "$PROVEN_VERSION_ID" \
   --sha256 "$PROVEN_SHA256" --writers-fenced \
   --destination-helper /absolute/path/to/save-recovered-state
@@ -62,7 +62,7 @@ For the legacy file-based reader, see the [protected file procedure](https://git
 
 ## Rehearse with synthetic state
 
-Use a disposable workspace with two committed snapshots from a `terraform_data` fixture. The offline command must reject the older version and digest. With the proven latest pair, compare the result against the original bytes. Copy that file as `terraform.tfstate` into a fresh private directory with only the matching fixture and a local backend. Run Terraform 1.17.3 there.
+Use a disposable workspace with two committed snapshots from a `terraform_data` fixture. The offline command must reject the older version and digest. With the proven latest pair, compare the result against the original bytes. Copy that file as `terraform.tfstate` into a fresh private directory with only the matching fixture and a local backend. Run Terraform @@TERRAFORM@@ there.
 
 ```sh
 terraform init

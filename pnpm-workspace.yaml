@@ -3,6 +3,8 @@ packages:
   - packages/*
   - actions/*
   - containers/*
+allowBuilds:
+  workerd: true
 
 # Starlight 0.43.3 uses Sätteri 0.4. MDX 8.2 requires 0.5.
 overrides:

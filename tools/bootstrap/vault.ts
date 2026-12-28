@@ -92,8 +92,8 @@ export function infisicalOrigin() {
   return new URL(url).origin;
 }
 
-async function escrow(config: Installation, root: string, file?: string): Promise<Escrow> {
-  if (config.recovery === "file") return recoveryFile(root, file);
+async function escrow(config: Installation, root: string, directory?: string): Promise<Escrow> {
+  if (config.recovery === "file") return recoveryFile(root, config.id, directory);
   const name = "TERROIR_" + config.id.toUpperCase() + "_SEED_V1";
   if (config.recovery === "external") return external(name, root);
   if (config.recovery !== "infisical" || !config.vault)
@@ -179,9 +179,9 @@ export async function recoverSeed(
   config: Installation,
   expectedFingerprint: string,
   root: string,
-  file?: string,
+  directory?: string,
 ) {
-  return verified(await escrow(config, root, file), expectedFingerprint);
+  return verified(await escrow(config, root, directory), expectedFingerprint);
 }
 
 type Metadata = { name: string; id: string; status: string; scopes?: string[]; comment?: string };
@@ -276,13 +276,13 @@ export async function checkVault(
   store: string | undefined,
   journal: Journal,
   root: string,
-  file?: string,
+  directory?: string,
 ) {
   const api = cloudflare(token, account, store);
   const { pq, hmac } = inspect(config, await api.inspect(config.prefix), journal);
   if (!pq) {
     if (config.recovery === "file") {
-      const vault = recoveryFile(root, file);
+      const vault = recoveryFile(root, config.id, directory);
       const prior = journal.get("vaultFingerprint");
       if (prior) await verified(vault, prior);
       else if (!journal.get("vaultAttempt0")) await vault.checkNew();
@@ -300,7 +300,7 @@ export async function provisionVault(
   store: string,
   journal: Journal,
   root: string,
-  file?: string,
+  directory?: string,
 ) {
   const api = cloudflare(token, account, store);
   const info = async () => inspect(config, await api.inspect(config.prefix), journal);
@@ -316,12 +316,12 @@ export async function provisionVault(
     if (prior) {
       // An acknowledged escrow write can be the last thing that happened.
       // Never replace a missing key or start a second escrow after a timeout.
-      seed = await recoverSeed(config, prior, root, file);
+      seed = await recoverSeed(config, prior, root, directory);
     } else {
       seed =
         config.recovery === "cloudflare-only"
           ? randomBytes(32).toString("base64")
-          : await escrowNewSeed(await escrow(config, root, file), journal);
+          : await escrowNewSeed(await escrow(config, root, directory), journal);
       await journal.put("vaultFingerprint", fingerprint(seed));
     }
     if (!journal.get("vaultPending")) await journal.put("vaultPending", pending);

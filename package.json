@@ -1,4 +1,5 @@
 {
+  "license": "MIT",
   "name": "terroir",
   "private": true,
   "type": "module",

@@ -7,7 +7,7 @@ Use this path if you want to build Terroir yourself. The [published CLI](/start/
 
 ## Prepare a checkout
 
-Use Git, Node.js 24.22.1, pnpm 10.33.4 and Docker Buildx with Linux amd64 and OCI export support. Choose a reviewed commit and replace `COMMIT_SHA` below. Use a clean checkout separate from the platform Terraform project.
+Use Git, Node.js @@NODE@@, pnpm @@PNPM@@ and Docker Buildx with Linux amd64 and OCI export support. Choose a reviewed commit and replace `COMMIT_SHA` below. Use a clean checkout separate from the platform Terraform project.
 
 ```sh
 git clone https://github.com/neekolas/terroir.git
@@ -19,16 +19,18 @@ Review the source and dependencies before granting deployment access. Keep the c
 
 ## Use the local CLI
 
-Follow the [same account and vault setup](/reference/setup/). By default, `init` needs your account ID and a temporary API token to read the `workers.dev` subdomain. For offline setup with a custom domain, add `--hostname tf.example.org`.
+[Configure and test Zero Trust login](/start/login/) before initialization. Use the checked-out CLI for all commands. By default, `init` reads your existing `workers.dev` subdomain with a temporary Cloudflare token. To run `init` offline for your own domain, replace its `--account` argument with `--hostname tf.example.org`.
 
 ```sh
-node terroir/apps/cli/src/cli.ts init ./platform
+node terroir/apps/cli/src/cli.ts check-login --account "$CLOUDFLARE_ACCOUNT_ID" --idp "$IDP_ID"
+node terroir/apps/cli/src/cli.ts init ./plans/terroir --account "$CLOUDFLARE_ACCOUNT_ID" --org acme --owner sam@example.org --idp "$IDP_ID" --recovery file
 ```
 
-Edit `platform/workspaces.tf` before deploying.
+Follow the [same account and vault setup](/reference/setup/). Edit `plans/terroir/workspaces.tf` before deploying.
 
 ```sh
-node terroir/apps/cli/src/cli.ts install ./platform
+mkdir -p -m 700 ~/.terroir
+node terroir/apps/cli/src/cli.ts install ./plans/terroir --account "$CLOUDFLARE_ACCOUNT_ID" --recovery-dir ~/.terroir
 ```
 
 Review the deployment and approve the first plan in Terroir. Commit the generated project separately. For a retry or an ordinary organization change, use that same reviewed checkout. Keep source installs on the source path and published installations on their pinned release.

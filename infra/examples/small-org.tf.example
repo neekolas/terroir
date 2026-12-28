@@ -11,7 +11,7 @@ resource "tfe_project" "apps" {
 }
 
 locals {
-  # Configure after the owner approves setup and verification succeeds.
+  # Set the protected repository IDs during setup. Enable the workflow after verification.
   bootstrap_github = {
     # main = {
     #   repository          = "acme/platform"
@@ -33,7 +33,6 @@ resource "tfe_workspace" "core_network" {
   organization      = tfe_organization.this.name
   project_id        = tfe_project.network.id
   name              = "core-network"
-  working_directory = "network"
   terraform_version = "1.17.3"
 }
 
@@ -50,7 +49,6 @@ resource "tfe_workspace" "api_dev" {
   organization      = tfe_organization.this.name
   project_id        = tfe_project.apps.id
   name              = "api-dev"
-  working_directory = "api/dev"
   terraform_version = "1.17.3"
 }
 
@@ -67,7 +65,6 @@ resource "tfe_workspace" "api_prod" {
   organization      = tfe_organization.this.name
   project_id        = tfe_project.apps.id
   name              = "api-prod"
-  working_directory = "api/prod"
   terraform_version = "1.17.3"
 }
 
@@ -109,7 +106,15 @@ resource "tfe_team_access" "development" {
 resource "tfe_team_access" "production" {
   team_id      = tfe_team.developers.id
   workspace_id = tfe_workspace.api_prod.id
-  access       = "read"
+  permissions {
+    runs              = "read"
+    variables         = "none"
+    state_versions    = "none"
+    sentinel_mocks    = "none"
+    workspace_locking = false
+    run_tasks         = false
+    policy_overrides  = false
+  }
 }
 
 resource "tfe_variable_set" "region" {

@@ -143,7 +143,10 @@ test("file escrow is private, create-only and resumable after a lost receipt", a
   onTestFinished(() => rmSync(tmp, { recursive: true, force: true }));
   const root = join(tmp, "platform");
   mkdirSync(root);
-  const file = join(tmp, "backup");
+  const vault = recoveryFile(root, config.id, tmp + "/");
+  const file = vault.path;
+  expect(file).toMatch(/\/ws-[1-9A-HJ-NP-Za-km-z]{16}\.key$/);
+  expect(recoveryFile(root, "b".repeat(32), tmp).path).not.toBe(file);
   const cfg = { ...config, vault: undefined, recovery: "file" as const };
   const records = new Map<string, string>();
   const journal = {
@@ -160,7 +163,7 @@ test("file escrow is private, create-only and resumable after a lost receipt", a
       result: url.endsWith("/quota") ? { secrets: { quota: 2, usage: 0 } } : [],
     });
   });
-  const args = [cfg, "test", "a".repeat(32), "b".repeat(32), journal, root, file] as const;
+  const args = [cfg, "test", "a".repeat(32), "b".repeat(32), journal, root, tmp] as const;
   await checkVault(...args);
   expect(existsSync(file)).toBe(false);
   await expect(provisionVault(...args)).rejects.toThrow("interrupted");
@@ -170,13 +173,15 @@ test("file escrow is private, create-only and resumable after a lost receipt", a
   expect(records.get("vaultAttempt0")).toBe(fingerprint);
   await expect(provisionVault(...args)).rejects.toThrow("interrupted");
   expect(records.has("vaultAttempt1")).toBe(false);
-  await expect(recoveryFile(root, file).create("replacement")).rejects.toThrow("create");
-  expect(await recoverSeed(cfg, fingerprint, root, file)).toBe(seed);
-  await expect(recoverSeed(cfg, "0".repeat(64), root, file)).rejects.toThrow("does not match");
+  await expect(vault.create("replacement")).rejects.toThrow("create");
+  expect(await recoverSeed(cfg, fingerprint, root, tmp)).toBe(seed);
+  await expect(recoverSeed(cfg, "0".repeat(64), root, tmp)).rejects.toThrow("does not match");
   symlinkSync(root, join(tmp, "alias"));
-  expect(() => recoveryFile(root, join(tmp, "alias", "key"))).toThrow("outside");
-  symlinkSync(file, join(tmp, "linked"));
+  expect(() => recoveryFile(root, cfg.id, join(tmp, "alias"))).toThrow("outside");
+  expect(() => recoveryFile(root, cfg.id, file)).toThrow("directory");
+  mkdirSync(join(tmp, "linked"));
+  symlinkSync(file, recoveryFile(root, cfg.id, join(tmp, "linked")).path);
   await expect(recoverSeed(cfg, fingerprint, root, join(tmp, "linked"))).rejects.toThrow("regular");
   chmodSync(file, 0o644);
-  await expect(recoverSeed(cfg, fingerprint, root, file)).rejects.toThrow("0600");
+  await expect(recoverSeed(cfg, fingerprint, root, tmp)).rejects.toThrow("0600");
 });

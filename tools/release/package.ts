@@ -52,7 +52,9 @@ for (const name of [
   "tools/release/runtime-version.ts",
   "containers/tf-runner/Release.Dockerfile",
   "infra/bootstrap/.gitignore",
-  "infra/examples/small-org.tf.example",
+  "tools/lane.ts",
+  "tools/local.ts",
+  "apps/docs/public/beret.svg",
   "infra/bootstrap/.terraform.lock.hcl",
 ]) {
   if (!entries.has(name)) throw new Error("Missing deployment input from the Git index: " + name);
@@ -68,6 +70,7 @@ if (published) {
     "apps/control-plane/dist/index.js",
     "apps/oidc-gateway/dist/index.js",
     "apps/web/dist/client/index.html",
+    "apps/web/dist/client/THIRD-PARTY-NOTICES.md",
     ...readdirSync(resolve(root, assets))
       .sort()
       .map((file) => {

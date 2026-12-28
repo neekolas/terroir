@@ -74,21 +74,25 @@ try {
     try {
       return process.kill(-child.pid, signal);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-      return false;
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ESRCH") return false;
+      // On macOS, killpg on a detached process group whose members are mid-exit
+      // can transiently return EPERM before settling to ESRCH.
+      if (code === "EPERM") return signal === 0;
+      throw error;
     }
   };
   async function groupExited(timeout: number) {
     for (let ms = 0; ms < timeout; ms += 50) {
-      await delay(50);
       if (!send(0)) return true;
+      await delay(50);
     }
-    return false;
+    return !send(0);
   }
   // A failed driver can leave terraform login waiting on its callback even
   // after SIGTERM. Keep the lease while shutting down this process group.
   async function drain() {
-    if (await groupExited(2000)) return;
+    if (await groupExited(5000)) return;
     if (send("SIGKILL") && !(await groupExited(1000))) {
       console.error(`[${id}] Could not confirm exit of process group ${child.pid}`);
       process.exitCode ||= 1;
@@ -96,14 +100,17 @@ try {
   }
   let stopping: Promise<void> | undefined;
   const stop = (signal: NodeJS.Signals) => {
-    if (send(signal)) stopping ??= drain();
+    if (stopping) return;
+    stopping = send(signal) ? drain() : Promise.resolve();
   };
-  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, stop);
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  for (const signal of signals) process.on(signal, stop);
   try {
     const [code] = await once(child, "close");
     process.exitCode = code ?? 1;
   } finally {
-    stop("SIGTERM");
+    for (const signal of signals) process.off(signal, stop);
+    if (!stopping && send(0)) stop("SIGTERM");
     await stopping;
   }
 } finally {

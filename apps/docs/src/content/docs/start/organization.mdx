@@ -1,5 +1,5 @@
 ---
-title: A small organization
+title: Example Workspace Setup
 description: Use Terraform references to connect two projects, three workspaces, a team and a shared variable set.
 ---
 
@@ -7,21 +7,21 @@ import { Code } from "@astrojs/starlight/components";
 import sample from "../../../../../../infra/examples/small-org.tf.example?raw";
 import { installedOrg } from "../../../examples";
 
-The example organization `acme` keeps application and network infrastructure in one repository. Each Terraform root has its own state, permissions and run queue. The `developers` team has different access in each workspace.
+This example expands the [project layout](/start/layout/) into two projects with three service workspaces. For the usual deployment path, [connect GitHub Actions](/start/github/) with OIDC. Keep the organization configuration in `plans/terroir`. Give each service its own GitHub Actions workflow, state and run queue.
 
-| Project | Workspace | Directory | Team |
-| --- | --- | --- | --- |
-| `network` | `core-network` | `network` | No grant |
-| `apps` | `api-dev` | `api/dev` | Write |
-| `apps` | `api-prod` | `api/prod` | Read |
+| Project | Workspace | Workflow | Upload directory | Developers |
+| --- | --- | --- | --- | --- |
+| `network` | `core-network` | `network.yml` | `plans/network` | No grant |
+| `apps` | `api-dev` | `api.yml` | `plans/api` | Write |
+| `apps` | `api-prod` | `api-prod.yml` | `plans/api-prod` | Read runs only |
 
 All three use remote execution and manual approval. Production checks for drift daily at 06:00 UTC. Both app workspaces inherit `AWS_REGION=us-west-2`. The variable grants no cloud permissions.
 
 ## Where to make changes
 
-Choose one place to manage each resource. Resources created or updated by Terraform appear as **Managed by Terraform** and are read-only in the dashboard. We recommend Terraform for projects, workspaces, teams, access grants and all OIDC configuration. Keep [GitHub trust rules](/runs/github/) and workspace grants in `./platform`. Keep cloud roles and trust policies in the [cloud IAM root](/runs/credentials/).
+Choose one place to manage each resource. Resources created or updated by Terraform appear as **Managed by Terraform** and are read-only in the dashboard. We recommend Terraform for projects, workspaces, teams, access grants and all OIDC configuration. Keep [GitHub trust rules](/runs/github/) and workspace grants in `plans/terroir`. Keep cloud roles and trust policies in the [cloud IAM root](/runs/credentials/).
 
-Use the web UI to review plans, [approve or discard runs](/runs/approvals/), read logs and inspect run history. For example, change the project for `api-prod` in `./platform`, then review the move in the UI. Approving a run leaves Terraform in charge of the workspace.
+Use the web UI to review plans, [approve or discard runs](/runs/approvals/), read logs and inspect run history. For example, change the project for `api-prod` in `plans/terroir`, then review the move in the UI. Approving a run leaves Terraform in charge of the workspace.
 
 You can also manage a resource through the UI. For example, create a temporary workspace there and leave it out of Terraform. Check [what the management badge means](/workspaces/access/#how-to-tell-who-manages-a-resource) before editing an existing resource.
 
@@ -37,26 +37,24 @@ Terroir manages the reserved `platform-bootstrap` project and workspace. The gen
 
 ## The rest of the resources
 
-Choose `small-org` during [initialization](/start/install/) to generate this `workspaces.tf`. If you already have workspaces, copy only the new resource blocks. Keep your existing settings in `locals`.
+For a new installation, replace `plans/terroir/workspaces.tf` with the example below. Fill in the [bootstrap trust rule](/start/github/) for your repository. The example declares workspaces directly with the TFE provider. If you already applied the starter module, keep it and merge only new resources. Changing an existing Terraform address can cause Terraform to propose replacement.
 
 <Code code={sample} lang="hcl" title="workspaces.tf" />
 
 Each `tfe_workspace` references the organization by name and its project by ID. Its `tfe_workspace_settings` and team access resources reference the workspace ID. For example, `tfe_team_access.production` connects `tfe_team.developers.id` to `tfe_workspace.api_prod.id`.
 
-You can split this file into `projects.tf`, `teams.tf` and `workspaces.tf` without changing references. Add [GitHub trust](/runs/github/) and [cloud grants](/runs/credentials/) alongside the workspace. Leave `gateway_grants = []` until you have approved cloud destinations.
+Add a [GitHub OIDC rule](/runs/github/) for each service using its own workspace and workflow from the table. Each workflow uploads just its service directory, so the workspace working directory stays empty. Use [OIDC federation](/runs/credentials/) for AWS and Google Cloud. Keep `gateway_grants = []` until the cloud roles are ready.
 
-:::caution[Review what read access means]
-The developers team starts empty. The production `read` preset includes state, which can contain secrets. For reviewers who need only run access, use a [custom grant](/workspaces/access/#grant-access-to-runs-only).
-:::
+The developers team starts empty. Its [custom production grant](/workspaces/access/#grant-access-to-runs-only) lets members follow runs without granting access to state or variables.
 
 ## Check the result
 
 For a fresh install, check the organization import, projects, workspaces and team grants on the first plan. Terraform should never propose creating Cloudflare account tokens. Review the run as the owner. After apply, the installer checks for a clean second run.
 
-For later changes, edit the same root and submit it from the parent directory.
+For later changes, merge a reviewed change to `plans/terroir` through the [platform workflow](/start/github/). If the workflow is unavailable, submit the same configuration from the repository root.
 
 ```sh
-npx @terroir-infra/cli@0.0.1 apply ./platform
+npx @@CLI@@ apply ./plans/terroir
 ```
 
 Check the linked run in Terroir and approve only the changes you intended. If interrupted, reopen that run. Running `apply` again can create a new run.

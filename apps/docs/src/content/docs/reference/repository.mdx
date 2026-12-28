@@ -1,0 +1,28 @@
+---
+title: Platform repository
+description: Choose a private repository for the bootstrap configuration and protect changes before they can run.
+---
+
+import { Code } from "@astrojs/starlight/components";
+import protections from "../../../../../../actions/examples/protections.tf?raw";
+import owners from "../../../../../../actions/examples/CODEOWNERS?raw";
+
+Use a private infrastructure repository such as `acme/platform`. Give write access only to maintainers. A merged plan can execute code with access to organization state and management credentials before the owner approves an apply.
+
+## Repository layout
+
+Keep the [platform and service roots](/start/layout/) under `plans/`. In `plans/terroir/`, commit `workspaces.tf`, generated Terraform, `modules/`, both Terroir JSON files, the provider lock and hidden ignore files. Keep recovery keys, tokens, plans, state and local caches outside Git. GitHub reads `.github/` at the repository root.
+
+## Protect main
+
+Require pull requests and code owner review for all changes to `main`, including workflow and ownership changes. Dismiss stale approvals, prohibit direct pushes, force pushes and deletion, and restrict bypass rights. Limit the `production` environment to the protected branch and require a reviewer. Check which protections your GitHub plan supports before granting trust.
+
+<Code code={owners} title=".github/CODEOWNERS" lang="text" />
+
+## Configure protections with Terraform
+
+Run this example from a separate administrative Terraform root with GitHub access. It looks up an existing repository and reviewer team. Import existing protections before applying. Set the organization, repository and reviewer team slug to match your owners. The example requires two approvals.
+
+<Code code={protections} title="protections.tf" lang="hcl" />
+
+Return to [installation](/start/install/) or [configure the bootstrap workflow](/start/github/).

@@ -9,7 +9,7 @@ These measurements describe one setup. Correctness failures and hangs block vali
 
 ## Local operations
 
-The application at `2977c24` ran on an Apple M4 Max with 64 GiB of memory, local HTTPS, a shared runner and a preinstalled Terraform 1.17.3 binary. The configuration used `terraform_data` without external provider work.
+The application at `2977c24` ran on an Apple M4 Max with 64 GiB of memory, local HTTPS, a shared runner and a preinstalled Terraform @@TERRAFORM@@ binary. The configuration used `terraform_data` without external provider work.
 
 Times are milliseconds. The first request can use existing caches. After a warm-up, three repeats give a median and a nearest-rank p95. With only three measurements the p95 is the slowest repeat.
 
@@ -41,7 +41,7 @@ The main exercise recorded 3,198 direct calls. The separate live browser exercis
 
 ## Hosted CLI rehearsal
 
-On a temporary Cloudflare deployment at `1423f2a`, Terraform 1.17.3 completed a remote plan in 29.31 seconds, an interactive apply in 37.64 seconds and a destroy in 40.67 seconds. An apply using `hashicorp/random` 3.1.0 took 48.57 seconds. These are single observations. The caller supplied the confirmation without human waiting.
+On a temporary Cloudflare deployment at `1423f2a`, Terraform @@TERRAFORM@@ completed a remote plan in 29.31 seconds, an interactive apply in 37.64 seconds and a destroy in 40.67 seconds. An apply using `hashicorp/random` 3.1.0 took 48.57 seconds. These are single observations. The caller supplied the confirmation without human waiting.
 
 Creating and uploading a 16 MiB state version took 16.88 seconds. After shutdown, offline recovery of that snapshot took 1.59 seconds. Its bytes matched the original.
 

@@ -11,13 +11,14 @@ Check **State versions** and any associated run before retrying. A timeout or HT
 
 | Symptom | Next step |
 | --- | --- |
+| Zero Trust team missing or access denied | Check the account and temporary token permissions. Ask the administrator to [configure login](/start/login/) and repeat `check-login` before initialization. |
+| Several identity providers match | Repeat `check-login --account ID --idp ID` with the Cloudflare provider ID. Pass that ID to `init --idp` or to `install --idp` for an unpinned directory. |
 | `init` cannot read the `workers.dev` subdomain | Check the account ID and temporary token. [Configure the subdomain](/reference/setup/#choose-a-hostname) in that account if it has none. |
 | The account or subdomain differs from the one used at `init` | Verify the original account and hostname in `terroir.json`. Keep the original project. Do not rename the account subdomain or edit the hostname to get past the check. |
 | Access cannot be verified after an interrupted install | Check the control plane in Workers & Pages. Disable its pending `workers.dev` route immediately if enabled. Keep the account subdomain in place. Restore the recorded Access policies and retry from the original directory. |
-| No identity provider reports MFA | Your project requires MFA. Add a provider [that counts](/reference/setup/#what-counts-as-mfa) in Cloudflare Zero Trust, or set `"mfa": "optional"` in `terroir.json`. |
+| No identity provider reports MFA | Choose a [provider that reports MFA](/reference/setup/#what-counts-as-mfa). If you pinned an incompatible provider at init and deployment has never started, prepare a new directory with `--mfa required` and the correct `--idp`. Carry over your reviewed Terraform changes. If deployment has started, keep the original directory and check `status` before taking any action. |
 | Access says your account does not have access | Check that you signed in with the owner's email. If the project requires MFA, check that your provider [reports it](/reference/setup/#what-counts-as-mfa). |
 | The members policy does not match `mfa` | Compare `mfa` in `terroir.json` with the members policy in Access. [Correct the one that is wrong](/reference/setup/#change-the-setting-later). |
-| Several identity providers match | Repeat `install` with `--idp ID`. If you require MFA, select a provider that reports it. |
 | The deployment preview changed | Recheck the target, files and cloud resources. A new digest needs separate review. |
 | Status reports `deployed` | Keep the updated project. Run `install` interactively as owner. This continues setup without repeating a recorded deployment. |
 | The owner login cannot return | Use the same computer for browser and CLI, with an available local port from 10000 through 10010. For remote agents, use [owner handoff](/start/agents/). |
@@ -25,7 +26,7 @@ Check **State versions** and any associated run before retrying. A timeout or HT
 | The login reports that the server did not identify itself | Compare `hostname` in `terroir.json` with the address you normally open. If they differ, stop. If they match, the installation may run a release without this check. Run `terraform login` for the address you normally open, which also works during an upgrade. Supply the new token as `TERROIR_OWNER_TOKEN` and set `TERROIR_OWNER_HOST` to that address without `https://`. Never copy it from the file. Revoke the token afterwards. |
 | The CLI stops because other users can write to the temporary and home directories | For a deployment the CLI works in the temporary directory if only you can write there, otherwise in `~/.terroir`. Set `TMPDIR` to a directory that only you can write. Its parent directories must also be closed to other users, so a directory in a shared `/tmp` does not qualify. |
 | An unexpected Access application covers the hostname | Look for an Access application with your hostname that you added yourself, and remove it. After an interrupted install or upgrade, it can also be the application that the command was creating. Check the creation time in Cloudflare, delete only that one and repeat the command. If the path is `/mcp` and the message comes from an older release, use the release that you installed last. |
-| A first run failed | Inspect that run and reconcile any incomplete write. Only when the service allows a retry, the owner can specify `install ./platform --retry RUN_ID --reason "why"`. Review the new plan. |
+| A first run failed | Inspect that run and reconcile any incomplete write. Only when the service allows a retry, the owner can specify `install ./plans/terroir --retry RUN_ID --reason "why"`. Review the new plan. |
 | The verification plan shows changes | Discard it, inspect the cause and compare the committed configuration with the deployment. Never approve changes as a verification shortcut. |
 
 ## Terraform cannot discover the service
@@ -69,7 +70,7 @@ For an import, reduce oversized outputs in the source workspace and produce a fr
 ## Configuration fails to upload or run
 
 - **HTTP 413 during configuration upload.** The archive limit is 32 MiB compressed and 48 MiB expanded. Exclude unused files with `.terraformignore`. Raising the 95 MiB default state request limit cannot raise these archive limits.
-- **No Terraform configuration at the workspace working directory.** The GitHub Action reads committed files at `GITHUB_SHA`. For a workspace rooted at `api/prod`, upload from the repository root and keep `api/prod/*.tf` and its shared modules in the archive.
+- **No Terraform configuration at the workspace working directory.** The GitHub Action reads committed files at `GITHUB_SHA`. For a workspace rooted at `plans/api-prod`, upload from the repository root and keep `plans/api-prod/*.tf` and its shared modules in the archive.
 - **No configuration is available for this workspace.** The browser reuses the configuration from a successful apply. A speculative plan or a no-change plan that skips apply cannot establish it. Start the next reviewed change from Terraform or GitHub.
 - **Speculative configuration not permitted.** A plain `terraform plan` requests a speculative run. To check an existing `platform-bootstrap`, [sign in as the owner and run the zero-change check](/operations/recovery/#verify-an-existing-bootstrap-workspace).
 

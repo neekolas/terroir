@@ -197,7 +197,7 @@ function Members({ team }: { team: Resource }) {
   );
 }
 function GrantFields({ kind }: { kind: string }) {
-  const [access, set] = useState("read");
+  const [access, set] = useState("custom");
   const options =
     kind === "project"
       ? ["read", "write", "maintain", "admin", "custom"]

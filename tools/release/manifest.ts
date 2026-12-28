@@ -15,6 +15,12 @@ const hash = (file: string) => createHash("sha256").update(readFileSync(file)).d
 assert.equal(metadata.cliSha256, hash("apps/cli/dist/cli.js"));
 assert.equal(metadata.runtimeSha256, hash("apps/cli/dist/runtime.tgz"));
 const packages = JSON.parse(readFileSync(join(output, "packages.json"), "utf8"));
-writeFileSync(join(output, "terroir.json"), JSON.stringify({ ...metadata, packages }) + "\n", {
-  flag: "wx",
-});
+const file = "terroir-docs-" + metadata.version + ".zip";
+const manual = { file, sha256: hash(join(output, file)) };
+writeFileSync(
+  join(output, "terroir.json"),
+  JSON.stringify({ ...metadata, packages, manual }) + "\n",
+  {
+    flag: "wx",
+  },
+);

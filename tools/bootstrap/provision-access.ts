@@ -24,10 +24,6 @@ export const mfaRequired = (config: Installation) => config.mfa !== "optional";
 async function routing(api: Cloudflare, config: Installation, account?: string) {
   if (config.workersDevAccount) {
     const selected = config.workersDevAccount;
-    ensure(
-      account === undefined || account === selected,
-      "Use the workers.dev account selected during init.",
-    );
     const subdomain = await accountSubdomain(api, selected);
     ensure(
       config.hostname === workersHostname(config.prefix + "-control-plane", subdomain),
@@ -60,59 +56,104 @@ async function routing(api: Cloudflare, config: Installation, account?: string) 
   return { account: cloudId(zone.account.id), zone: cloudId(zone.id) };
 }
 
-export async function discover(
+type Organization = { auth_domain: string };
+type Provider = { id: string; type: string };
+
+export async function inspectLogin(
   api: Cloudflare,
-  config: Installation,
-  options: { account?: string; idp?: string },
-): Promise<Cloud> {
-  const pin = config.cloud;
-  const account = options.account ?? pin?.account;
-  const idp = options.idp ?? pin?.idp;
-  if (account) cloudId(account);
-  if (idp) cloudId(idp);
-  const { account: selected, zone } = await routing(api, config, account);
-  const base = "/accounts/" + selected;
-  const [{ result: org }, providers, stores] = await Promise.all([
-    api.call<{ auth_domain: string }>(base + "/access/organizations"),
-    api.list<Identified & { type: string }>(base + "/access/identity_providers"),
-    api.list<Identified>(base + "/secrets_store/stores"),
-  ]);
+  account: string,
+  idp?: string,
+  requireMfa = false,
+  pinned = false,
+) {
+  ensure(/^[a-f0-9]{32}$/.test(account), "Supply the Cloudflare account ID with --account.");
+  if (idp !== undefined) cloudId(idp);
+  const base = "/accounts/" + account + "/access";
+  const { result: org } = await api.call<Organization>(base + "/organizations");
   ensure(
     typeof org?.auth_domain === "string" &&
       /^[a-z0-9-]+\.cloudflareaccess\.com$/.test(org.auth_domain),
-    "Configure an Access team in Cloudflare Zero Trust.",
+    "Cloudflare Zero Trust is required. Configure the team and login provider before init.",
   );
+  const providers = await api.list<Provider>(base + "/identity_providers");
   const candidates = providers.filter((p) => !idp || idp === p.id);
   ensure(
     candidates.length > 0,
-    "No matching Access identity provider. Check --idp and Zero Trust settings.",
+    idp
+      ? "This login provider is unavailable in the selected Zero Trust team. Check the Cloudflare provider ID."
+      : "Configure a Zero Trust identity provider before init.",
   );
-  // Someone can already sign in to a deployed installation, so do not stop it.
-  const reported = mfaRequired(config) && !pin?.deployed;
-  const suitable = candidates.filter((p) => !reported || reportsMfa.has(p.type));
+  const suitable = candidates.filter((p) => !requireMfa || reportsMfa.has(p.type));
   ensure(
     suitable.length > 0,
-    'This installation requires MFA, but no selected Access identity provider reports it. Okta, Microsoft Entra ID, generic OIDC and generic SAML can. Cloudflare, emailed codes, GitHub and Google cannot. Add one that can, or set "mfa" to "optional" in terroir.json.',
+    pinned
+      ? "This installation requires MFA. The pinned provider cannot report it. If deployment has never started, prepare a new directory with --mfa required and --idp for a provider that reports it. Preserve your Terraform changes. Otherwise keep the original directory and check status."
+      : 'This installation requires MFA, but no selected Access identity provider reports it. Okta, Microsoft Entra ID, generic OIDC and generic SAML can. Cloudflare, emailed codes, GitHub and Google cannot. Add one that can, or set "mfa" to "optional" in terroir.json.',
   );
   // Emailed codes are the weakest sign-in. Use them only if nothing else is
   // configured, or if the operator selects them.
   const others = suitable.filter((p) => p.type !== "onetimepin");
   const choices = others.length ? others : suitable;
-  if (choices.length > 1)
-    throw new Halt(
-      "Choose --idp ID from " +
-        choices
-          .map((p) => cloudId(p.id) + " (" + p.type.replace(/[^a-zA-Z0-9_-]/g, "") + ")")
-          .join(", ") +
-        ".",
+  for (const p of choices) {
+    cloudId(p.id);
+    ensure(
+      typeof p.type === "string" && /^[a-zA-Z0-9_-]+$/.test(p.type),
+      "Invalid identity provider type.",
     );
+  }
+  if (choices.length !== 1)
+    throw new Halt(
+      "Choose --idp ID from " + choices.map((p) => p.id + " (" + p.type + ")").join(", ") + ".",
+    );
+  const { id, type } = choices[0];
+  // Provider responses may contain credentials. Return public identifiers only.
+  return { account, team: org.auth_domain, idp: id, type };
+}
+
+export function describeLogin(login: Awaited<ReturnType<typeof inspectLogin>>) {
+  return login.team + " / " + login.type + " " + login.idp;
+}
+
+export function selectLogin(config: Installation, options: { account?: string; idp?: string }) {
+  const account = config.workersDevAccount ?? config.cloud?.account;
+  const idp = config.idp ?? config.cloud?.idp;
+  ensure(
+    !idp || options.idp === undefined || options.idp === idp,
+    "The --idp selection conflicts with this installation. Use its pinned provider.",
+  );
+  ensure(
+    !account || options.account === undefined || options.account === account,
+    "The --account selection conflicts with this installation. Use its pinned account.",
+  );
+  return { account: account ?? options.account, idp: idp ?? options.idp };
+}
+
+export async function discover(
+  api: Cloudflare,
+  config: Installation,
+  options: { account?: string; idp?: string },
+) {
+  const pin = config.cloud;
+  const { account, idp } = selectLogin(config, options);
+  if (account !== undefined) cloudId(account);
+  if (idp !== undefined) cloudId(idp);
+  const { account: selected, zone } = await routing(api, config, account);
+  // Do not lock out an existing installation whose owner can already sign in.
+  const login = await inspectLogin(
+    api,
+    selected,
+    idp,
+    mfaRequired(config) && !pin?.deployed,
+    !!(config.idp || pin?.idp),
+  );
+  const stores = await api.list<Identified>("/accounts/" + selected + "/secrets_store/stores");
   ensure(stores.length <= 1, "Unexpected number of Cloudflare Secrets Stores.");
   const cloud = {
     ...pin,
     account: selected,
     zone,
-    team: org.auth_domain,
-    idp: cloudId(choices[0].id),
+    team: login.team,
+    idp: login.idp,
     store: stores.length ? cloudId(stores[0].id) : undefined,
   };
   ensure(
@@ -124,7 +165,7 @@ export async function discover(
         (!pin.store || pin.store === cloud.store)),
     "The selected account, zone, Access configuration or Secrets Store differs from the installation.",
   );
-  return cloud;
+  return { cloud, login };
 }
 
 // Agents sign in here with an OAuth flow that Cloudflare runs. It issues
@@ -330,7 +371,7 @@ export async function access(
             (/^[a-f0-9]{64}$/.test(a.aud) &&
               (!log.get(human.aud) || a.aud === log.get(human.aud)) &&
               detail.http_only_cookie_attribute === true &&
-              isDeepStrictEqual(a.allowed_idps, [cloud.idp]))),
+              isDeepStrictEqual(detail.allowed_idps, [cloud.idp]))),
         "Installed Access application changed or missing. Check " + domain + " before resuming.",
       );
       if (create && human) await log.put(human.aud, a.aud);

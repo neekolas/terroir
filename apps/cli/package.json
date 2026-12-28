@@ -1,4 +1,5 @@
 {
+  "license": "MIT",
   "name": "@terroir-infra/cli",
   "version": "0.0.1",
   "description": "Install, upgrade and recover a self-hosted Terroir service.",
