@@ -7,11 +7,12 @@ import { gunzipSync } from "node:zlib";
 import {
   configurationPath,
   extractConfiguration,
+  phaseTimeoutMs,
   type PhaseCommand,
   type PhaseResult,
 } from "../../../packages/runner-port/src/index.ts";
 import { credentials } from "./credentials.ts";
-import { sensitiveValues, type Secret } from "./mask.ts";
+import { parseValues, sensitiveValues, type Secret } from "./mask.ts";
 import { ProtectedLog } from "./protected-log.ts";
 import { digest, relay } from "./relay.ts";
 import {
@@ -199,7 +200,16 @@ export async function phase(
       ? { init: new ProtectedLog("init"), phase: new ProtectedLog(command.phase) }
       : undefined;
   if (command.managementToken) secrets.add(command.managementToken);
-  const io = relay(command, secrets, signal);
+  // Leave time for cleanup and for the control plane to collect a successful
+  // result. Optional log reads and delivery must never consume that window.
+  const remaining = command.boundAt + phaseTimeoutMs(command) - Date.now() - 10_000;
+  const logSignal = protectedLog
+    ? AbortSignal.any([
+        signal,
+        remaining > 0 ? AbortSignal.timeout(remaining) : AbortSignal.abort(),
+      ])
+    : signal;
+  const io = relay(command, secrets, signal, logSignal);
   let created = false;
   let close = () => {};
   let stage = "preparation";
@@ -333,14 +343,16 @@ export async function phase(
       }
     };
 
-    const show = async (args: string[], format: "human" | "json" = "json") => {
+    const show = async (args: string[], format: "human" | "json" = "json", stop = logSignal) => {
+      stop.throwIfAborted();
       const { stdout } = await execute(
         ...confined(terraform, ["show", format === "human" ? "-no-color" : "-json", ...args]),
         {
           ...confinedUser,
           cwd,
           env,
-          signal,
+          signal: stop,
+          killSignal: "SIGKILL",
           timeout: 60_000,
           maxBuffer: format === "human" ? 4 * 1024 * 1024 : artifactLimit,
         },
@@ -353,6 +365,11 @@ export async function phase(
     let planJson: string | undefined;
     const known = async (): Promise<Secret[] | null> => {
       if (!command.formerSecrets) return null;
+      const protectedInputs = new Set(
+        command.variables
+          .filter((v) => v.sensitive && v.category === "terraform")
+          .map((v) => v.key),
+      );
       let found = [
         ...[...secrets].map((value) => ({ value, hcl: false })),
         ...command.variables.filter((v) => v.sensitive),
@@ -370,7 +387,7 @@ export async function phase(
           documents.push([copy]);
         }
       } else if (planJson) {
-        found = found.concat(sensitiveValues(JSON.parse(planJson)));
+        found = found.concat(sensitiveValues(parseValues(planJson), protectedInputs));
       } else {
         const bytes = await readOutput(planned, artifactLimit);
         if (bytes) {
@@ -380,7 +397,8 @@ export async function phase(
         }
       }
       const shown = [];
-      for (const args of documents) shown.push(sensitiveValues(JSON.parse(await show(args))));
+      for (const args of documents)
+        shown.push(sensitiveValues(parseValues(await show(args)), protectedInputs));
       return found.concat(...shown);
     };
     // Only the human rendering of the pinned plan may enter the mask. Never
@@ -389,6 +407,10 @@ export async function phase(
       const log = pending;
       pending = undefined;
       if (!log || signal.aborted || io.logsIncomplete) return;
+      if (logSignal.aborted) {
+        result.logsIncomplete = true;
+        return;
+      }
       const found = log.canShowDetails ? await known().catch(() => null) : null;
       const complete = success && log === protectedLog?.phase;
       const plan =
@@ -396,12 +418,11 @@ export async function phase(
           ? await show([file], "human").catch(() => null)
           : "";
       const details = await log
-        .details(found, plan ?? "")
+        .details(found, plan ?? "", logSignal)
         .catch(() => "Unable to mask Terraform details.\n");
       if (details) await io.log(details, true);
       if (plan === null) await io.log("Could not display the full plan.\n", true);
-      if (complete && (!plan || !details.includes("Plan: ")))
-        await io.log(log.success(result), true);
+      if (complete) await io.log(log.success(result), true);
     };
 
     if (protectedLog) {
@@ -493,7 +514,7 @@ export async function phase(
       const planBytes = await readOutput(planned, artifactLimit);
       if (!planBytes) throw new Error("Missing saved plan");
       await writeFile(file, planBytes, daemonFile);
-      planJson = await show([file]);
+      planJson = await show([file], "json", signal);
       count(result, planJson);
       stage = "saved plan upload";
       const plan = await io.upload("plan", planBytes);

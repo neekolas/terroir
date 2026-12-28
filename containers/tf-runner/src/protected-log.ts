@@ -69,6 +69,17 @@ function text(value: unknown) {
   return typeof value === "string" ? value : "";
 }
 
+// Use the original decimal tokens, including those inside lists and objects.
+// Node 24 supports JSON.rawJSON, but the shared TypeScript lib targets ES2023.
+function outputs(line: string) {
+  const json = JSON as JSON & { rawJSON(text: string): unknown };
+  return row(
+    JSON.parse(line, (_, value: unknown, context?: { source?: string }) =>
+      typeof value === "number" && context?.source ? json.rawJSON(context.source) : value,
+    ).outputs,
+  );
+}
+
 function place(diagnostic: Row) {
   const { filename, start } = row(diagnostic.range);
   const line = row(start).line;
@@ -169,7 +180,13 @@ export class ProtectedLog {
     return this.ready && !this.ephemeral && !this.incomplete && this.line === "";
   }
 
-  async details(secrets: Secret[] | null, plan = "") {
+  async details(secrets: Secret[] | null, plan = "", signal?: AbortSignal) {
+    // Terraform's summary can contain a number that is also a secret input.
+    // Always emit the independently counted summary after masking the diff.
+    plan = plan.replace(
+      /^Plan: (?:\d+ to import, )?\d+ to add, \d+ to change, \d+ to destroy\.\n?/m,
+      "",
+    );
     const more = this.omitted ? "Some messages were too long to show.\n" : "";
     // An ephemeral value never appears in the state or the plan. A missing
     // version or partial event can also mean we missed an ephemeral operation.
@@ -181,7 +198,7 @@ export class ProtectedLog {
           "/signed/[sensitive]",
         ),
       );
-      const masked = await mask(texts, secrets).catch(() => null);
+      const masked = await mask(texts, secrets, signal).catch(() => null);
       if (masked)
         return (
           masked
@@ -208,7 +225,14 @@ export class ProtectedLog {
           this.line.length + end - at > recordLimit ? null : this.line + chunk.slice(at, end);
       if (newline < 0) break;
       if (this.line === null) this.omitted = this.incomplete = true;
-      if (this.line) output += this.event(this.line);
+      if (this.line) {
+        try {
+          output += this.event(this.line);
+        } catch {
+          // Even a value too deep to render must not stop the pipe reader.
+          this.incomplete = true;
+        }
+      }
       this.line = "";
       at = end + 1;
     }
@@ -216,21 +240,13 @@ export class ProtectedLog {
   }
 
   private event(line: string) {
-    let event: Row;
-    try {
-      event = row(JSON.parse(line));
-    } catch {
-      this.incomplete = true;
-      return "";
-    }
+    const event = row(JSON.parse(line));
     if (event["@module"] !== "terraform.ui") return "";
     if (event.type === "version") {
       this.ready = event.terraform === "1.17.3" && event.ui === "1.3";
       return "";
     }
     if (!this.ready) return "";
-    if (typeof event.type === "string" && event.type.startsWith("ephemeral_op_"))
-      this.ephemeral = true;
     const hook = row(event.hook);
     const target = resource(hook.resource);
     const seconds = hook.elapsed_seconds;
@@ -257,7 +273,7 @@ export class ProtectedLog {
         return "";
       case "outputs":
         if (this.phase === "apply")
-          for (const [name, raw] of Object.entries(row(event.outputs))) {
+          for (const [name, raw] of Object.entries(outputs(line))) {
             const output = row(raw);
             const value = output.sensitive === false ? JSON.stringify(output.value) : "[sensitive]";
             if (value !== undefined) this.append(name + " = " + value + "\n");
@@ -270,6 +286,12 @@ export class ProtectedLog {
         return "";
       case "provision_complete":
         return "Provisioned " + target + ".\n";
+      case "ephemeral_op_start":
+      case "ephemeral_op_progress":
+      case "ephemeral_op_complete":
+      case "ephemeral_op_errored":
+        this.ephemeral = true;
+        return hook.resource ? "Ephemeral operation on " + target + elapsed + ".\n" : "";
       case "refresh_start":
         return "Refreshing " + target + ".\n";
       case "refresh_complete":

@@ -9,8 +9,15 @@ export interface Secret {
 // A shared piece of this length is masked, so a secret that was cut short,
 // wrapped over lines or encoded together with other text stays hidden.
 const piece = 8;
-const words = new Set(["true", "false", "null"]);
 const limit = 8 * 1024 * 1024;
+// Node 24 exposes the original token to the JSON reviver. Terraform numbers
+// can exceed JS precision. Preserve their spelling for matching and display.
+export function parseValues(json: string) {
+  return JSON.parse(json, (_, value: unknown, context?: { source?: string }) =>
+    typeof value === "number" ? (context?.source ?? String(value)) : value,
+  );
+}
+
 const mark = "[sensitive]";
 
 // Collect both string and numeric HCL literals. A heredoc may have no
@@ -37,6 +44,11 @@ function* spellings(value: string) {
   yield value;
   const json = JSON.stringify(value).slice(1, -1);
   yield json;
+  // Terraform's human plan uses Go string escapes for control characters.
+  yield json.replace(/\\u00([01][\da-f])/g, (_, byte) =>
+    byte === "07" ? "\\a" : byte === "0b" ? "\\v" : "\\x" + byte,
+  );
+  yield value.replaceAll("\x02", "").replaceAll("\x03", "");
   yield json.replace(/[$%]\{/g, (prefix) => prefix[0] + prefix);
   yield JSON.stringify(json).slice(1, -1);
   // Go writes these three characters as escapes in JSON.
@@ -80,7 +92,8 @@ function* spellings(value: string) {
 // Index pieces of the secrets once, then scan the output. A long plan needs
 // only one byte per character for overlapping matches, not a map of positions.
 // Exceeding a bound withholds the text, never a partially masked result.
-export async function mask(texts: string[], secrets: Iterable<Secret>) {
+export async function mask(texts: string[], secrets: Iterable<Secret>, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   if (texts.length > 65536 || texts.reduce((n, text) => n + text.length, 0) > limit)
     throw new Error("Too much log text");
   const values = new Set<string>();
@@ -89,8 +102,19 @@ export async function mask(texts: string[], secrets: Iterable<Secret>) {
     size += secret.value.length;
     if (size > limit || secret.value.length > 256 * 1024) throw new Error("Too many secrets");
     for (const value of parts(secret)) {
-      if (!value || words.has(value)) continue;
+      if (!value) continue;
       values.add(value);
+      // show can expand a sensitive JSON string into jsonencode({...}).
+      // Collect even short values which no longer have the original punctuation.
+      if (/^\s*[[{]/.test(value)) {
+        let parsed: unknown;
+        try {
+          parsed = parseValues(value);
+        } catch {
+          // Ordinary text can start with a bracket.
+        }
+        collect(parsed, values);
+      }
       // Terraform adds indentation to heredocs and other multiline values.
       if (value.includes("\n"))
         for (const line of value.split("\n")) if (line.trim()) values.add(line.trim());
@@ -115,7 +139,7 @@ export async function mask(texts: string[], secrets: Iterable<Secret>) {
       work += spelling.length;
       if (work > 1024 * 1024) {
         work = 0;
-        await setImmediate();
+        await setImmediate(undefined, { signal });
       }
     }
   }
@@ -128,7 +152,7 @@ export async function mask(texts: string[], secrets: Iterable<Secret>) {
       for (let at = 0; at + length <= text.length; at++) {
         if (++work > 1024 * 1024) {
           work = 0;
-          await setImmediate();
+          await setImmediate(undefined, { signal });
         }
         const part = text.slice(at, at + length);
         if (!group.has(part)) continue;
@@ -167,14 +191,21 @@ function list(value: unknown) {
   return Array.isArray(value) ? value.map(row) : [];
 }
 
+function collect(value: unknown, found: Set<string>) {
+  if (value == null) return;
+  if (typeof value === "object") {
+    for (const [key, item] of Object.entries(value)) {
+      if (key && !Array.isArray(value)) found.add(key);
+      collect(item, found);
+    }
+  } else if (value !== "") found.add(String(value));
+}
+
 // Read what Terraform marks as sensitive from terraform show -json, for a
 // state, a saved plan or the plan that Terraform saves when planning fails.
-export function sensitiveValues(document: unknown) {
+export function sensitiveValues(document: unknown, protectedInputs = new Set<string>()) {
   const found = new Set<string>();
-  const all = (value: unknown) => {
-    if (typeof value === "string" || typeof value === "number") found.add(String(value));
-    else if (typeof value === "object" && value !== null) Object.values(value).forEach(all);
-  };
+  const all = (value: unknown) => collect(value, found);
   const marked = (value: unknown, marks: unknown) => {
     if (marks === true) all(value);
     else for (const key of Object.keys(row(marks))) marked(row(value)[key], row(marks)[key]);
@@ -196,7 +227,8 @@ export function sensitiveValues(document: unknown) {
   // A value from a file in the configuration can reach only a provider block.
   const declared = row(row(row(root.configuration).root_module).variables);
   for (const [name, variable] of Object.entries(declared))
-    if (row(variable).sensitive) all(row(row(root.variables)[name]).value);
+    if (row(variable).sensitive || protectedInputs.has(name))
+      all(row(row(root.variables)[name]).value);
   const changes = [
     ...[...list(root.resource_changes), ...list(root.resource_drift)].map(({ change }) => change),
     ...Object.values(row(root.output_changes)),

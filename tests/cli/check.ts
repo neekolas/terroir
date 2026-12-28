@@ -325,7 +325,9 @@ output "proof" { value = terraform_data.fixture.output }
       applied.includes("Created module.app.terraform_data.worker[0]"),
       "Missing creation progress",
     );
+    assert(applied.includes("Initializing modules..."), "Missing remote init details");
     assert(applied.includes("will be created"), "Missing human-readable plan");
+    assert.deepEqual(applied.match(/^Plan: .*$/gm), ["Plan: 2 to add, 0 to change, 0 to destroy."]);
     assert(!applied.includes(privateLabel), "Apply logged an input override");
     const rejected = await terraform(client, ["apply", plan], "", 1);
     const parked = (await runs()).find((r) => r.id === bookmark.run_id);

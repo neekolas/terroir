@@ -47,9 +47,15 @@ it("shows module names and count indices live, then masks details with secrets f
     resource_key: 0,
   };
   const hook = { resource, action: "create" };
+  const log = new ProtectedLog("apply");
+  const address = "module.apps[…].module.api[1].terraform_data.host[0]";
+  log.write(event({ type: "version", terraform: "1.17.3", ui: "1.3" }));
+  expect(log.write(event({ type: "apply_start", hook }))).toContain("Creating " + address);
+  const progress = log.write(
+    event({ type: "apply_progress", hook: { ...hook, elapsed_seconds: 2 } }),
+  );
+  expect(progress).toContain("Still creating " + address + " after 2s");
   const wire =
-    event({ type: "version", terraform: "1.17.3", ui: "1.3" }) +
-    event({ type: "apply_start", hook }) +
     event({
       type: "provision_progress",
       hook: { ...hook, output: "connected to example using private-token" },
@@ -70,10 +76,7 @@ it("shows module names and count indices live, then masks details with secrets f
         key: { sensitive: true, value: "never-print" },
       },
     });
-  const log = new ProtectedLog("apply");
   const live = log.write(wire);
-  const address = "module.apps[…].module.api[1].terraform_data.host[0]";
-  expect(live).toContain("Creating " + address);
   expect(live).toContain("Created " + address + " after 4s");
   expect(live).not.toMatch(/private-|never-print|connected|host-123/);
   log.stderr("provider: private-");
@@ -85,4 +88,22 @@ it("shows module names and count indices live, then masks details with secrets f
   expect(details).toContain("host-123");
   expect(details).toContain("https://example.org");
   expect(details).not.toMatch(/private-|never-print/);
+});
+
+it("preserves exact output numbers and excludes unverified counts from masked text", async () => {
+  const version = '{"@module":"terraform.ui","type":"version","terraform":"1.17.3","ui":"1.3"}\n';
+  const apply = new ProtectedLog("apply");
+  apply.write(
+    version +
+      '{"@module":"terraform.ui","type":"outputs","outputs":{"large":{"sensitive":false,"value":[9007199254740993]}}}\n',
+  );
+  expect(await apply.details([])).toContain("[9007199254740993]");
+  const log = new ProtectedLog("plan");
+  log.write(version);
+  const detail = await log.details(
+    [{ value: "1", hcl: true }],
+    "  + replicas = 1\nPlan: 1 to add, 0 to change, 0 to destroy.\n",
+  );
+  expect(detail).toContain("replicas = [sensitive]");
+  expect(detail).not.toContain("Plan:");
 });
