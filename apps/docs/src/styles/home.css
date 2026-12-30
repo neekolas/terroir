@@ -84,6 +84,13 @@ header {
   gap: 0.17em;
   min-height: auto;
 }
+.beret {
+  position: relative;
+  flex: none;
+}
+.beret img {
+  display: block;
+}
 .wordmark:hover {
   color: inherit;
   text-decoration: none;
@@ -283,5 +290,69 @@ footer {
   }
   [role="status"] {
     top: 1.25rem;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Leave room for the hat without changing the wordmark's width or baseline. */
+  .beret {
+    padding: 6px;
+    margin: -6px;
+    overflow: hidden;
+  }
+  @media (max-width: 46rem) {
+    .beret {
+      padding: 0.28125rem;
+      margin: -0.28125rem;
+    }
+  }
+  /* One 12-frame row every 200ms. Park on the last pose over the static SVG. */
+  .beret::after {
+    content: "";
+    position: absolute;
+    inset: 0 auto auto 0;
+    width: 1200%;
+    height: 1000%;
+    pointer-events: none;
+    background: url("../assets/beret-turn.avif") 0 0 / 100% 100% no-repeat;
+    transform: translateX(calc(-1100% / 12));
+    translate: 0 -90%;
+    opacity: 0;
+    animation:
+      beret-column 200ms steps(12) 10,
+      beret-row 2s steps(10),
+      beret-fade 150ms ease-out 2.5s backwards;
+  }
+  h1 svg {
+    animation: draw-underline 460ms ease 520ms backwards;
+  }
+}
+@keyframes beret-column {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-100%);
+  }
+}
+@keyframes beret-row {
+  from {
+    translate: 0 0;
+  }
+  to {
+    translate: 0 -100%;
+  }
+}
+@keyframes beret-fade {
+  from {
+    opacity: 1;
+  }
+}
+@keyframes draw-underline {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0);
   }
 }
