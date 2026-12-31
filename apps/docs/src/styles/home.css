@@ -294,6 +294,11 @@ footer {
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  /* Start between 60 Hz refreshes so rounding at step boundaries cannot skip a pose.
+     The short lead-in also gives the preloaded image time to decode. */
+  body {
+    --intro-delay: 75ms;
+  }
   /* Leave room for the hat without changing the wordmark's width or baseline. */
   .beret {
     padding: 6px;
@@ -319,12 +324,12 @@ footer {
     translate: 0 -90%;
     opacity: 0;
     animation:
-      beret-column 200ms steps(12) 10,
-      beret-row 2s steps(10),
-      beret-fade 150ms ease-out 2.5s backwards;
+      beret-column 200ms steps(12) var(--intro-delay) 10 backwards,
+      beret-row 2s steps(10) var(--intro-delay) backwards,
+      beret-fade 150ms ease-out calc(2.5s + var(--intro-delay)) backwards;
   }
   h1 svg {
-    animation: draw-underline 460ms ease 520ms backwards;
+    animation: draw-underline 460ms ease calc(520ms + var(--intro-delay)) backwards;
   }
 }
 @keyframes beret-column {
