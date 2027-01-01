@@ -1,0 +1,26 @@
+{
+  "data": [
+    {
+      "type": "workspaces",
+      "id": "ws-123",
+      "attributes": {
+        "name": "workspace-1",
+        "description": "First workspace",
+        "auto-apply": false,
+        "execution-mode": "local",
+        "locked": false
+      }
+    },
+    {
+      "type": "workspaces",
+      "id": "ws-456",
+      "attributes": {
+        "name": "workspace-2",
+        "description": "Second workspace",
+        "auto-apply": true,
+        "execution-mode": "remote",
+        "locked": true
+      }
+    }
+  ]
+}

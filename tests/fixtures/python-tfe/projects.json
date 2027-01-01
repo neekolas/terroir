@@ -1,0 +1,18 @@
+{
+  "data": [
+    {
+      "id": "prj-123",
+      "type": "projects",
+      "attributes": {
+        "name": "Test Project 1"
+      }
+    },
+    {
+      "id": "prj-456",
+      "type": "projects",
+      "attributes": {
+        "name": "Test Project 2"
+      }
+    }
+  ]
+}

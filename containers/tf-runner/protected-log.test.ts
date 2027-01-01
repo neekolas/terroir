@@ -2,6 +2,31 @@ import * as fc from "fast-check";
 import { expect, it } from "vitest";
 import { ProtectedLog } from "./src/protected-log.ts";
 
+it("hides protected details after a wrong Terraform or JSON UI version, even if a valid header follows", async () => {
+  const header = (terraform: string, ui: string) =>
+    JSON.stringify({ "@module": "terraform.ui", type: "version", terraform, ui }) + "\n";
+  const valid = header("1.14.9", "1.2");
+  for (const wrong of [header("1.15.9", "1.3"), header("1.15.9", "1.2"), header("1.14.9", "1.3")]) {
+    const log = new ProtectedLog("plan", "1.14.9");
+    log.write(wrong + valid);
+    log.stderr("private detail");
+    expect(await log.details([])).not.toContain("private detail");
+  }
+});
+
+it("accepts the Terraform 1.14.9 HTTP backend notice but hides other plain init output", async () => {
+  const log = new ProtectedLog("init", "1.14.9");
+  log.write(
+    '{"@module":"terraform.ui","type":"version","terraform":"1.14.9","ui":"1.2"}\n' +
+      'Successfully configured the backend "http"! Terraform will automatically\n' +
+      "use this backend unless the backend configuration changes.\n",
+  );
+  log.stderr("init detail");
+  expect(await log.details([])).toContain("init detail");
+  log.write("use this backend unless the backend configuration changes. extra\n");
+  expect(await log.details([])).not.toContain("init detail");
+});
+
 // Terraform 1.17.3 repeats a for_each key in the message, address and resource.
 // The runner must keep the action and discard the key for every pipe boundary.
 it("shows update progress without exposing a for_each key across split events", () => {

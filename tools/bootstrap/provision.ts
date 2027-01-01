@@ -62,6 +62,7 @@ function names(c: Installation, cloud: Cloud): Bindings {
     ORG_NAME: c.organization,
     ACCESS_TEAM_DOMAIN: cloud.team,
     OWNER_EMAIL: c.owner,
+    ...(c.maxBodyBytes === undefined ? {} : { MAX_BODY_BYTES: String(c.maxBodyBytes) }),
   };
 }
 function bindings(c: Installation, cloud: Cloud, log: Journal) {
@@ -390,6 +391,13 @@ export async function provision(
       current.get("release") === options.releaseDigest,
     "Resume the interrupted installation with its original release.",
   );
+  // An interrupted deployment may already have published the Worker. The
+  // installer skips an acknowledged deployment when resuming route setup.
+  if (!current?.get("domain") && (current?.get("deploying") || current?.get("maxBodyBytes")))
+    ensure(
+      current.get("maxBodyBytes") === env.MAX_BODY_BYTES,
+      "Restore the original request limit to resume installation. Change it with upgrade after setup.",
+    );
   await checkVault(
     config,
     token,
@@ -405,6 +413,11 @@ export async function provision(
       : []),
     "Installation " + config.id + " / " + config.prefix,
     "Account " + cloud.account + (cloud.zone ? " / zone " + cloud.zone : " / workers.dev"),
+    ...(env.MAX_BODY_BYTES && !current?.get("domain")
+      ? [
+          `Maximum request body ${env.MAX_BODY_BYTES} bytes (operator verified ${config.verifiedBodyLimitBytes} bytes)`,
+        ]
+      : []),
     "Access " +
       describeLogin(login) +
       (current?.get("domain") ? " / existing roster" : " / owner only") +
@@ -472,6 +485,7 @@ export async function provision(
     const resolved = bindings(config, cloud, log);
     if (!log.get("workers")) {
       await log.lease();
+      if (env.MAX_BODY_BYTES) await log.put("maxBodyBytes", env.MAX_BODY_BYTES);
       await log.put("deploying", config.id);
       await options.deploy(resolved);
       await log.put("workers", config.id);

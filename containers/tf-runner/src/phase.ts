@@ -4,6 +4,7 @@ import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { gunzipSync } from "node:zlib";
+import { terraformRelease } from "../../../packages/domain/src/terraform.ts";
 import {
   configurationPath,
   extractConfiguration,
@@ -197,7 +198,10 @@ export async function phase(
   ]);
   const protectedLog =
     command.protectedLogs || command.managementToken || command.variables.some((v) => v.sensitive)
-      ? { init: new ProtectedLog("init"), phase: new ProtectedLog(command.phase) }
+      ? {
+          init: new ProtectedLog("init", command.terraformVersion),
+          phase: new ProtectedLog(command.phase, command.terraformVersion),
+        }
       : undefined;
   if (command.managementToken) secrets.add(command.managementToken);
   // Leave time for cleanup and for the control plane to collect a successful
@@ -217,7 +221,7 @@ export async function phase(
   let finishLog: ((success: boolean) => Promise<void>) | undefined;
   try {
     if (
-      command.terraformVersion !== "1.17.3" ||
+      !terraformRelease(command.terraformVersion) ||
       !/^run-[a-zA-Z0-9-]+$/.test(command.runId) ||
       !/^ws-[a-zA-Z0-9-]+$/.test(command.workspaceId)
     )

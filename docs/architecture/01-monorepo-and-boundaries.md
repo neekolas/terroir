@@ -25,7 +25,7 @@ Keep all six core packages portable. [Oxlint](../../.oxlintrc.json) rejects `@cl
 
 Install with `pnpm install --frozen-lockfile`. The [root manifest](../../package.json) and [lockfile](../../pnpm-lock.yaml) pin Node, pnpm and every tool. The [control-plane](../../tools/bootstrap/deploy-config.ts) and [gateway](../../tools/bootstrap/deploy-gateway-config.ts) settings pin the Workers compatibility date.
 
-The [bootstrap root](../../tools/bootstrap/scaffold-template.ts) pins Terraform 1.17.3, TFE 0.84.0 and REST API 2.0.1. The [container installer](../../containers/tf-runner/install.sh) accepts only Terraform 1.17.3 on Linux amd64 and verifies the signed checksums and archive. Qualify each new release, update admission and runner checks together, and rebuild the image when its installer changes.
+The [bootstrap root](../../tools/bootstrap/scaffold-template.ts) pins Terraform 1.17.3, TFE 0.84.0 and REST API 2.0.1. The [release list](../../packages/domain/src/terraform.ts) drives workspace settings, run admission and the Linux amd64 [container installer](../../containers/tf-runner/install.sh). Rebuild the image when the list changes.
 
 | Command from the repository root | What it exercises |
 | --- | --- |

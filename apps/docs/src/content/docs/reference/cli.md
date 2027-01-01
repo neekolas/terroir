@@ -22,6 +22,7 @@ npx @@CLI@@ help install
 | [Preview deployment](/start/agents/) | `install ./plans/terroir --dry-run --json` lists proposed changes and the digest for review. |
 | [Deploy](/start/install/) | `install ./plans/terroir` confirms the account, deploys the service and starts a remote run. Use `--deploy-only` for a handoff before owner sign-in. Repeat `install` with the updated project to resume. |
 | [Change your organization](/start/organization/) | `apply ./plans/terroir` queues a new plan. The owner approves changes in Terroir. |
+| [Import from HCP Terraform or Terraform Enterprise](/start/import/) | `migrate --demo` opens a sample. Use `migrate ./plans/terroir --from app.terraform.io --organization acme` to generate Terraform and copy current state. |
 | [Change versions or deploy a gateway](/operations/upgrade/) | `upgrade ./plans/terroir` uses the target release. Review `--dry-run` before starting maintenance. |
 | [Plan retirement](/reference/setup/#retire-an-installation) | `teardown-plan ./plans/terroir` lists manual steps. It never deletes resources. |
 | [Recover offline](/operations/backup/#recover-offline-from-r2) | `pull-state --installation ./plans/terroir` requires an independent key copy and separate bucket credentials. |

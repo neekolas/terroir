@@ -228,6 +228,14 @@ function installation(workersDev = false) {
     return result instanceof Response ? result : Response.json({ success: true, result });
   });
   return {
+    config,
+    beforeDeployment() {
+      attached = false;
+      config.cloud!.deployed = false;
+      db.exec("DELETE FROM terroir_installation WHERE key IN ('workers','domain','attaching')");
+      db.prepare("UPDATE terroir_installation SET value=? WHERE key='deploying'").run(id);
+      record("maxBodyBytes", String(config.maxBodyBytes));
+    },
     // Everything is deployed, but the hostname is not attached yet.
     async expose(answer: (path: string, usual: Response) => Response, interrupted = false) {
       db.exec("DELETE FROM terroir_installation WHERE key='domain'");
@@ -259,6 +267,41 @@ function installation(workersDev = false) {
       (await teardownPlan(config, "token")).filter((s) => s.startsWith("app/mcp")),
   };
 }
+
+test("the installation preview and deployment agree on the verified request limit", async () => {
+  const a = installation();
+  a.config.maxBodyBytes = 134_217_728;
+  a.config.verifiedBodyLimitBytes = 200_000_000;
+  a.beforeDeployment();
+  let deployed: string | undefined;
+  const run = (dryRun: boolean) =>
+    provision("", a.config, "token", {
+      dryRun,
+      releaseDigest: "x",
+      confirm: async () => {},
+      deploy: async (env) => {
+        deployed = env.MAX_BODY_BYTES;
+      },
+    });
+  const review = await run(true);
+  expect(review.join(" ")).toMatch(/134217728.*200000000/);
+  expect(deployed).toBeUndefined();
+  expect(await run(false)).toEqual(review);
+  expect(deployed).toBe("134217728");
+});
+
+test("only a new deployment can change the request limit", async () => {
+  const a = installation();
+  expect((await a.bindings()).MAX_BODY_BYTES).toBeUndefined();
+  a.config.maxBodyBytes = 134_217_728;
+  a.config.verifiedBodyLimitBytes = 200_000_000;
+  expect((await a.bindings()).MAX_BODY_BYTES).toBe("134217728");
+  expect((await a.upgrade()).MAX_BODY_BYTES).toBe("134217728");
+  // The earlier installation published the default Worker before it stopped.
+  const result = await a.expose((_, response) => response);
+  expect(result.attached).toBe(false);
+  expect(result.error).toContain("Restore the original request limit");
+});
 
 test("an upgrade adds one sign-in for agents, also after it was interrupted or someone deleted it", async () => {
   const a = installation();

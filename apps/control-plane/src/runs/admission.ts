@@ -1,5 +1,5 @@
 import { installAllows } from "../state/install";
-import { initialRun } from "@terroir-infra/domain";
+import { initialRun, terraformRelease } from "@terroir-infra/domain";
 import { claimUpgradeRun, type Upgrade } from "../state/gate";
 import { sweepConfigurations } from "./configuration-store";
 import { sealSecret } from "../artifacts";
@@ -75,6 +75,8 @@ export async function prepareRun(
     (info.bootstrap && (autoApply || planOnly || automation))
   )
     fail(403, "Workspace policy does not allow this run");
+  if (options.minimalRefresh && !terraformRelease(info.terraformVersion)?.minimalRefresh)
+    fail(422, "Terraform " + info.terraformVersion + " does not support minimal refresh.");
   if (
     (planOnly && (savePlan || autoApply || options.allowEmptyApply)) ||
     (savePlan && autoApply) ||

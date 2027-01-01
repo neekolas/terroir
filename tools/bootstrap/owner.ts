@@ -220,7 +220,7 @@ async function waitForRun(
   return result("waiting", url, runId, "Still waiting for the run and state publication. " + wait);
 }
 
-async function apply(owner: Owner, workspaceId: string, archive: Uint8Array) {
+export async function submitOrganization(owner: Owner, workspaceId: string, archive: Uint8Array) {
   const cv = await upload(owner, workspaceId, archive);
   const { data } = await api<{ data: Resource }>(owner, "/api/v2/runs", {
     data: {
@@ -233,6 +233,11 @@ async function apply(owner: Owner, workspaceId: string, archive: Uint8Array) {
     },
   });
   ensure(runIdPattern.test(data?.id), "Check the run queue before submitting another change.");
+  return { cv, data };
+}
+
+async function apply(owner: Owner, workspaceId: string, archive: Uint8Array) {
+  const { cv, data } = await submitOrganization(owner, workspaceId, archive);
   return (
     (await waitForRun(owner, workspaceId, cv, data.id, "apply")) ??
     result("complete", runUrl(owner, workspaceId, data.id), data.id)

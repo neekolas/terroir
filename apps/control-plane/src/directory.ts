@@ -1,3 +1,4 @@
+import { terraformReleases } from "@terroir-infra/domain";
 import { dashboard, requireEditable } from "./ownership";
 import { permissions, requirePermission, visibility } from "./identity";
 import { fail, id, json, type App, type Ctx, type Row } from "./platform";
@@ -16,7 +17,6 @@ import {
   resourceId,
   resources,
   settings,
-  version,
   workspaceSettings,
   type Settings,
   type WorkspaceSettings,
@@ -134,13 +134,14 @@ function registerOrg(app: App) {
   });
   app.get("/api/v2/admin/terraform-versions", async (c) => {
     await requirePermission(c, "read");
-    return pageOf(c, [
-      {
+    return pageOf(
+      c,
+      terraformReleases.map(({ version }) => ({
         type: "terraform-versions",
         id: "tf-" + version,
         attributes: { version, enabled: true, official: true, deprecated: false, beta: false },
-      },
-    ]);
+      })),
+    );
   });
   app.get(org + "/tags", async (c) => {
     checkOrg(c);

@@ -1,7 +1,11 @@
+import {
+  defaultTerraformVersion,
+  terraformRelease,
+  terraformReleases,
+} from "@terroir-infra/domain";
 import { dashboard } from "../ownership";
 import { fail, type Ctx, type Row } from "../platform";
 
-export const version = "1.17.3";
 export const defaultProject = "prj-Defau1tProject11";
 export const bootstrapName = "platform-bootstrap";
 export type Mode = "remote" | "local";
@@ -205,8 +209,20 @@ export function workspaceSettings(
       422,
       "VCS webhooks are unavailable. Configure GitHub Actions inbound OIDC trust rules instead.",
     );
-  if ("terraform-version" in attrs && attrs["terraform-version"] !== version)
-    fail(422, "Select Terraform " + version + ".");
+  const release = terraformRelease(
+    "terraform-version" in attrs
+      ? attrs["terraform-version"]
+      : (old?.terraformVersion ?? defaultTerraformVersion),
+  );
+  if (!release)
+    fail(
+      422,
+      "Select a supported Terraform version from " +
+        terraformReleases.map((r) => r.version).join(", ") +
+        ".",
+    );
+  if (bootstrap && release.version !== defaultTerraformVersion)
+    fail(422, "Bootstrap requires Terraform " + defaultTerraformVersion + ".");
   const path =
     attrs["working-directory"] === undefined
       ? (old?.workingDirectory ?? "")
@@ -223,7 +239,7 @@ export function workspaceSettings(
     ...settings(c, attrs, rels, old),
     mode: readMode(attrs, "execution-mode", old?.mode ?? null),
     workingDirectory: path,
-    terraformVersion: version,
+    terraformVersion: release.version,
     autoApply: flag("auto-apply", old?.autoApply),
     autoApplyRunTrigger: flag("auto-apply-run-trigger", old?.autoApplyRunTrigger),
     speculativeEnabled: flag("speculative-enabled", old?.speculativeEnabled ?? !bootstrap),

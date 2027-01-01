@@ -105,6 +105,11 @@ function host(db: DatabaseSync) {
   return {
     applying,
     canceled,
+    async read(path: string) {
+      const r = await app.request(path, {}, env);
+      expect(r.status).toBe(200);
+      return ((await r.json()) as { data: unknown }).data;
+    },
     async request(method: string, path: string, body?: unknown, team?: string) {
       const headers: Record<string, string> = team ? { "X-Test-Team": team } : {};
       const r = await app.request(path, { method, headers, body: JSON.stringify(body) }, env);
@@ -172,6 +177,54 @@ const patch = (project: string) => ({
   },
 });
 const list = (...ids: string[]) => ({ data: ids.map((id) => ({ type: "workspaces", id })) });
+const workspacePath = "/api/v2/organizations/acme/workspaces";
+const workspaceBody = (attributes: object) => ({ data: { type: "workspaces", attributes } });
+
+test("a workspace keeps its Terraform pin across settings edits and project moves", async () => {
+  using db = new DatabaseSync(":memory:");
+  const h = host(db);
+  const pins = ["1.17.3", "1.16.7", "1.15.9", "1.14.9"];
+  expect(await h.read("/api/v2/admin/terraform-versions")).toMatchObject(
+    pins.map((version) => ({ attributes: { version, enabled: true } })),
+  );
+  for (const [i, version] of pins.entries()) {
+    const name = "app-" + i;
+    const ws = workspacePath + "/" + name;
+    const pin = { "terraform-version": version };
+    const create = i === 0 ? { name } : { name, ...pin };
+    expect(await h.request("POST", workspacePath, workspaceBody(create))).toBe(201);
+    expect(await h.read(ws)).toMatchObject({ attributes: pin });
+    expect(await h.request("PATCH", ws, workspaceBody({ description: "Imported" }))).toBe(200);
+    expect(await h.request("PATCH", ws, patch("b"))).toBe(200);
+    expect(await h.read(ws)).toMatchObject({
+      attributes: { ...pin, description: "Imported" },
+      relationships: { project: { data: { id: "b" } } },
+    });
+  }
+});
+
+test("unavailable versions and bootstrap downgrades fail without changing a workspace", async () => {
+  using db = new DatabaseSync(":memory:");
+  const h = host(db);
+  const create = (attrs: object) => h.request("POST", workspacePath, workspaceBody(attrs));
+  const update = (name: string, pin: string) =>
+    h.request("PATCH", workspacePath + "/" + name, workspaceBody({ "terraform-version": pin }));
+  const older = { "terraform-version": "1.14.9" };
+  const bootstrap = { name: "platform-bootstrap" };
+  for (const version of ["latest", "~> 1.14", "1.14.8", null]) {
+    expect(await create({ name: "app", "terraform-version": version })).toBe(422);
+  }
+  expect(await create({ name: "app" })).toBe(201);
+  expect(await update("app", "1.14.9")).toBe(200);
+  expect(await update("app", "1.14.8")).toBe(422);
+  expect(await h.read(workspacePath + "/app")).toMatchObject({ attributes: older });
+  expect(await create({ ...bootstrap, ...older })).toBe(422);
+  expect(await create(bootstrap)).toBe(201);
+  expect(await update(bootstrap.name, "1.14.9")).toBe(422);
+  expect(await h.read(workspacePath + "/" + bootstrap.name)).toMatchObject({
+    attributes: { "terraform-version": "1.17.3" },
+  });
+});
 
 test("moving a workspace needs admin on both projects and on the workspace", async () => {
   using db = new DatabaseSync(":memory:");

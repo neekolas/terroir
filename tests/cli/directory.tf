@@ -9,6 +9,7 @@ terraform {
 
 variable "org" { type = string }
 variable "name" { type = string }
+variable "pin" { type = string }
 variable "mode" { type = string }
 variable "marker" { default = "first" }
 
@@ -21,7 +22,7 @@ resource "tfe_workspace" "test" {
   organization      = var.org
   name              = var.name
   project_id        = tfe_project.test.id
-  terraform_version = "1.17.3"
+  terraform_version = var.pin
 }
 
 resource "tfe_workspace_settings" "test" {

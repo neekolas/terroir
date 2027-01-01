@@ -9,12 +9,14 @@ description: Check the qualified CLI and provider versions, supported operations
 
 | Client | Evidence |
 | --- | --- |
-| Terraform @@TERRAFORM@@ | Stock CLI with `cloud {}`, login, initialization, local and remote execution, state operations, output, saved plans, apply and destroy. |
+| Terraform @@TERRAFORM@@, 1.16.7, 1.15.9 and 1.14.9 | Stock CLI with `cloud {}`, login, initialization, local and remote execution, state operations, output, saved plans, apply and destroy. |
 | `hashicorp/tfe` @@TFE@@ | [Organization import and Terraform resources](/workspaces/provider/), teams, team grants, variables, output consumers and triggers. |
 | `go-tfe` 1.112.0 | Selected API scenarios including directories, runs, state, locks and output access. |
 | `Mastercard/restapi` @@RESTAPI@@ | Terroir administration. Only the legacy infrastructure root pins `cloudflare/cloudflare` @@CLOUDFLARE@@. |
 
-Use the pinned versions first. The current workspace template and installer select Terraform @@TERRAFORM@@. Qualify other stable releases with the same workflows before switching. OpenTofu, private registries, VCS webhooks, external agent pools, policy checks and run tasks are outside this release.
+New workspaces default to Terraform @@TERRAFORM@@. To keep an older version, set [`terraform_version`](/workspaces/provider/#optional-workspace-module) to an exact release listed above. Use the same CLI version locally. Bootstrap and `-minimal-refresh` require @@TERRAFORM@@.
+
+OpenTofu, private registries, VCS webhooks, external agent pools, policy checks and run tasks are outside this release.
 
 Terroir serves **one organization per installation**. The organization exists at service startup. The installer imports it into Terraform. Organization create, rename and delete operations are unavailable. Use Cloudflare Access for browser login and [GitHub Actions](/runs/github/) for repository automation.
 
@@ -51,6 +53,8 @@ One [provider assertion](https://github.com/hashicorp/terraform-provider-tfe/blo
 Two Terraform scenarios timed out waiting for an older tag migration prompt and plaintext variable overrides. Separate CLI checks verified the migrated state and final values. A tags-to-name case also failed once at workspace creation and passed on eight subsequent runs. Its initial failure remains unexplained.
 
 ## What ran locally
+
+All four signed Terraform releases passed login, local execution and remote execution against a local service on macOS arm64 with `hashicorp/tfe` @@TFE@@. The upstream and hosted Terraform results on this page cover @@TERRAFORM@@ only.
 
 The new installer ran against a local service with Terraform @@TERRAFORM@@. The first organization plan waited for owner approval, published state and passed a second plan with no proposed changes. Repeating the install left it managed. A separate approved run added a second workspace. The first refresh of a new workspace reported differences in the optional `trigger_patterns` and `trigger_prefixes` fields with no proposed changes.
 

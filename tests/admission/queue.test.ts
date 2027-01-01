@@ -382,6 +382,18 @@ async function runHost(db: DatabaseSync, bindings: Record<string, unknown> = {})
   return { ctx, q, work, approver, jobs, env, run };
 }
 
+test("minimal refresh is refused before dispatch on a workspace pinned to Terraform 1.16.7", async () => {
+  using db = new DatabaseSync(":memory:");
+  const { env, run } = await runHost(db);
+  const prepare = (minimal: boolean) =>
+    prepareRun(env, run.workspaceId, run.creator, run.config, { "minimal-refresh": minimal });
+  assert.equal((await prepare(true)).options.minimalRefresh, true);
+  db.exec(`UPDATE workspaces SET revision=revision+1,
+    settings=json_set(settings,'$.terraformVersion','1.16.7') WHERE id='ws-test'`);
+  assert.equal((await prepare(false)).terraformVersion, "1.16.7");
+  await assert.rejects(prepare(true), { status: 422, message: /1\.16\.7.*minimal refresh/ });
+});
+
 // Owner: execution. The workspace may grant a turn while the run still
 // expects an acknowledgement. A maintenance window must not reset that clock.
 test("an unacknowledged first grant expires across maintenance and eviction", async () => {
