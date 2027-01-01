@@ -64,13 +64,14 @@ module "billing" {
 }
 ```
 
-[The workspace module](https://github.com/neekolas/terroir/blob/main/infra/bootstrap/modules/terroir-workspace/main.tf) creates one `tfe_workspace` and one `tfe_workspace_settings`. It pins Terraform @@TERRAFORM@@ and keeps state sharing private. It exports `id`, `name` and `gateway_grants`.
+[The workspace module](https://github.com/neekolas/terroir/blob/main/infra/bootstrap/modules/terroir-workspace/main.tf) creates one `tfe_workspace` and one `tfe_workspace_settings`. It keeps state sharing private. It exports `id`, `name` and `gateway_grants`.
 
 | Input | Default or constraint |
 | --- | --- |
 | `name` | Required. Unique in the organization. The bootstrap name is reserved. |
 | `project` | Required. Pass the project resource. |
 | `directory` | Empty for the uploaded root. Use a relative directory in a monorepo. |
+| `terraform_version` | Defaults to `@@TERRAFORM@@`. Set an exact [supported version](/reference/compatibility/#client-versions), for example `"1.14.9"`. |
 | `execution_mode` | `remote` by default. Use `local` for CLI execution with remote state. |
 | `auto_apply` | `false`. Triggered runs and scheduled runs have separate controls. |
 | `drift_cron` | Omitted. Use five numeric UTC fields, such as `0 6 * * *`. |

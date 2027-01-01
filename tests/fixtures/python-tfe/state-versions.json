@@ -1,0 +1,56 @@
+{
+  "data": [
+    {
+      "id": "sv-1",
+      "type": "state-versions",
+      "attributes": {
+        "created-at": "2024-01-01T00:00:00Z",
+        "serial": 9,
+        "state-version": 4,
+        "status": "finalized",
+        "hosted-state-download-url": "https://example.com/download-1",
+        "hosted-json-state-download-url": "https://example.com/json-download-1",
+        "resources-processed": true,
+        "terraform-version": "1.7.5"
+      },
+      "relationships": {
+        "workspace": {
+          "data": {
+            "id": "ws-123",
+            "type": "workspaces"
+          }
+        },
+        "run": {
+          "data": {
+            "id": "run-123",
+            "type": "runs"
+          }
+        }
+      },
+      "links": {
+        "self": "/api/v2/state-versions/sv-1"
+      }
+    },
+    {
+      "id": "sv-2",
+      "type": "state-versions",
+      "attributes": {
+        "created-at": "2024-01-02T00:00:00Z",
+        "serial": 10,
+        "state-version": 4,
+        "status": "pending"
+      },
+      "relationships": {
+        "workspace": {
+          "data": {
+            "id": "ws-123",
+            "type": "workspaces"
+          }
+        }
+      },
+      "links": {
+        "self": "/api/v2/state-versions/sv-2"
+      }
+    }
+  ]
+}

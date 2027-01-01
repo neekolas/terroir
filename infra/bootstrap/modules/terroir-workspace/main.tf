@@ -29,6 +29,13 @@ variable "directory" {
   default     = ""
 }
 
+variable "terraform_version" {
+  description = "Exact Terraform release for this workspace."
+  type        = string
+  default     = "1.17.3"
+  nullable    = false
+}
+
 variable "execution_mode" {
   type    = string
   default = "remote"
@@ -68,7 +75,7 @@ resource "tfe_workspace" "this" {
   project_id        = var.project.id
   name              = var.name
   working_directory = var.directory
-  terraform_version = "1.17.3"
+  terraform_version = var.terraform_version
 }
 
 resource "tfe_workspace_settings" "this" {

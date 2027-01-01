@@ -5,6 +5,7 @@ export const sections = [
     items: [
       { slug: "start/install", label: "Install on Cloudflare" },
       { slug: "start/login", label: "Configuring login" },
+      { slug: "start/import", label: "Import from HCP Terraform or TFE" },
       { slug: "start/github", label: "Deploy from GitHub Actions" },
       { slug: "start/layout", label: "Project layout" },
       { slug: "start/organization", label: "Example Workspace Setup" },

@@ -1,7 +1,8 @@
 #!/bin/sh
 set -eu
 umask 077
-test "$1" = 1.17.3
+case "$1" in ''|*[!0-9.]*) exit 1 ;; esac
+grep -Fxq -- "$1" /opt/runner/terraform-versions
 test "$(uname -m)" = x86_64
 prefix="terraform_${1}"
 zip="${prefix}_linux_amd64.zip"

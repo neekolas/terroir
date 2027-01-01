@@ -2,7 +2,7 @@
 
 Terroir serves a single organization over HTTPS. A stock Terraform CLI selects its workspace through `cloud {}`. The official TFE provider manages resources through the same API. Inside a remote run, Terraform uses a separate HTTP backend scoped to that run.
 
-**Only Terraform 1.17.3 is qualified.** The reference provider is `hashicorp/tfe` 0.84.0. Each newer stable release needs its own qualification. These versions identify the client contract. The [compatibility page](../../apps/docs/src/content/docs/reference/compatibility.md) lists what has been verified.
+Workspaces default to Terraform 1.17.3. See [compatibility](../../apps/docs/src/content/docs/reference/compatibility.md#client-versions) for supported versions and provider checks.
 
 [Execution and ownership](#1-execution-and-ownership) · [Login](#2-discovery-and-login) · [Operations](#3-operation-guide) · [Limits](#4-wire-format-and-limits) · [Transfers](#5-signed-transfers) · [GitHub Actions](#6-github-actions) · [Testing a change](#7-testing-a-change)
 
@@ -49,7 +49,7 @@ List or create at `/organizations/:org/workspaces`. Read, PATCH, DELETE or POST 
 
 - Both project and workspace resources expose `/tag-bindings` and `/effective-tag-bindings`. PATCH direct bindings. A workspace value shadows the same project key.
 - Legacy flat tags use `/relationships/tags` on a workspace and `search[tags]` on the list. Indexed bindings use pairs such as `filter[tagged][0][key]=Env` and `filter[tagged][0][value]=Prod`. Preserve case. A request can name at most 50 different tag filters.
-- The [settings parser](../../apps/control-plane/src/directory/input.ts) accepts remote and local modes. A version other than `1.17.3`, an agent pool or a non-null `vcs-repo` returns 422. The provider can round-trip settings such as `queue-all-runs` and `structured-run-output-enabled`. An upload's own `auto-queue-runs` controls dispatch. The workspace embedded in a run advertises text logs.
+- The [settings parser](../../apps/control-plane/src/directory/input.ts) accepts remote and local modes. An unsupported version, an agent pool or a non-null `vcs-repo` returns 422. Omitting `terraform-version` on update preserves the workspace pin. List exact pins with `GET /api/v2/admin/terraform-versions`. The provider can round-trip settings such as `queue-all-runs` and `structured-run-output-enabled`. An upload's own `auto-queue-runs` controls dispatch. The workspace embedded in a run advertises text logs.
 
 ### 3.3 Configuration versions and runs
 
@@ -66,7 +66,7 @@ List or create at `/organizations/:org/workspaces`. Read, PATCH, DELETE or POST 
 | `apply` or `destroy` | Neither flag | Join the writer queue. Respect explicit `auto-apply=false`. Destroy also sets `is-destroy` and checks workspace policy. |
 | `apply FILE` | Reuse saved run | Reauthorize, rejoin the queue and recheck the pinned state and inputs before dispatch. A stale plan needs a new plan. |
 
-The [admission rules](../../apps/control-plane/src/runs/admission.ts) cover refresh, refresh-only, minimal refresh, targets, replacements, run variables and empty applies. For example, refresh-only cannot combine with destroy or minimal refresh. Configuration generation and action invocation are unsupported. See [configuration publication](../../apps/control-plane/src/runs/configuration-store.ts), [run routes](../../apps/control-plane/src/runs.ts) and [client flags](12-terraform-client-contract.md#upload-execute-and-follow-logs).
+The [admission rules](../../apps/control-plane/src/runs/admission.ts) cover refresh, refresh-only, minimal refresh, targets, replacements, run variables and empty applies. Minimal refresh requires Terraform 1.17.3. Refresh-only cannot combine with destroy or minimal refresh. Configuration generation and action invocation are unsupported. See [configuration publication](../../apps/control-plane/src/runs/configuration-store.ts), [run routes](../../apps/control-plane/src/runs.ts) and [client flags](12-terraform-client-contract.md#upload-execute-and-follow-logs).
 
 **The `tfe_workspace_run` destroy sentinel is a success signal.** The [pinned provider](https://github.com/hashicorp/terraform-provider-tfe/blob/v0.84.0/internal/provider/workspace_run_helpers.go#L161-L174) treats the 422 detail `Configuration version is missing` as a successful no-op during destruction. Reserve it for an authorized public destroy with no selected version on a pristine, unlocked remote workspace where destroy is enabled. Exclude CI, bootstrap and browser requests. The [workspace guard](../../apps/control-plane/src/state/actor.ts) checks for prior state, pending writes, recovery and publication evidence. Missing artifacts, explicit bad IDs and uncertain outcomes must stay errors. Reusing that text could make Terraform forget resources that still exist.
 

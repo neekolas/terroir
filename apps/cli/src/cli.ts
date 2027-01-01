@@ -148,6 +148,10 @@ function status(phase: string): CliStatus {
 }
 
 async function execute(step: Command, args: string[], json: boolean): Promise<CliStatus> {
+  if (step === "migrate") {
+    const { migrate } = await import("./migrate/command.ts");
+    return { ...status("migration"), ...(await migrate(args, json, Usage)) };
+  }
   if (step === "pull-state" || step === "fingerprint") {
     const { fingerprint, pullState, RecoveryError, RecoveryUsageError } =
       await import("./recovery.ts");

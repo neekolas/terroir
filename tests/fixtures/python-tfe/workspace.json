@@ -1,0 +1,60 @@
+{
+  "data": {
+    "type": "workspaces",
+    "id": "ws-abc123def456",
+    "attributes": {
+      "name": "test-workspace",
+      "description": "Test workspace for unit tests",
+      "auto-apply": true,
+      "execution-mode": "remote",
+      "terraform-version": "1.5.0",
+      "working-directory": "terraform/",
+      "file-triggers-enabled": true,
+      "queue-all-runs": false,
+      "speculative-enabled": true,
+      "operations": true,
+      "locked": false,
+      "created-at": "2023-09-11T10:30:00.000Z",
+      "updated-at": "2023-09-11T15:45:00.000Z",
+      "resource-count": 25,
+      "trigger-prefixes": [
+        "modules/"
+      ],
+      "trigger-patterns": [
+        "**/*.tf",
+        "**/*.tfvars"
+      ],
+      "tag-names": [
+        "production",
+        "frontend"
+      ],
+      "vcs-repo": {
+        "identifier": "org/repo",
+        "branch": "main",
+        "oauth-token-id": "ot-123",
+        "ingress-submodules": false,
+        "tags-regex": "v\\d+\\.\\d+\\.\\d+"
+      }
+    },
+    "relationships": {
+      "project": {
+        "data": {
+          "type": "projects",
+          "id": "prj-xyz789"
+        }
+      },
+      "current-run": {
+        "data": {
+          "type": "runs",
+          "id": "run-def456"
+        }
+      },
+      "locked-by": {
+        "data": {
+          "type": "users",
+          "id": "user-123"
+        }
+      }
+    }
+  }
+}

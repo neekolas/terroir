@@ -29,6 +29,40 @@ const release = {
   digest: "0".repeat(64),
 };
 
+test("raising the request limit requires a verified route and survives an upgrade", async ({
+  onTestFinished,
+}) => {
+  const dir = mkdtempSync(join(tmpdir(), "terroir-limits-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const root = join(dir, "platform");
+  await initialize(root, release, flags, true);
+  const config = readInstallation(root);
+  expect(config.maxBodyBytes).toBeUndefined();
+  const maxBodyBytes = 134_217_728;
+  const verifiedBodyLimitBytes = 200_000_000;
+  const save = (settings: object) =>
+    writeFileSync(join(root, "terroir.json"), JSON.stringify({ ...config, ...settings }));
+  for (const settings of [
+    { maxBodyBytes },
+    { verifiedBodyLimitBytes },
+    { maxBodyBytes: 0, verifiedBodyLimitBytes },
+    { maxBodyBytes: "134217728", verifiedBodyLimitBytes },
+    { maxBodyBytes: maxBodyBytes + 0.5, verifiedBodyLimitBytes },
+    { maxBodyBytes, verifiedBodyLimitBytes: Number.MAX_SAFE_INTEGER + 1 },
+    { maxBodyBytes, verifiedBodyLimitBytes: maxBodyBytes - 1 },
+    { maxBodyBytes: 5_000_000_001, verifiedBodyLimitBytes: 5_000_000_001 },
+  ]) {
+    save(settings);
+    expect(() => readInstallation(root)).toThrow(/verifiedBodyLimitBytes/);
+  }
+  save({ maxBodyBytes, verifiedBodyLimitBytes });
+  verifyInstallation(root, release);
+  const next = { ...release, version: "0.0.2", digest: "1".repeat(64) };
+  refresh(root, next, false);
+  verifyInstallation(root, next);
+  expect(readInstallation(root)).toMatchObject({ maxBodyBytes, verifiedBodyLimitBytes });
+});
+
 // The installer's file selection controls what reaches the remote executor.
 // The legacy archive deliberately carries local .auto.tfvars, so a regression
 // to its default list would expose unrelated installer data.

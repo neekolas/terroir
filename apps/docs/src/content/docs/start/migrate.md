@@ -4,7 +4,9 @@ pagefind: false
 description: Move the first local state into platform-bootstrap, prove the copy and verify a zero-change remote run before enabling GitHub.
 ---
 
-Only a [legacy installation](/operations/legacy/) needs a one-time migration. Set `legacy_cli` to the absolute path of its original CLI. The destination is the original, empty `platform-bootstrap` workspace. If you already migrated, [verify the existing workspace](/operations/legacy-owner/) after [recovery](/operations/recovery/) or an [upgrade](/operations/legacy-upgrade/).
+To move projects, teams and workspace state from another service, see [Import from HCP Terraform or Terraform Enterprise](/start/import/).
+
+This procedure applies only to [legacy installations](/operations/legacy/). Set `legacy_cli` to the absolute path of its original CLI. The destination is the original, empty `platform-bootstrap` workspace. If you already migrated, [verify the existing workspace](/operations/legacy-owner/) after [recovery](/operations/recovery/) or an [upgrade](/operations/legacy-upgrade/).
 
 ## 1. Stop other writers
 

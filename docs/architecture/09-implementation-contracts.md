@@ -6,7 +6,7 @@ These are the rules every change must preserve. Chapters 01–08 describe how th
 
 | Boundary | Contract |
 | --- | --- |
-| CLI | Stock Terraform 1.17.3. Each newer stable version needs pinned checks before it becomes selectable. Never silently substitute latest. |
+| CLI | Bootstrap requires Terraform 1.17.3. Other workspaces default to it and can pin any [listed release](../../packages/domain/src/terraform.ts). Run [pinned checks](../testing.md#commands) before adding a release. Never silently substitute a different version. |
 | Cloud identity | AWS STS and Google WIF with live refresh. Anthropic, OpenAI and custom exchanges are possible later work and have no UI or examples today. |
 | Request sizes | Default maximum **95 MiB per HTTP request** (99,614,720 bytes). Setup can raise it only after verifying the [zone limit](https://developers.cloudflare.com/workers/platform/limits/) and every hop. Smaller endpoint limits still apply. Count encoded bodies, including base64 overhead. Check Content-Length early and count bytes while streaming. Return 413 and abandon partial uploads. Bound expanded bytes, file count, paths and links independently. |
 | Retention | State versions and audit history are kept indefinitely. Closed-run logs and plan artifacts expire after 30 days by default, configurable. Never collect a live reference, including parked plans, configurations pinned for drift, recovery objects and their envelopes. Recheck ownership at deletion. |

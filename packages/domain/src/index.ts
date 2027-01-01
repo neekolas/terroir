@@ -1,6 +1,7 @@
 export * from "./dispatch.ts";
 export * from "./run.ts";
 export * from "./release.ts";
+export * from "./terraform.ts";
 export * from "./plan.ts";
 
 // Escrow runs before the service reserves the bootstrap workspace. Derive its

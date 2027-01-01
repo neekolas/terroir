@@ -2,7 +2,7 @@
 
 Terroir serves the unmodified Terraform CLI and the `hashicorp/tfe` provider, so their observable behavior is part of its API contract. This chapter records what those clients send and how Terroir answers. [Chapter 03](03-tfc-api-and-webhooks.md) covers the API itself.
 
-Links point to the pinned clients: [Terraform 1.17.3](https://github.com/hashicorp/terraform/blob/v1.17.3/go.mod) and [tfe 0.84.0](https://github.com/hashicorp/terraform-provider-tfe/blob/v0.84.0/go.mod). Both use go-tfe **v1.112.0** and also depend on go-tfe v2, so testing the latest SDK alone misses them. When you qualify a new client version, recheck its transitive go-tfe version and each linked behavior, then run the [upstream suites](../../.agents/skills/run-upstream-suites/SKILL.md).
+Source links describe the reference clients [Terraform 1.17.3](https://github.com/hashicorp/terraform/blob/v1.17.3/go.mod) and [tfe 0.84.0](https://github.com/hashicorp/terraform-provider-tfe/blob/v0.84.0/go.mod). Both use go-tfe **v1.112.0** and also depend on go-tfe v2, so testing the latest SDK alone misses them. When you qualify a new client version, recheck its transitive go-tfe version and each linked behavior, then run the [upstream suites](../../.agents/skills/run-upstream-suites/SKILL.md).
 
 ## Login, startup and selection
 
@@ -23,7 +23,7 @@ Links point to the pinned clients: [Terraform 1.17.3](https://github.com/hashico
 | `apply` or `destroy` | both false | Explicit auto-apply false wins even on an auto-apply workspace. Destroy also sets `is-destroy`. |
 | `apply` of a saved reference | reuse the same run | Reauthorize, enqueue and check freshness under the new grant. Never run a second plan implicitly. |
 
-Runs honor refresh, refresh-only, minimal refresh, targets, replacements and run variables. Responses carry the relationships, permissions and actions the CLI reads, such as `is-confirmable` and `is-cancelable`. Approval readiness is persisted before a plan shows as finished. CLI and browser confirmations race for one decision. [CLI task-stage reads](https://github.com/hashicorp/terraform/blob/v1.17.3/internal/cloud/backend_taskStages.go#L43-L61) can occur even though run tasks are unsupported, so empty task stages and policy relationships must be valid.
+Runs honor refresh, refresh-only, targets, replacements and run variables. Despite the 2.7 API header, `minimal-refresh` returns 422 for [workspace versions](../../packages/domain/src/terraform.ts) that lack the flag. Responses carry the relationships, permissions and actions the CLI reads, such as `is-confirmable` and `is-cancelable`. Approval readiness is persisted before a plan shows as finished. CLI and browser confirmations race for one decision. [CLI task-stage reads](https://github.com/hashicorp/terraform/blob/v1.17.3/internal/cloud/backend_taskStages.go#L43-L61) can occur even though run tasks are unsupported, so empty task stages and policy relationships must be valid.
 
 [The go-tfe LogReader](https://github.com/hashicorp/go-tfe/blob/v1.112.0/logreader.go#L49-L136) replaces the entire query, so the signature lives in the path. Bytes are indexed across **one** STX, the payload and **one** terminal ETX. The requested limit includes the markers. An empty live poll is not the end of the file. Split UTF-8 and marker-only reads must survive the move from live segments to the archive. The log link outlives the phase it follows, with revocation checks on each read. A 60-second artifact link could not serve it.
 

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { defaultTerraformVersion, terraformReleases } from "@terroir-infra/domain";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
   Boxes,
@@ -230,8 +231,12 @@ function WorkspaceForm({
         <Select
           name="version"
           label="Terraform version"
-          value={a?.["terraform-version"]}
-          options={["1.17.3"]}
+          value={a?.["terraform-version"] ?? defaultTerraformVersion}
+          options={
+            a?.name === "platform-bootstrap"
+              ? [defaultTerraformVersion]
+              : terraformReleases.map((r) => r.version)
+          }
         />
       </div>
       <Field

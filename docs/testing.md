@@ -12,7 +12,12 @@ Test at the cheapest boundary that can expose the failure. Local suites prove pr
 | `pnpm integration node tests/state/check.ts` | State, locks and recovery against a local installation |
 | `pnpm integration node tests/mcp/check.ts` | The official MCP client against a local installation and real Terraform runs |
 | `pnpm integration node tests/cli/check.ts login` | Stock CLI login. Use `local` or `remote` for the two execution modes. |
+| `pnpm integration node tests/cli/migration.ts` | Apply generated Terraform with the pinned provider against a local destination. Lose the state PUT response, resume, replay and verify one version. |
 | `pnpm build` | Production bundles for the web app, Actions, Workers and documentation |
+
+For each [workspace release](../packages/domain/src/terraform.ts), put the matching `terraform` binary first on `PATH` and run all three CLI checks. Pass the exact version after the mode, for example `pnpm integration node tests/cli/check.ts remote 1.14.9`. The local runner uses the same binary.
+
+Use `TERROIR_TEST_MAX_BODY_BYTES=134217728 pnpm integration node tests/cli/migration.ts --large` for a synthetic 96 MiB state. This exercises the local storage implementation. Check the deployed route separately. For the offline migration assistant, run `node apps/cli/src/cli.ts migrate --demo`. Check selection, the generated file, simulated owner approval, pause, reload, resume and the final receipt.
 
 [GitHub Actions](../.github/workflows/test.yml) runs `pnpm lint` and `pnpm test` on pull requests that are not drafts, with read-only access and no secrets. Run the other commands locally when a change affects them.
 

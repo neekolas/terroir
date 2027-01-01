@@ -22,6 +22,9 @@ export interface Installation {
   organization: string;
   owner: string;
   idp?: string;
+  // Deployment settings can change on upgrade without changing the installation ID.
+  maxBodyBytes?: number;
+  verifiedBodyLimitBytes?: number;
   recovery: "infisical" | "external" | "file" | "cloudflare-only";
   vault?: { project: string; environment: string; path: string };
   // Whether Access admits only sign-ins with MFA. Without a value it does,
@@ -71,6 +74,8 @@ function validate(config: Installation) {
       "organization",
       "owner",
       "idp",
+      "maxBodyBytes",
+      "verifiedBodyLimitBytes",
       "recovery",
       "vault",
       "mfa",
@@ -110,6 +115,21 @@ function validate(config: Installation) {
     config.mfa === undefined || config.mfa === "required" || config.mfa === "optional",
     "Choose required or optional for mfa.",
   );
+  const { maxBodyBytes, verifiedBodyLimitBytes } = config;
+  if (maxBodyBytes !== undefined || verifiedBodyLimitBytes !== undefined) {
+    // Cloudflare's self-service request ceiling is 5 GB. A specific route
+    // can be substantially smaller, including a proxy in front of the zone.
+    check(
+      maxBodyBytes !== undefined &&
+        verifiedBodyLimitBytes !== undefined &&
+        Number.isSafeInteger(maxBodyBytes) &&
+        Number.isSafeInteger(verifiedBodyLimitBytes) &&
+        maxBodyBytes >= 95 * 1024 * 1024 &&
+        maxBodyBytes <= 5_000_000_000 &&
+        maxBodyBytes <= verifiedBodyLimitBytes,
+      "Set maxBodyBytes to 99614720–5000000000 bytes and verifiedBodyLimitBytes to the lowest verified limit across the hostname and all proxies. Both must be whole numbers. Do not exceed the verified limit.",
+    );
+  }
   const { vault, cloud } = config;
   check(
     config.idp === undefined ||

@@ -1,5 +1,5 @@
 // Run inside tools/lane.ts alongside cf dev, with APP_ORIGIN=https://127.0.0.1:$TERROIR_TLS_PORT.
-// node tests/cli/check.ts [login|local|remote] uses TERROIR_ORG and the local driver's
+// node tests/cli/check.ts [login|local|remote] [version] uses TERROIR_ORG and the local driver's
 // TERROIR_ACCESS_JWT. Supply TERROIR_TOKEN to skip login in local or remote mode.
 // The driver serves trusted local TLS and passes SSL_CERT_FILE and NODE_EXTRA_CA_CERTS.
 import assert from "node:assert/strict";
@@ -18,6 +18,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { defaultTerraformVersion, terraformRelease } from "../../packages/domain/src/terraform.ts";
 
 const { TERROIR_TMP, TERROIR_LANE: lane, TERROIR_ORG: org, TERROIR_TOKEN } = process.env;
 const mode = process.argv[2] ?? "local";
@@ -49,7 +50,9 @@ const env: NodeJS.ProcessEnv = {
 const version = JSON.parse(
   execFileSync(binary, ["version", "-json"], { cwd: root, env, encoding: "utf8" }),
 );
-assert.equal(version.terraform_version, "1.17.3");
+const pin = process.argv[3] ?? defaultTerraformVersion;
+assert(terraformRelease(pin), "Expected an exact supported Terraform version");
+assert.equal(version.terraform_version, pin);
 console.log(
   "Terraform",
   version.terraform_version,
@@ -220,7 +223,7 @@ async function check() {
   mkdirSync(admin);
   mkdirSync(client);
   copyFileSync(new URL("./directory.tf", import.meta.url), join(admin, "directory.tf"));
-  writeFileSync(join(admin, "terraform.tfvars.json"), JSON.stringify({ org, name, mode }));
+  writeFileSync(join(admin, "terraform.tfvars.json"), JSON.stringify({ org, name, mode, pin }));
   const provider = (...args: string[]) => terraform(admin, args);
   const cli = (...args: string[]) => terraform(client, args);
   await provider("init");
@@ -248,7 +251,16 @@ async function check() {
     const response = await api(workspace + "/runs");
     return ((await response.json()) as { data: Run[] }).data;
   };
+  const catalog = (await (await api("/admin/terraform-versions")).json()) as {
+    data: { attributes: { version: string; enabled: boolean } }[];
+  };
+  assert(catalog.data.some(({ attributes: a }) => a.enabled && a.version === pin));
+  const current = (await (await api(workspace)).json()) as {
+    data: { attributes: { "terraform-version": string } };
+  };
+  assert.equal(current.data.attributes["terraform-version"], pin);
   const configuration = `terraform {
+  required_version = "= ${pin}"
   cloud {
     hostname = "${host}"
     organization = "${org}"

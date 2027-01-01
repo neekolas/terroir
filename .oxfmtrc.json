@@ -1,6 +1,8 @@
 {
   "ignorePatterns": [
     "docs/**",
+    "tests/fixtures/go-tfe/**",
+    "tests/fixtures/python-tfe/**",
     "apps/docs/src/content/**",
     "**/.astro/**",
     "**/.cloudflare/**",

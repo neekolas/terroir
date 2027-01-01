@@ -14,6 +14,18 @@ interface Help {
 }
 
 const catalog = {
+  migrate: {
+    title: "Bring projects, teams and current state into Terroir",
+    args: "(--demo | <directory> --from HOST --organization NAME [--artifact-hosts HOST,...] [--upgrade-patches]) [--dry-run | --generate | --resume [--transfer --writers-stopped]] [--no-browser]",
+    example:
+      "migrate --demo\n  terroir migrate ./plans/terroir --from app.terraform.io --organization acme",
+    prepare:
+      "Use --demo for an offline rehearsal. For a real scan set TERROIR_SOURCE_TOKEN. For Enterprise or Europe also set TERROIR_SOURCE_HOST to the approved source host. Supply TERROIR_OWNER_HOST and the same TERROIR_OWNER_TOKEN for the transfer and any retries.",
+    effect:
+      "Use --dry-run for inventory only. Use --upgrade-patches to propose a newer tested patch in the same minor version. The local assistant writes reviewed Terraform, queues a plan for owner approval and copies current state after you stop writers.",
+    recover:
+      "Keep the local link private. Restart with --resume and the same directory, hosts and organization. Migrated sources stay locked.",
+  },
   local: {
     title: "Start a disposable local Terroir service",
     args: "",
@@ -248,6 +260,7 @@ export function help(step?: Command) {
         .filter(([name]) =>
           [
             "local",
+            "migrate",
             "check-login",
             "init",
             "install",

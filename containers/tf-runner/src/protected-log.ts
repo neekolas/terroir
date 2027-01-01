@@ -1,7 +1,11 @@
+import {
+  defaultTerraformVersion,
+  terraformRelease,
+} from "../../../packages/domain/src/terraform.ts";
 import type { Phase, PhaseResult } from "../../../packages/runner-port/src/index.ts";
 import { mask, type Secret } from "./mask.ts";
 
-// Terraform 1.17.3 JSON UI 1.3. Stream structural progress immediately.
+// Stream structural progress only for the pinned release and its JSON UI.
 // Text that can contain values waits for the plan and state to be available.
 const actions = new Map([
   ["create", ["Creating", "Created"]],
@@ -132,6 +136,7 @@ const detailLimit = 4 * recordLimit;
 
 export class ProtectedLog {
   private readonly phase: Phase | "init";
+  private readonly release: ReturnType<typeof terraformRelease>;
   private messages = "";
   private stderrText = "";
   private stderrOverflow = false;
@@ -144,8 +149,9 @@ export class ProtectedLog {
   private line: string | null = "";
   private summary?: string;
 
-  constructor(phase: Phase | "init") {
+  constructor(phase: Phase | "init", version: string = defaultTerraformVersion) {
     this.phase = phase;
+    this.release = terraformRelease(version);
   }
 
   success(result: PhaseResult) {
@@ -240,10 +246,24 @@ export class ProtectedLog {
   }
 
   private event(line: string) {
+    // Terraform 1.14.9 writes this fixed notice as two plain lines even
+    // with init -json. Drop both. Any other malformed line hides details.
+    if (
+      this.ready &&
+      this.phase === "init" &&
+      this.release?.version === "1.14.9" &&
+      (line === 'Successfully configured the backend "http"! Terraform will automatically' ||
+        line === "use this backend unless the backend configuration changes.")
+    )
+      return "";
     const event = row(JSON.parse(line));
     if (event["@module"] !== "terraform.ui") return "";
     if (event.type === "version") {
-      this.ready = event.terraform === "1.17.3" && event.ui === "1.3";
+      this.ready =
+        !!this.release &&
+        event.terraform === this.release.version &&
+        event.ui === this.release.jsonUI;
+      if (!this.ready) this.incomplete = true;
       return "";
     }
     if (!this.ready) return "";

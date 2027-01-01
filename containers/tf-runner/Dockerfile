@@ -7,6 +7,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && gpg --batch --export C874011F0AB405110D02105534365D9472D7468F > /opt/runner/hashicorp.gpg \
     && test -s /opt/runner/hashicorp.gpg && rm /tmp/hashicorp.asc
 WORKDIR /opt/runner
+COPY packages/domain/src/terraform.ts ./packages/domain/src/terraform.ts
+RUN node --input-type=module -e 'import { terraformReleases } from "./packages/domain/src/terraform.ts"; for (const { version } of terraformReleases) console.log(version)' > terraform-versions
 COPY packages/runner-port/src ./packages/runner-port/src
 COPY containers/tf-runner/install.sh ./
 COPY containers/tf-runner/src ./containers/tf-runner/src
