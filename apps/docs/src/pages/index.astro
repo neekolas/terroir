@@ -4,11 +4,15 @@ import ArrowUpRight from "@lucide/astro/icons/arrow-up-right";
 import Copy from "@lucide/astro/icons/copy";
 import Check from "@lucide/astro/icons/check";
 import turn from "../assets/beret-turn.avif?url";
+import SocialPreview from "../components/SocialPreview.astro";
 import "../styles/home.css";
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, "");
 const mark = base + "/beret.svg";
 const title = "Terroir — Self Hosted Terraform. But Not Scary.";
+const canonical = Astro.site && new URL(base + "/", Astro.site).href;
+const summary =
+  "Run Terraform on Cloudflare, deploy from GitHub Actions with OIDC and keep state in your own account.";
 const description =
   "Terroir is a Terraform front-end and execution layer designed around OIDC Federation. Say No to deploy tokens, Github Apps, and long-lived secrets.";
 const features = [
@@ -42,11 +46,17 @@ const example = `terraform {
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{title}</title>
-    <meta name="description" content={description} />
+    <meta name="description" content={summary} />
     <meta name="theme-color" content="#fcf9f1" />
+    {canonical && <link rel="canonical" href={canonical} />}
+    {canonical && <meta property="og:url" content={canonical} />}
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Terroir" />
+    <meta property="og:locale" content="en_US" />
     <meta property="og:title" content={title} />
-    <meta property="og:description" content={description} />
-    {Astro.site && <link rel="canonical" href={new URL(base + "/", Astro.site)} />}
+    <meta property="og:description" content={summary} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <SocialPreview {title} description={summary} />
     <link rel="preload" as="image" href={turn} media="(prefers-reduced-motion: no-preference)" />
     <link rel="icon" type="image/svg+xml" href={base + "/mark.svg"} />
   </head>
