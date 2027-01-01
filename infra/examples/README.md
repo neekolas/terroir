@@ -2,7 +2,7 @@
 
 After [initialization](../../apps/docs/src/content/docs/start/install.md), replace the starter in `plans/terroir/workspaces.tf` with [small-org.tf.example](small-org.tf.example). Carry over any repository trust settings in `local.bootstrap_github`. Keep the workflow inactive until the owner verifies the installation.
 
-The first plan imports the existing organization as `tfe_organization.this`. The service creates and manages the reserved workspace. Keep the generated `org.tf` intact. For an existing organization, merge the resources you need into your Terraform and run `npx @terroir-infra/cli@0.0.1 apply ./plans/terroir`. Review the plan as the owner.
+The first plan imports the existing organization as `tfe_organization.this`. The service creates and manages the reserved workspace. Keep the generated `org.tf` intact. For an existing organization, merge the resources you need into your Terraform and run `npx @terroir-infra/cli@0.0.2 apply ./plans/terroir`. Review the plan as the owner.
 
 ## Follow the references
 

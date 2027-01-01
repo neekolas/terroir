@@ -1,7 +1,7 @@
 {
   "license": "MIT",
   "name": "@terroir-infra/tfe-protocol",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Terraform Cloud API protocol helpers for Terroir",
   "repository": {
     "type": "git",

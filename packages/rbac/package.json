@@ -1,7 +1,7 @@
 {
   "license": "MIT",
   "name": "@terroir-infra/rbac",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Role and permission checks for Terroir",
   "repository": {
     "type": "git",

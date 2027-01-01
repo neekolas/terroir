@@ -5,8 +5,8 @@ Install and upgrade a self-hosted Terroir service. Recover state from the operat
 Use Node 24.22.1 or later. Pick an exact [published release](https://github.com/neekolas/terroir/releases). The commands below require that release to be available on npm.
 
 ```sh
-npx @terroir-infra/cli@0.0.1 --help
-pnpm dlx @terroir-infra/cli@0.0.1 help upgrade
+npx @terroir-infra/cli@0.0.2 --help
+pnpm dlx @terroir-infra/cli@0.0.2 help upgrade
 ```
 
 ## First installation
@@ -18,10 +18,10 @@ Choose an unused path. Edit `workspaces.tf` between the commands or keep the gen
 **Cloudflare Zero Trust is required.** [Configure login](https://github.com/neekolas/terroir/blob/main/apps/docs/src/content/docs/start/login.md), set the account and provider IDs, and test the owner's login before initialization.
 
 ```sh
-npx @terroir-infra/cli@0.0.1 check-login --account "$CLOUDFLARE_ACCOUNT_ID" --idp "$IDP_ID"
+npx @terroir-infra/cli@0.0.2 check-login --account "$CLOUDFLARE_ACCOUNT_ID" --idp "$IDP_ID"
 mkdir -p -m 700 ~/.terroir
-npx @terroir-infra/cli@0.0.1 init ./plans/terroir --account "$CLOUDFLARE_ACCOUNT_ID" --org acme --owner sam@example.org --idp "$IDP_ID" --recovery file
-npx @terroir-infra/cli@0.0.1 install ./plans/terroir --account "$CLOUDFLARE_ACCOUNT_ID" --recovery-dir ~/.terroir
+npx @terroir-infra/cli@0.0.2 init ./plans/terroir --account "$CLOUDFLARE_ACCOUNT_ID" --org acme --owner sam@example.org --idp "$IDP_ID" --recovery file
+npx @terroir-infra/cli@0.0.2 install ./plans/terroir --account "$CLOUDFLARE_ACCOUNT_ID" --recovery-dir ~/.terroir
 ```
 
 Review the deployment and approve the first remote plan as the organization owner. Commit the reviewed project to a private repository. Run `apply ./plans/terroir` for later organization changes. For setup from another machine, follow the [agent guide](https://github.com/neekolas/terroir/blob/main/apps/docs/src/content/docs/start/agents.md). For a root with a `.private` sibling, follow the [legacy procedures](https://github.com/neekolas/terroir/blob/main/apps/docs/src/content/docs/operations/legacy.md).
@@ -47,13 +47,13 @@ Use this command when the control plane is unavailable. It reads the production 
 3. Use a trusted host, a private directory on an encrypted volume and the reviewed CLI version. Verify the escrowed seed against the recorded bootstrap key fingerprint. Supply the original 32-byte seed as canonical standard Base64 in a private regular file (0400 or 0600). Keep it outside all repositories. Never put it in a command argument, shell history, log or Terraform variable.
 
 ```sh
-npx @terroir-infra/cli@0.0.1 fingerprint --pq-seed-file "$PRIVATE_DIR/seed.b64"
+npx @terroir-infra/cli@0.0.2 fingerprint --pq-seed-file "$PRIVATE_DIR/seed.b64"
 ```
 
 Provide read-only list and object access scoped to the state bucket through `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and, for temporary credentials, `R2_SESSION_TOKEN`. Use an isolated shell with debug tracing off. Choose a new output path in the private directory.
 
 ```sh
-npx @terroir-infra/cli@0.0.1 pull-state \
+npx @terroir-infra/cli@0.0.2 pull-state \
   --account-id "$ACCOUNT_ID" --bucket "$STATE_BUCKET_NAME" \
   --workspace-id "$WORKSPACE_ID" --version-id "$PROVEN_VERSION_ID" \
   --sha256 "$PROVEN_SHA256" --pq-seed-file "$PRIVATE_DIR/seed.b64" \

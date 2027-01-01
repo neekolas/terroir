@@ -1,7 +1,7 @@
 {
   "license": "MIT",
   "name": "@terroir-infra/crypto",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Encryption and state envelope helpers for Terroir",
   "repository": {
     "type": "git",

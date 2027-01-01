@@ -1,7 +1,7 @@
 {
   "license": "MIT",
   "name": "@terroir-infra/actions-shared",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Shared GitHub Actions client and configuration archive helpers for Terroir",
   "repository": {
     "type": "git",

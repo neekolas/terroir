@@ -1,7 +1,7 @@
 {
   "license": "MIT",
   "name": "@terroir-infra/docs",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Terroir operator documentation site",
   "repository": {
     "type": "git",

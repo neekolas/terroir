@@ -1,7 +1,7 @@
 {
   "license": "MIT",
   "name": "@terroir-infra/oidc-gateway",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Terroir private cloud grant gateway Worker",
   "repository": {
     "type": "git",

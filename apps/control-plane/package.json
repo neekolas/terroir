@@ -1,7 +1,7 @@
 {
   "license": "MIT",
   "name": "@terroir-infra/control-plane",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Terroir control plane Worker and D1 migrations",
   "repository": {
     "type": "git",

@@ -1,7 +1,7 @@
 {
   "license": "MIT",
   "name": "@terroir-infra/oidc",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "GitHub OIDC trust policy evaluation for Terroir",
   "repository": {
     "type": "git",

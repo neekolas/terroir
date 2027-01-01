@@ -1,7 +1,7 @@
 {
   "license": "MIT",
   "name": "@terroir-infra/runner-port",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Terroir runner protocol and configuration archive helpers",
   "repository": {
     "type": "git",

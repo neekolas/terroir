@@ -1,7 +1,7 @@
 {
   "license": "MIT",
   "name": "@terroir-infra/web",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Terroir web console assets",
   "repository": {
     "type": "git",

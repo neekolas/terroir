@@ -15,10 +15,10 @@ Use an exact [published CLI release](apps/docs/src/content/docs/reference/cli.md
 Set your organization and owner below. The example saves a plaintext recovery key on encrypted storage outside Git. Without a [recovery option](apps/docs/src/content/docs/reference/setup.md#choose-a-recovery-vault), Cloudflare holds the only key. Review `plans/terroir/workspaces.tf` before deployment.
 
 ```sh
-npx @terroir-infra/cli@0.0.1 check-login --account "$CLOUDFLARE_ACCOUNT_ID" --idp "$IDP_ID"
+npx @terroir-infra/cli@0.0.2 check-login --account "$CLOUDFLARE_ACCOUNT_ID" --idp "$IDP_ID"
 mkdir -p -m 700 ~/.terroir
-npx @terroir-infra/cli@0.0.1 init ./plans/terroir --account "$CLOUDFLARE_ACCOUNT_ID" --org acme --owner sam@example.org --idp "$IDP_ID" --recovery file
-npx @terroir-infra/cli@0.0.1 install ./plans/terroir --account "$CLOUDFLARE_ACCOUNT_ID" --recovery-dir ~/.terroir
+npx @terroir-infra/cli@0.0.2 init ./plans/terroir --account "$CLOUDFLARE_ACCOUNT_ID" --org acme --owner sam@example.org --idp "$IDP_ID" --recovery file
+npx @terroir-infra/cli@0.0.2 install ./plans/terroir --account "$CLOUDFLARE_ACCOUNT_ID" --recovery-dir ~/.terroir
 ```
 
 The installer manages the Cloudflare deployment. The first Terraform run happens remotely in `platform-bootstrap`. Approve the plan as the owner and keep the generated directory in a protected repository.
@@ -37,7 +37,7 @@ The installer manages the Cloudflare deployment. The first Terraform run happens
 Use Node 24.22.1, pnpm 10.33.4, Terraform 1.17.3 and a trusted local [mkcert](https://github.com/FiloSottile/mkcert) installation. The verification scripts also use curl and unzip.
 
 ```sh
-npx @terroir-infra/cli@0.0.1 local
+npx @terroir-infra/cli@0.0.2 local
 ```
 
 Open the temporary owner link printed in the terminal. Create a remote workspace called `hello` in the default project. Keep the terminal open. The local service uses a new database, keys, identity and ports for each session. **Only use trusted code and synthetic data.** Terraform and providers run directly on your computer. Stopping the service discards the local state.
