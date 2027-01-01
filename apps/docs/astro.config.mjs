@@ -4,7 +4,7 @@ import { defineConfig } from "astro/config";
 import { sections } from "./src/navigation.ts";
 
 import { docsSubstitutions, versions } from "./versions.mjs";
-const site = process.env.TERROIR_DOCS_SITE?.replace(/\/$/, "");
+const site = process.env.TERROIR_DOCS_SITE?.replace(/\/$/, "") || undefined;
 const base = site ? new URL(site).pathname.replace(/\/$/, "") : "";
 export default defineConfig({
   site: site && new URL(site).origin,
@@ -27,10 +27,12 @@ export default defineConfig({
       title: "Terroir",
       description: "Install, run and maintain a self-hosted Terraform service on Cloudflare.",
       favicon: "/mark.svg",
+      head: [{ tag: "meta", attrs: { property: "og:locale", content: "en_US" } }],
       social: [
         { icon: "github", label: "Terroir on GitHub", href: "https://github.com/neekolas/terroir" },
       ],
       components: {
+        Head: "./src/components/Head.astro",
         Hero: "./src/components/Hero.astro",
         SiteTitle: "./src/components/SiteTitle.astro",
         PageTitle: "./src/components/PageTitle.astro",

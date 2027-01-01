@@ -32,6 +32,6 @@ Set the Pages source to GitHub Actions and the repository variable `TERROIR_DOCS
 
 Use `@@CLI@@` for the versioned npm command, `@@RELEASE@@` for the CLI and module release number, and `@@ACTION@@` for the release commit. [versions.mjs](versions.mjs) reads the root VERSION and resolves external tool pins from their own sources. The [agent index](src/pages/llms.txt.ts) includes every guide.
 
-Set `TERROIR_DOCS_SITE` to the final HTTPS URL when running `pnpm run docs:build` to include canonical URLs and a sitemap. Without it Astro skips the sitemap and emits a warning. Serve the contents of `apps/docs/dist/` at the configured base path. Use `404.html` for missing pages and preserve the 404 status. Serve WebAssembly as `application/wasm` for Pagefind search.
+Set `TERROIR_DOCS_SITE` to the final HTTPS URL when running `pnpm run docs:build` to include canonical URLs, absolute social preview URLs and a sitemap. Without it Astro skips the sitemap and emits a warning. Serve the contents of `apps/docs/dist/` at the configured base path. Use `404.html` for missing pages and preserve the 404 status. Serve WebAssembly as `application/wasm` for Pagefind search.
 
 The build is independent of the Terroir application. Publishing a manual requires no Terraform state, account credentials or deployment of the service.
