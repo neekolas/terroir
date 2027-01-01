@@ -38,7 +38,7 @@ During installation, the CLI saves a **plaintext recovery key** in `~/.terroir/`
 
 Open `plans/terroir/workspaces.tf`. It creates the `apps` project and an `api-dev` workspace. Its [service workflow](/start/layout/) will upload `plans/api` as the Terraform root. The commented examples show how to add production and connect GitHub.
 
-If you plan to [import from HCP Terraform or Terraform Enterprise](/start/import/), choose starter names that avoid conflicts with the source. [Check state file sizes](/start/import/#large-state-files) before deploying.
+If you plan to [import from HCP Terraform or Terraform Enterprise](/start/import/), avoid names already in use at the source.
 
 [Protect the repository](/reference/repository/) and [fill in the GitHub rule](/start/github/#configure-trust-during-installation) before the first plan. This lets the owner review the trust grant with the initial resources. Prepare the workflow now and merge it only after installation succeeds.
 

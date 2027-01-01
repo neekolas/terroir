@@ -3,10 +3,14 @@ on:
   workflow_dispatch:
     inputs:
       release:
-        description: A prerelease goes to the npm tag next. The other sizes count from the last stable version on npm
+        description: Prereleases use npm next. Stable releases use latest.
         type: choice
-        options: [prerelease, patch, minor, major]
+        options: [prerelease, patch, minor, major, exact]
         default: prerelease
+      version:
+        description: Stable version (MAJOR.MINOR.PATCH) for exact releases only
+        type: string
+        required: false
 
 concurrency:
   group: terroir-release
@@ -61,7 +65,8 @@ jobs:
         id: plan
         env:
           RELEASE: ${{ inputs.release }}
-        run: node tools/release/version.ts plan "$RELEASE" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: node tools/release/version.ts plan "$RELEASE" "$GITHUB_SHA" "$REQUESTED_VERSION" >> "$GITHUB_OUTPUT"
       - name: Check earlier tags and set the version
         id: set
         env:

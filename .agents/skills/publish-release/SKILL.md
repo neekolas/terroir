@@ -10,7 +10,7 @@ The [manual workflow](../../../.github/workflows/release.yml) publishes the comm
 
 Publishing is public and can't be undone. For the first release, complete the [one-time setup](references/first-time-setup.md). If a run stops partway, follow [recovery](references/recovery.md) before doing anything else.
 
-Choose the kind of release when you start the workflow. No pull request or local step sets the version. The workflow takes the last stable version from npm and counts from there.
+Choose the kind of release when you start the workflow. No pull request or local step sets the version. The workflow counts from the last stable version on npm. If a specific stable version was requested, choose `exact` and enter a version newer than the last stable release. Leave the version field empty for all other choices.
 
 | `release` | After `0.1.2` it publishes | npm tag |
 | --- | --- | --- |
@@ -18,12 +18,14 @@ Choose the kind of release when you start the workflow. No pull request or local
 | `patch` | `0.1.3` | `latest` |
 | `minor` | `0.2.0` | `latest` |
 | `major` | `1.0.0` | `latest` |
+| `exact` | The requested stable version | `latest` |
 
 Choose **Actions → Publish Terroir → Run workflow → main** or run one of these commands.
 
 ```sh
 gh workflow run release.yml --ref main                    # prerelease
 gh workflow run release.yml --ref main -f release=patch   # stable
+gh workflow run release.yml --ref main -f release=exact -f version=0.1.4
 ```
 
 A prerelease commits nothing. Its installation can upgrade to the stable release of the same version, but not to another prerelease of it.

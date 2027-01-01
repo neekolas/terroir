@@ -23,6 +23,32 @@ test("each release counts from the last stable version on npm", () => {
   expect(plan("major", versions)).toBe("1.0.0 0.0.1 0.0.10");
 });
 
+test("an exact release keeps the actual stable history for verification", () => {
+  const commit = "a".repeat(40);
+  const versions = ["0.0.0-bootstrap", "0.0.1-prerelease-5577546"];
+  expect(planRelease("exact", commit, versions, "0.0.2")).toEqual({
+    version: "0.0.2",
+    first: "",
+    previous: "",
+  });
+  expect(planRelease("patch", commit, versions, "").version).toBe("0.0.1");
+  expect(planRelease("exact", commit, [...versions, "0.0.9", "0.0.2"], "0.0.11")).toEqual({
+    version: "0.0.11",
+    first: "0.0.2",
+    previous: "0.0.9",
+  });
+});
+
+test("an exact release requires a new stable version and an explicit choice", () => {
+  const commit = "a".repeat(40);
+  for (const value of ["", "v1.2.3", "0.0.0", "1.2.3-prerelease-abc1234", "1.2.3\nprevious="])
+    expect(() => planRelease("exact", commit, [], value)).toThrow(/stable MAJOR/);
+  for (const value of ["1.2.9", "1.2.10"])
+    expect(() => planRelease("exact", commit, ["1.2.10"], value)).toThrow(/newer stable/);
+  for (const kind of ["prerelease", "patch", "minor", "major"] as const)
+    expect(() => planRelease(kind, commit, [], "1.2.3")).toThrow(/Only exact/);
+});
+
 // Otherwise the next release stops, or leaves a package at the old version.
 test("this commit can be released with every workspace package", () => {
   const files = commitFiles("HEAD");
