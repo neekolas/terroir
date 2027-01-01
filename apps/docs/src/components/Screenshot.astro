@@ -1,0 +1,25 @@
+---
+import { Image } from "astro:assets";
+
+interface Props {
+  src: ImageMetadata;
+  alt: string;
+}
+
+const { src, alt } = Astro.props;
+---
+
+<a href={src.src} aria-label={`View full size. ${alt}`}>
+  <Image src={src} alt={alt} />
+</a>
+
+<style>
+  a {
+    display: block;
+    margin-block: 1.25rem;
+    cursor: zoom-in;
+  }
+  img {
+    border-radius: 0.5rem;
+  }
+</style>

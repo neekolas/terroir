@@ -65,7 +65,9 @@ Check which limit the response names. Terroir keeps the existing version current
 | State request | The default request limit is 95 MiB. An API client sending inline state also has a 12 MiB JSON limit and an 8 MiB limit per decoded file. Use the upload URL for larger snapshots. |
 | Output projection | All root outputs together must fit in 2 MiB of compact JSON and 150,000 parser tokens. Marking an output sensitive still counts its value. Export the IDs consumers need instead of entire provider objects. |
 
-For an import, reduce oversized outputs in the source workspace and produce a fresh snapshot. Large values can stay in resource state without being exported. Raising the request limit leaves the output limits unchanged.
+To raise the request limit, verify the limit on your hostname and each proxy. In `plans/terroir/terroir.json`, set `verifiedBodyLimitBytes` to the lowest verified limit and `maxBodyBytes` to the upload size you need, up to that limit. Run [`upgrade`](/operations/upgrade/) to deploy the change.
+
+For oversized outputs, reduce them in the source workspace and produce a fresh snapshot. Large values can stay in resource state without being exported. Raising the request limit leaves the output limits unchanged.
 
 ## Configuration fails to upload or run
 

@@ -1,0 +1,86 @@
+---
+title: Import from HCP Terraform or Terraform Enterprise
+description: Generate Terraform for projects, teams and workspaces, then copy and verify each workspace’s current state.
+---
+
+import Screenshot from "../../../components/Screenshot.astro";
+import workspaces from "../../../assets/migration/workspaces.png";
+import receipt from "../../../assets/migration/receipt.png";
+
+The assistant generates Terraform for projects, teams and workspaces, then copies each workspace’s current v4 state. Earlier versions and run history stay at the source.
+
+**Preview.** Use nonproduction workspaces until the [live checks](/reference/compatibility/#what-still-needs-a-live-check) pass. Try the assistant offline with sample data.
+
+```sh
+npx @@CLI@@ migrate --demo
+```
+
+## 1. Scan the source
+
+After [installation](/start/install/), set `TERROIR_OWNER_HOST` to your Terroir hostname. Load two tokens from your secret manager.
+
+- `TERROIR_SOURCE_TOKEN` needs permission to read the organization, projects, teams, workspaces, runs and full state, and to lock workspaces.
+- `TERROIR_OWNER_TOKEN` is a temporary user token for a Terroir owner. Reuse it for retries.
+
+Open the assistant from your platform repository. Replace `acme` with the source organization.
+
+```sh
+npx @@CLI@@ migrate ./plans/terroir \
+  --from app.terraform.io --organization acme
+```
+
+For Terraform Enterprise, set `TERROIR_SOURCE_HOST` and `--from` to its hostname. Verify any separate download hosts before adding `--artifact-hosts files.example.org`. Enterprise must expose workspace lock reasons.
+
+## 2. Review the Terraform
+
+Select projects, teams and workspaces. Read the notes on rows marked **Review**. You can’t select **Blocked** workspaces.
+
+<Screenshot src={workspaces} alt="Five demo workspaces selected. Two need review. Terraform 1.12.2 blocks legacy-billing." />
+
+1. Choose **Review Terraform**. Check for naming conflicts, then **Save to directory**. Commit `migration_<hash>.tf` to Git.
+2. Choose **Queue for owner review**. Review and approve the `platform-bootstrap` plan in Terroir.
+3. Return to the assistant and choose **Check applied IDs**.
+
+## 3. Transfer state
+
+Pause writes on both sides. Finish or discard pending runs and keep destinations empty. If the source changed, choose **Refresh unstarted states** and check the new serials.
+
+Confirm that writers have stopped and choose **Transfer current state**. The assistant verifies each copy’s checksum, lineage and serial before unlocking the destination. **Sources stay locked.**
+
+<Screenshot src={receipt} alt="The receipt shows all five workspaces verified, including one that was empty." />
+
+## 4. Switch to Terroir
+
+Restore [team access](/workspaces/access/), [variables and output sharing](/workspaces/variables/) and [cloud credentials](/runs/credentials/). Update `cloud` blocks and cross-workspace references.
+
+From a clean checkout of the last applied revision, run `terraform login <host>`, `terraform init` and `terraform plan`. Enable [automation](/runs/github/) only after each plan shows no changes. Revoke the temporary tokens.
+
+## FAQ
+
+<details>
+<summary>How do I resume an interrupted transfer?</summary>
+
+<span id="resume-an-interrupted-transfer">Keep writers paused.</span> Check the original run and both locks. Resolve any conflicts, then rerun the original command with `--resume`. Reuse the same tokens, generated file and private checkpoints in `~/.terroir/migrations/`.
+
+</details>
+
+<details>
+<summary>What if a Terraform version is blocked?</summary>
+
+Check [supported releases](/reference/compatibility/#client-versions) and the workspace’s `required_version`. If it allows a newer patch in the same minor release, add `--upgrade-patches` to propose it in Terroir. The source stays unchanged.
+
+</details>
+
+<details>
+<summary>Can I migrate from the terminal?</summary>
+
+<span id="terminal-workflow">Add `--dry-run --json` for an inventory</span> or `--generate` to write Terraform for all visible resources. Resolve blockers first. Review the file, run `npx @@CLI@@ apply ./plans/terroir` and approve the plan. Stop writers, then rerun the migration with `--resume --transfer --writers-stopped` in place of `--generate`.
+
+</details>
+
+<details>
+<summary>How large can a state file be?</summary>
+
+<span id="large-state-files">Terroir accepts 95 MiB per request by default.</span> If you [raise the upload limit](/operations/troubleshooting/#state-upload-fails-with-http-413), the assistant can copy files up to 256 MiB.
+
+</details>
