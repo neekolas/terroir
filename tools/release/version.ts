@@ -33,16 +33,24 @@ export function stableVersions(versions: string[]) {
     .sort((a, b) => (isNewerRelease(a, b) ? 1 : -1));
 }
 
-const kinds = ["prerelease", "patch", "minor", "major"] as const;
+const kinds = ["prerelease", "patch", "minor", "major", "exact"] as const;
 type Kind = (typeof kinds)[number];
 
-export function planRelease(kind: Kind, commit: string, versions: string[]) {
+export function planRelease(kind: Kind, commit: string, versions: string[], requested = "") {
   const stable = stableVersions(versions);
   const previous = stable.at(-1);
-  const version =
-    kind === "prerelease"
-      ? `${nextRelease("patch", previous)}-prerelease-${commit.slice(0, 7)}`
-      : nextRelease(kind, previous);
+  let version: string;
+  if (kind === "exact") {
+    assert(isRelease(requested) && !requested.includes("-"), "Specify a stable MAJOR.MINOR.PATCH");
+    assert(!previous || isNewerRelease(requested, previous), "Choose a newer stable version");
+    version = requested;
+  } else {
+    assert(!requested, "Only exact releases accept a version");
+    version =
+      kind === "prerelease"
+        ? `${nextRelease("patch", previous)}-prerelease-${commit.slice(0, 7)}`
+        : nextRelease(kind, previous);
+  }
   return { version, first: stable[0] ?? "", previous: previous ?? "" };
 }
 
@@ -119,10 +127,10 @@ export function bump(files: Files, next: string) {
 
 async function main() {
   const [command, value, commit, ...rest] = process.argv.slice(2);
-  if (command === "plan" && kinds.includes(value as Kind) && commit && !rest.length) {
+  if (command === "plan" && kinds.includes(value as Kind) && commit && rest.length <= 1) {
     assert.match(commit, /^[0-9a-f]{40}$/);
     const { versions } = await publishedVersions();
-    for (const [key, item] of Object.entries(planRelease(value as Kind, commit, versions)))
+    for (const [key, item] of Object.entries(planRelease(value as Kind, commit, versions, rest[0])))
       console.log(`${key}=${item}`);
     return;
   }
@@ -135,7 +143,7 @@ async function main() {
   }
   assert(
     command === "set" && isRelease(value) && !commit,
-    "Use version.ts plan KIND COMMIT, version.ts set VERSION or version.ts check",
+    "Use version.ts plan KIND COMMIT [VERSION], version.ts set VERSION or version.ts check",
   );
   const updates = bump(head, value);
   const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8" });
